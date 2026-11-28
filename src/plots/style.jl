@@ -56,7 +56,8 @@ gradient) for continuous colours, `diverging` for the colours of a map that is c
 `counts` for counts, `palette` (colours) and `markers` for categories, `background` and
 `foreground` (the colour of text, axes and grid; `"none"` is a transparent background), sizes,
 `highlight` and `highlight_marker` (the colour and the marker of the data of the user, "This work",
-see [`set_publication!`](@ref)) and `unitformat` (see [`axis_label`](@ref)). Get one with
+see [`set_publication!`](@ref)), `grid` (a faint grid behind the data, in the colour of the
+foreground, to read the position of the points; `grid = false` removes it) and `unitformat` (see [`axis_label`](@ref)). Get one with
 [`plot_style`](@ref).
 """
 Base.@kwdef struct PlotStyle
@@ -70,6 +71,7 @@ Base.@kwdef struct PlotStyle
     foreground::String = "black"
     highlight::String = "#C8102E"
     highlight_marker::Symbol = :star5
+    grid::Bool = true
     markersize::Float64 = 8.0
     linewidth::Float64 = 2.0
     fontsize::Float64 = 13.0

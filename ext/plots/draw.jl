@@ -197,6 +197,7 @@ function subplot_attributes(spec::T.FigureSpec, panel::T.PanelSpec)
         :colorbar => (panel.colorbar !== nothing || spec.colorbar !== nothing),
     )
     panel.aspect_equal && (a[:aspect_ratio] = :equal)
+    spec.style.grid && (a[:xminorgrid] = true; a[:yminorgrid] = true)
     panel.frame || (a[:framestyle] = :none)
     if panel.limits !== nothing
         any(isnan, panel.limits[1:2]) || (a[:xlims] = panel.limits[1:2])
@@ -250,7 +251,10 @@ legend_width(spec::T.FigureSpec) = clamp(T.LEGEND_PIXELS / spec.size[1], 0.2, 0.
     background_color := color_of(style.background)
     foreground_color := color_of(style.foreground)
     legend := false
-    grid := false
+    grid := style.grid
+    gridalpha := 0.2
+    gridlinewidth := 0.5
+    minorgridalpha := 0.1
     framestyle := :box
     tickfontsize := 8
     guidefontsize := 10

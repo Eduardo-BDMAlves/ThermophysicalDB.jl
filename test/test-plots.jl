@@ -284,6 +284,9 @@ end
     @test logc.yscale === :log10 && sum(filter(!isnan, only(logc.layers).z)) == n
     @test_throws ArgumentError plot_xpt(d; yscale = :sqrt, spec = true)
 
+    @test plot_style().grid && !plot_style(grid = false).grid
+    @test only(plot_xpt(d; style = plot_style(grid = false), spec = true).panels) isa Any
+
     reg = only(plot_xpt(d; region = (nothing, nothing, 500.0, nothing), spec = true).panels)
     rl = only(filter(l -> l.kind === :polygon, reg.layers))
     @test rl.label == "Region to measure" && minimum(rl.y) == 500.0 && reg.legend

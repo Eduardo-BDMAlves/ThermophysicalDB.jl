@@ -26,7 +26,8 @@ and this project adheres to [Semantic Versioning].
   - The printed views and tables say how many points were left out as duplicates, and how to see them all
   - The figures take `this_work` (the name of a publication, a selection or `false`), through `plotdata`, to say which points are "This work"
   - `plot_xpt` takes `xscale` and `yscale` (`:linear` or `:log10`); with `color = :count` the cells are equal in the logarithm and the points of "This work" are drawn over the map. `region = (xlow, xhigh, ylow, yhigh)` shades a rectangle of the plane (the conditions to measure). The points of "This work" are drawn larger (1.9 times the size of the markers)
-  - The tutorial "Adding your own data" is now "Normal use for a researcher": the whole path of an experimentalist, with the reason of each step (a look for a gap in the literature with `plot_xpt`, creating databases, adding data by code in the units of the bench (°C, bar) and by spreadsheet, with pictures of the template, editing, names, two articles in preparation, the references table, the figures of "This work" in other units and `publish!`)
+  - The figures have a faint grid behind the data, with lines between the labelled ticks (nine steps per decade on a logarithmic axis, five between ticks on a linear one): `plot_style(grid = false)` removes it
+  - The tutorial "Adding your own data" is now "Normal use for a researcher": the whole path of an experimentalist, with the question each section answers and a comparison of the routes (a look for a gap in the literature with `plot_xpt`, creating databases, adding data by code in the units of the bench (°C, bar) and by spreadsheet, with pictures of the template, editing, names, two articles in preparation, the references table, the figures of "This work" in other units and `publish!`)
 
 ## [0.1.3] - 2026-11-22
 

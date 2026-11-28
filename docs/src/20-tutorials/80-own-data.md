@@ -4,18 +4,18 @@ CurrentModule = ThermophysicalDB
 
 # [Normal use for a researcher](@id tutorial_own_data)
 
-This page follows one researcher from the first idea of an experiment to the published article, and uses the package the way a laboratory does. Read it from the top if you are going to **measure points** and keep them: every step says what it is for, so you can skip the ones you do not need.
+This page is a guided tour of the functions you use when you **measure points and keep them**: look for a gap in the literature, store your data, name and edit them, mark them as "This work" in tables and figures, and move them to the literature when the article is out. Each section starts with the question it answers and, where the package offers more than one route, compares the routes. All the numbers are invented, only to show the mechanics.
 
-The story, and why each part is there:
+The questions, in order:
 
-1. **Look for a gap in the literature.** A measurement is worth the most where nobody has measured, and the archive can tell you where that is before a sample is prepared.
-2. **Create databases of your own.** The NIST archive is read-only and must stay so: what you measure, and the articles that the archive lacks, need a place that you control, searched together with the archive as if it were one (see [Several databases that look like one](@ref updates)).
-3. **Add the data**, in the way that suits the bench: by code (a few points, or points that a program produces) or with an Excel spreadsheet that the package writes, you fill in and it reads back, and with the units that the bench uses.
-4. **Fix and name what you typed.** Mistakes are found later, and months of measurements have to be sorted into the articles they will become.
-5. **Write the paper**: its table of references, its points and a figure in which only your data of that article are "This work", although the database holds more.
-6. **Publish**: when the article is out, its points move to the literature with the right reference, and the rest of your notebook stays.
+1. **Where is the gap?** Which conditions of a property have no point in the literature, so that a new measurement adds something.
+2. **Where do my points live?** The NIST archive is read-only; your data and the articles it lacks go in databases of your own, searched together with the archive as if it were one (see [Several databases that look like one](@ref updates)).
+3. **How do I add the data?** By code, in one call per article, or from an Excel template; with the units you write them in.
+4. **How do I fix and name what I typed?** Edit or remove points, and label experiments so that they can be selected later.
+5. **How do I show which points are mine?** "This work" in tables, figures and exports, for one article although the database holds more.
+6. **What happens when the article is out?** The points move to the literature with the right reference.
 
-Two filled spreadsheets are ready to download: [`example-literature.xlsx`](https://github.com/Eduardo-BDMAlves/ThermophysicalDB.jl/raw/main/docs/src/assets/example-literature.xlsx) and [`example-own-measurements.xlsx`](https://github.com/Eduardo-BDMAlves/ThermophysicalDB.jl/raw/main/docs/src/assets/example-own-measurements.xlsx). All the numbers of the page are invented to show the mechanics: they come from no article and no laboratory.
+Two filled spreadsheets are available: [`example-literature.xlsx`](https://github.com/Eduardo-BDMAlves/ThermophysicalDB.jl/raw/main/docs/src/assets/example-literature.xlsx) and [`example-own-measurements.xlsx`](https://github.com/Eduardo-BDMAlves/ThermophysicalDB.jl/raw/main/docs/src/assets/example-own-measurements.xlsx).
 
 ```@setup own
 Main.DocsSetup.activate!()
@@ -23,14 +23,14 @@ Main.DocsSetup.activate!()
 
 ## Creating databases of your own
 
-There are two reasons to keep your data out of the archive and out of one another. The archive is a copy of what NIST publishes and is replaced when NIST updates it, so anything written into it would be lost; and your measurements are not the same kind of knowledge as an article that you typed from a PDF: you know how the sample was made and what the instrument can do, an article is what its authors wrote. So each database has a *kind* that says what it holds, and the databases stay **separate**: a point is in one of them only, and they are searched together only when you ask for it.
+**Question: where should my points go?** Not in the archive: it is a copy of what NIST publishes and is replaced when NIST updates it. And not mixed with typed literature either, because the two differ in what is known about them: for your own measurements you know the sample and the instrument, for an article you only know what its authors wrote. Each database therefore has a *kind*, and the databases stay **separate**: a point belongs to one of them, and they are searched together only when you ask for it.
 
 | Kind | For | Priority when the same point is in two databases |
 | :-- | :-- | :-- |
 | `:literature` | points taken from published work that the archive lacks | lower |
 | `:user` (default) | your own measurements | higher |
 
-The kind is not decoration: it travels with every point, so later you can ask for the literature only, or for your own bench against everything else, and it decides how the data are shown as "This work" (see below). The first command opens the archive (the tutorial works on a private copy of the database, so what it adds stays on this page); the next two create the folders of `papers`, for the articles that the archive lacks, and `my_lab`, for the bench.
+The kind travels with every point, so a selection can ask for the literature only, or for your bench against everything else, and it decides how data are labelled "This work" (see below). The first command opens the archive (the tutorial works on a private copy, so what it adds stays on this page); the next two create `papers`, for articles that the archive lacks, and `my_lab`, for the bench.
 
 ```@example own
 using ThermophysicalDB
@@ -48,9 +48,9 @@ members(db)
 
 ## Looking for a gap in the literature
 
-**Why.** An experiment takes weeks of preparation, and a new isotherm of a property that ten articles already cover is worth little. Before the first sample is prepared, ask the archive what exists and at which conditions.
+**Question: where is the gap?** A new isotherm in a region that ten articles already cover adds little; the same isotherm outside that region adds a lot. The archive can show the covered region before any measurement.
 
-The story of this page is the **mass density** of liquid ethanol, ``\rho = m/V``, and the question is at which temperatures and pressures it was measured. [`plot_xpt`](@ref) draws the plane of temperature and pressure of a selection: **every literature point is a marker, and the empty areas are the conditions that nobody has covered**. The axes are in the units that a bench uses (°C and bar, any unit the package knows), and the pressure is on a logarithmic scale because it spans four decades; on a linear axis everything below 100 bar is squeezed into the bottom line:
+The example property is the **mass density** of liquid ethanol, ``\rho = m/V``. [`plot_xpt`](@ref) draws the plane of temperature and pressure of a selection, one marker per point, so the empty areas are the conditions without data. The axes are in the units you ask for (°C and bar here), and the pressure is on a logarithmic scale, because it spans several decades and on a linear axis everything below 100 bar would collapse into the bottom line:
 
 ```@example own
 using CairoMakie
@@ -66,9 +66,16 @@ plot_xpt(
 )
 ```
 
-**What to read in it.** The points crowd at atmospheric pressure and at room temperature, where any laboratory can measure. Going up in temperature the literature thins out, and **above 150 °C it stops near 300 bar**; the corner of high temperature and high pressure has no point at all. That corner is the gap, and a bench that reaches it adds something. It is also a corner that is worth having: ethanol is a liquid at 200 °C only under pressure (its critical point is about 241 °C and 61 bar), and close to the critical temperature the liquid is much more compressible, ``\kappa_T = \rho^{-1} (\partial\rho/\partial P)_T`` grows without limit at the critical point, so a small error in pressure is a large error in density and an equation of state has the most to learn there.
+**What to read in it.** Points crowd at atmospheric pressure and near room temperature. Going up in temperature the literature thins out, and **above 150 °C it stops near 300 bar**: the corner of high temperature and high pressure is empty. A second reason to look there is physical. Ethanol has its critical point near 241 °C and 61 bar, so at 200 °C it is a liquid only under pressure, and close to the critical temperature the isothermal compressibility, ``\kappa_T = \rho^{-1} (\partial\rho/\partial P)_T``, grows (it diverges at the critical point). A small error in pressure then becomes a large error in density, and an equation of state is least constrained exactly there.
 
-The option `region = (xlow, xhigh, ylow, yhigh)` shades a rectangle of the plane, in the units of the axes (`nothing` is an open end), so that the conditions that you chose are on the figure. Here, above 150 °C and above 300 bar. The cells coloured by the number of points (`color = :count`) say the same with a count, and are clearer when the literature has thousands of points:
+Two ways to show the same gap:
+
+| Figure | Advantage | Disadvantage |
+| :-- | :-- | :-- |
+| One marker per point (above) | Shows each point, and colour can carry the value (here ``\rho``) | With thousands of points the markers overlap and hide the empty areas |
+| Cells coloured by count (`color = :count`) | Scales to any number of points; an empty cell is unambiguous | Loses the individual points and their values; the result depends on `bins` |
+
+`region = (xlow, xhigh, ylow, yhigh)` shades a rectangle in the units of the axes (`nothing` is an open end) in either figure. Here: above 150 °C and above 300 bar.
 
 ```@example own
 gap = (150, nothing, 300, nothing)    # T > 150 °C and p > 300 bar
@@ -86,19 +93,19 @@ plot_xpt(
 )
 ```
 
-The same selection also says *who* is there: `reference_summary(survey)` lists the articles (see [Tables for a paper: exporting points and references](@ref tutorial_export)). Read the articles of the cells next to the gap before you choose the conditions, because the gap may be empty for a reason.
+The selection also says *who* measured there: `reference_summary(survey)` lists the articles (see [Tables for a paper: exporting points and references](@ref tutorial_export)). Read the articles next to the gap before choosing conditions, because an area can be empty for a reason, such as an instrument limit.
 
-This page's bench measures inside the shaded region: an isotherm at 160 °C and another at 200 °C, each from 350 to 650 bar. A second bench measures the volumetric heat capacity (see below).
+The rest of the page measures inside the shaded region: an isotherm at 160 °C and another at 200 °C, each from 350 to 650 bar. A second set of points is a volumetric heat capacity, added through a spreadsheet.
 
 ## Articles that the archive lacks, step by step
 
-**Why.** The archive has what the journals sent to NIST; an article that is not in it (a thesis, an older paper, an article from last month) still has to be in the figures and tables of yours, because that is what your new data are compared with. It goes in the database of kind `:literature`, in the form that the archive uses, so that a point of the archive and a point that you typed look the same to every filter and figure. A point has three layers, and the package asks for them one at a time so that you see what each is for: the reference (where it comes from), the experiment (what system was studied) and the points (what was measured).
+**Question: how does an article that the archive lacks get in?** It goes in a database of kind `:literature`, in the same structure the archive uses, so that a typed point and an archive point are the same to every filter and figure. A point has three layers, added one at a time: the reference (where it comes from), the experiment (which system was studied) and the points (what was measured).
 
-Take a hypothetical article that measured the **volumetric heat capacity at constant pressure**, ``c_p^V = \rho\, c_p`` in J K⁻¹ cm⁻³, of ethanol + water mixtures at 101.325 kPa. It is the heat that one cubic centimetre of the liquid absorbs per kelvin, and it is what a calorimeter that fills a cell of fixed volume (such as a micro DSC) measures directly: the cell holds a volume, not a mass, so the quantity is ``C_p / V`` and no density is needed. To get the specific heat capacity ``c_p`` (J K⁻¹ kg⁻¹) you divide by the density of the same sample at the same ``T`` and ``P``, which is why the two properties are different entries in ThermoML. The composition is a **mass fraction**, ``w_i = m_i / m_{\text{total}}``: it is what you get by weighing the components, and it does not depend on temperature.
+The example article reports the **volumetric heat capacity at constant pressure**, ``c_p^V = \rho\, c_p`` in J K⁻¹ cm⁻³, of ethanol + water mixtures at 101.325 kPa: the heat absorbed per kelvin by one cubic centimetre of liquid. A calorimeter with a cell of fixed volume measures it directly (it is ``C_p/V``), without the density; the specific heat capacity ``c_p`` (J K⁻¹ kg⁻¹) needs the density of the same sample, which is why ThermoML lists them as different properties. The composition is a **mass fraction**, ``w_i = m_i / m_{\text{total}}``, which does not depend on temperature.
 
 ### 1. The reference
 
-The reference is the work the points come from. [`add_reference!`](@ref) returns a [`ReferenceRef`](@ref), a small handle that the next step needs:
+The reference is the work the points come from. [`add_reference!`](@ref) returns a [`ReferenceRef`](@ref), the handle that the next step needs:
 
 ```@example own
 ref = add_reference!(
@@ -116,7 +123,7 @@ ref = add_reference!(
 
 ### 2. The experiment
 
-An experiment is one *system*: a list of components and the scale in which their amounts are given. Components are recognised by name, CAS number or InChIKey, through the compound database of the package, so that `"water"` here is the same compound as `"water"` in the archive and the two sets of points meet in one search:
+An experiment is one *system*: a list of components and the scale of their amounts. Components are recognised by name, CAS number or InChIKey through the compound database, so `"water"` here is the same compound as `"water"` in the archive and both sets of points appear in one search:
 
 ```@example own
 experiment = add_experiment!(
@@ -127,13 +134,13 @@ experiment = add_experiment!(
 )
 ```
 
-`composition` lists one amount for each component, in the order of `components`, and `NaN` for the ones you do not give. Here the article gives the mass fraction of ethanol, the *second* component, and the first follows from ``w_1 = 1 - w_2``; so the entry for water is `NaN`. In general a system of ``N`` components has ``N - 1`` free amounts.
+`composition` has one amount per component, in the order of `components`, with `NaN` for the ones not given. The article gives the mass fraction of ethanol, the *second* component, and the first follows from ``w_1 = 1 - w_2``, so the entry for water is `NaN`. A system of ``N`` components has ``N - 1`` free amounts.
 
 ### 3. The points
 
-[`add_measurement!`](@ref) adds one point. Temperature and pressure may be text with a unit or plain numbers (K and kPa). Every uncertainty states its **coverage factor** ``k``, which says how it was obtained: a standard uncertainty is ``k = 1`` (about 68 % of the values for a normal distribution) and ``k = 2`` gives about 95 %. Without it, two sources that both say "1 %" cannot be compared.
+[`add_measurement!`](@ref) adds one point. Temperature and pressure are numbers (K and kPa) or text with a unit. Every uncertainty states its **coverage factor** ``k``: a standard uncertainty is ``k = 1`` (about 68 % of a normal distribution) and ``k = 2`` gives about 95 %. Without ``k``, two values that both say "1 %" cannot be compared.
 
-The article also states the uncertainty of the *conditions*, which matters because the heat capacity depends on them: ``u(T)``, ``u(P)`` and ``u(w)`` go in `unc_temperature`, `unc_pressure` and `unc_composition`. A plain number is a standard uncertainty; [`UncertaintyTerm`](@ref) states the coverage, and a text such as `"0.02 degC"` is a difference. Here all are expanded uncertainties with ``k = 2``:
+The uncertainties of the *conditions* matter because the property depends on them: ``u(T)``, ``u(P)`` and ``u(w)`` go in `unc_temperature`, `unc_pressure` and `unc_composition`. A plain number is a standard uncertainty, [`UncertaintyTerm`](@ref) states the coverage, and a text such as `"0.02 degC"` is a difference. Here all are expanded uncertainties with ``k = 2``:
 
 ```@example own
 for (w, temperature, c) in (
@@ -161,14 +168,14 @@ for (w, temperature, c) in (
 end
 ```
 
-The unit is converted once, when the point is added: the database keeps the property in J K⁻¹ m⁻³ (the unit of ThermoML), so 3.99 J K⁻¹ cm⁻³ is stored as 3.99 × 10⁶ J K⁻¹ m⁻³. The points are already in the joined view, with the name of the database as a column:
+The unit is converted once, when the point is added: the database stores the property in J K⁻¹ m⁻³ (the ThermoML unit), so 3.99 J K⁻¹ cm⁻³ is stored as 3.99 × 10⁶ J K⁻¹ m⁻³. The points are in the joined view, with the database name as a column:
 
 ```@example own
 literature = points(db; source = "papers")
 table(literature)
 ```
 
-`source` is the name of the database that holds the reference. If you also give a `component` (or a property or limits) that the database does not have, the answer is that the source exists but nothing in it matches, not that the source is unknown.
+`source` is the name of the database that holds the reference. If a filter such as `component` matches nothing in that database, the answer is that the source exists but nothing in it matches, not that the source is unknown.
 
 The uncertainties of the conditions are in the uncertainty table, one row per term, with the coverage and how each was obtained (given, or derived: the combined standard uncertainty is ``u = U/k``):
 
@@ -176,9 +183,9 @@ The uncertainties of the conditions are in the uncertainty table, one row per te
 uncertainty_table(only(parts(literature)))
 ```
 
-### The same, in one call
+### Alternative: the whole article in one call
 
-When you have the whole article at hand, [`add_reference_data!`](@ref) takes it in one piece. Everything is checked *before* anything is added, so a mistake in the fifth experiment leaves the database as it was, and `dry_run = true` does only the check:
+[`add_reference_data!`](@ref) takes the whole article in one piece. Everything is checked *before* anything is added, so an error in the fifth experiment leaves the database as it was, and `dry_run = true` only checks:
 
 ```julia
 add_reference_data!(
@@ -198,11 +205,16 @@ add_reference_data!(
 )
 ```
 
-A column is a vector with one entry per point or a single value repeated; the first form above is the same thing written point by point.
+| Route | Advantage | Disadvantage |
+| :-- | :-- | :-- |
+| Step by step (above) | Each layer is visible; a loop can add points that a program produces | Several calls; a mistake in a later call leaves the earlier ones added |
+| `add_reference_data!` | Atomic (all or nothing) and a `dry_run`; columns are vectors, one value for all points is repeated | The whole article has to be written at once, in one nested structure |
+
+A column is a vector with one entry per point, or a single value that is repeated.
 
 ### A percentage of a temperature
 
-An uncertainty can be written as a percentage of the value, `"0.01 %"`. For a temperature that needs a rule, because the zero of °C and °F is not the absolute zero: 1 % of 25 °C is 0.25 K, but 1 % of 298.15 K is 2.98 K. The package always takes the percentage of the temperature in the **absolute** scale (K, or °R for °F, which is the same fraction), whatever unit you wrote the temperature in:
+An uncertainty can be written as a percentage of the value, `"0.01 %"`. For a temperature this needs a rule, because the zero of °C and °F is not the absolute zero: 1 % of 25 °C would be 0.25 K, but 1 % of 298.15 K is 2.98 K. The package always takes the percentage of the **absolute** temperature (K, or °R for °F, which is the same fraction), whatever unit the temperature was written in:
 
 ```@example own
 e = add_experiment!(ref; components = ["ethanol"])
@@ -212,15 +224,15 @@ pure = only(parts(points(db; source = "papers", component = "ethanol", exact = t
 uncertainty_table(pure)
 ```
 
-That is 0.01 % of 298.15 K, 0.0298 K, and not 0.01 % of 25 K. An absolute uncertainty with a unit is a difference instead, so `"0.05 degC"` is 0.05 K and `"0.09 degF"` is 0.05 K. The rule is part of the uncertainty documentation: [A percentage of a temperature is taken of the absolute scale](@ref).
+That is 0.01 % of 298.15 K, 0.0298 K, and not 0.01 % of 25 K. An absolute uncertainty with a unit is a difference, so `"0.05 degC"` is 0.05 K and `"0.09 degF"` is 0.05 K. The rule is in the uncertainty documentation: [A percentage of a temperature is taken of the absolute scale](@ref).
 
 ## Your own measurements, by code
 
-**Why by code.** A few points, or points that a program of the bench produces, are easier to add with three function calls than with a spreadsheet, and the calls are what a script of the bench would contain. The differences to the literature are two. You know the uncertainty of your instrument and of your sample, so you state it, and you state it at the point. And the bench has its own units: the package takes the **number with the unit** and stores it in the unit that the databases use, so the temperature may be written in °C and the pressure in bar, and nobody converts by hand.
+**Question: how do I add my own points, and in which units?** By code, a few function calls per experiment. The package takes the **number with its unit** and stores it in the unit that the databases use, so a temperature can be written in °C and a pressure in bar with no conversion by hand. You also state the uncertainty of each point, with its coverage factor, which a literature typist often cannot.
 
 ### The notebook and the first isotherm
 
-The densimeter, a vibrating-tube instrument, measures the period of oscillation of a tube filled with the sample, which depends on the mass in it and so on the density. The work that holds your points is a reference without a DOI, a *notebook*: [`add_reference!`](@ref) creates it in `my_lab`, and each isotherm is an experiment of pure ethanol:
+The work that holds your points is a reference without a DOI, a *notebook*: [`add_reference!`](@ref) creates it in `my_lab`, and each isotherm is an experiment of pure ethanol. The property is measured by a vibrating-tube densimeter, whose period of oscillation depends on the mass of the sample in the tube and so on its density:
 
 ```@example own
 notebook = add_reference!(
@@ -234,7 +246,7 @@ notebook = add_reference!(
 isotherm_433 = add_experiment!(notebook; components = ["ethanol"])
 ```
 
-The points follow. The temperature is `"160 °C"` and the pressure is in bar, as the display of the instrument says; the package converts them to kelvin and kilopascal, which is what the archive stores, so that your points sit next to the literature without any step in between. The uncertainties, which are differences, only change scale (0.02 °C is 0.02 K, and the 0.5 bar of the pressure transducer is 50 kPa), so they are given in the stored unit, with the coverage factor ``k = 2`` that the manufacturer uses; `unc = "0.05 %"` is a relative uncertainty of the value:
+The temperature is `"160 °C"` and the pressures are in bar; the package converts them to kelvin and kilopascal, the units of the archive, so your points sit next to the literature with no extra step. Uncertainties that are differences only change scale (0.02 °C is 0.02 K; 0.5 bar is 50 kPa), so they are given in the stored unit, here with ``k = 2``. `unc = "0.05 %"` is relative to the value:
 
 ```@example own
 for (P, ρ) in (("350 bar", 683.0), ("450 bar", 696.0), ("550 bar", 707.5), ("650 bar", 717.5))
@@ -257,11 +269,11 @@ end
 table(points(db; source = "my_lab"))
 ```
 
-Look at the table: the temperature is 433.15 K and the pressure is 35 000 kPa, whatever the units of the input (the table itself can show another unit, see the figures below). The values are hypothetical. The density grows with pressure, as ``\kappa_T`` says, and the growth slows down: the same step of 100 bar adds less at high pressure than at low, because the liquid is already more compact. A decrease with pressure would be a reason to look at what you typed.
+Check the table: 433.15 K and 35 000 kPa, whatever units were typed (the table can show other units, see the figures below). Density grows with pressure, as ``\kappa_T`` says, and the growth slows down, because the liquid is already more compact. A decrease with pressure would be a reason to check the input.
 
 ### Weeks later: the second isotherm, with another name
 
-The second isotherm is another experiment of the same notebook, measured weeks after the first. **Every experiment you add has a name**, so you can find it again among the hundreds that will accumulate: `<database>_yyyy_mm_dd_HH:MM`, followed by `_<name of the compound>` when the system is a pure substance, unless you give one with `name`. The first experiment above has the automatic one, and this one has the name given:
+The second isotherm is another experiment of the same notebook. **Every experiment has a name**, so it can be found among many: the automatic name is `<database>_yyyy_mm_dd_HH:MM`, followed by `_<compound>` for a pure substance, unless `name` is given. The first experiment above has the automatic one; this one has a chosen name:
 
 ```@example own
 isotherm_473 = add_experiment!(notebook; components = ["ethanol"], name = "dens-473")
@@ -288,7 +300,13 @@ experiment_names(points(db; source = "my_lab"))   # the names of the experiment 
 
 ### Editing what you typed
 
-**Why.** A mistake that is noticed later does not mean starting again, and a correction that is applied by hand to forty points is a new source of mistakes. [`update_points!`](@ref) changes columns of a selection with a number, a vector or a function of the current value, and [`remove_points!`](@ref) removes a selection. Two things happened in the laboratory: the densimeter was recalibrated with water, which says that every density is 0.04 % higher than it was written; and the pump was unstable at one point of the 200 °C isotherm (450 bar). Like [`move_reference!`](@ref) and [`publish!`](@ref), `remove_points!` only says what would go unless `confirm = true`, because a point that is removed cannot be found again except in the audit log:
+**Question: how do I correct what I typed?** [`update_points!`](@ref) changes columns of a selection with a number, a vector or a function of the current value; [`remove_points!`](@ref) removes a selection. Two example corrections: every density multiplied by 1.0004 (a calibration factor), and one point removed (200 °C, 450 bar). Like [`move_reference!`](@ref) and [`publish!`](@ref), `remove_points!` only reports what would go unless `confirm = true`.
+
+| Route | Advantage | Disadvantage |
+| :-- | :-- | :-- |
+| `update_points!` / `remove_points!` | One call for any selection; recorded in the audit log | Works on points already in the database |
+| Fix the spreadsheet and import again | The file stays the record of what was entered | The corrected points are added next to the old ones as duplicates (see [Repeated points](@ref)); the old ones still have to be removed |
+| `remove_reference!` and add again | Cleanest when the whole article is wrong | Everything of that reference has to be entered again |
 
 ```@example own
 density = points(db; source = "my_lab", property = "Mass density")
@@ -301,11 +319,11 @@ remove_points!(db, unstable; confirm = true)
 length(points(db; source = "my_lab"))
 ```
 
-The changes are in memory, and each one is written in the audit log of the database when it is saved. A whole article is removed with [`remove_reference!`](@ref).
+The changes are in memory, and each one is written to the audit log of the database when it is saved.
 
 ### Saving
 
-**Why.** Everything so far is in memory, and a session that ends loses it. [`save_database`](@ref) writes a database of your own to its folder, and it is read again, with no download, the next time you call [`database`](@ref) with the same folders:
+Everything so far is in memory. [`save_database`](@ref) writes a database of your own to its folder, and it is read again, without a download, the next time [`database`](@ref) is called with the same folders:
 
 ```@example own
 save_database(db, "my_lab")
@@ -313,9 +331,14 @@ save_database(db, "my_lab")
 
 ## Your own measurements, with a spreadsheet
 
-**Why a spreadsheet.** Typing points one by one is fine for ten points and tedious for ten thousand, and most instruments, and most people who run them, already work in Excel. The package writes a template, you fill it in the units of the bench (the template has a unit menu for each column, and a temperature in °C stays in °C), and the package reads it back, checks it and converts. The spreadsheet is also the way to hand a colleague, who does not write Julia, the job of entering data.
+**Question: when is a spreadsheet better than code?** The package writes a template, you fill it in the units of the bench (each column has a unit menu), and the package reads it back, checks it and converts.
 
-Typing points one by one is fine for ten points and tedious for ten thousand. A second bench, a micro DSC that measures the **volumetric heat capacity** (the heat that one cubic centimetre of liquid absorbs per kelvin, ``c_p^V = \rho\, c_p``), writes its results in Excel. The same steps as above, with an Excel file instead of code, come with the extension that loads when you load `XLSX`:
+| Route | Advantage | Disadvantage |
+| :-- | :-- | :-- |
+| Code | Scriptable and reproducible; good for a program that produces points | Needs Julia; a typing mistake is found only when the call runs |
+| Spreadsheet | Familiar to whoever collects the data; menus for units, properties and phases; `only_check` lists every problem with its cell before anything is added | One experiment per sheet, up to 200 points; the sample data (purity, supplier) are read but not stored yet |
+
+The example is a second set of points, a **volumetric heat capacity** measured by a micro DSC (``c_p^V = \rho\, c_p``), entered through Excel. The spreadsheet functions load with the extension that is activated by loading `XLSX`:
 
 ```@example own
 using XLSX   # loading it activates the spreadsheet functions
@@ -348,14 +371,14 @@ And in `PTS-n` the points, one per row, with the unit, how the uncertainty is gi
 
 (The pictures are the example file drawn by LibreOffice; Excel shows the same cells.)
 
-Only the input cells (the colours are explained in the `Guide`) are for you; the rest is protected. Property, method, phase, sample source, supplier, purity analysis, purification, units and scale are menus: the values that your databases already use come first (most used first), followed by generic choices, so a new point most likely joins what is already there. Method and supplier also accept your own text. Open `template.xlsx`, fill it in and save, or start from one of the examples:
+Only the input cells (the colours are explained in the `Guide`) are editable; the rest is protected. Property, method, phase, sample source, supplier, purity analysis, purification, units and scale are menus: the values already used in your databases come first (most used first), then generic choices, so a new point most likely joins what exists. Method and supplier also accept free text. Open `template.xlsx`, fill it in and save, or start from one of the examples:
 
 - [`example-literature.xlsx`](https://github.com/Eduardo-BDMAlves/ThermophysicalDB.jl/raw/main/docs/src/assets/example-literature.xlsx): the hypothetical article above plus a pure-water experiment (nine points), target `literature`, temperatures in K with `u(T)`, `u(P)` and `u(w)` as expanded uncertainties (``k = 2``).
 - [`example-own-measurements.xlsx`](https://github.com/Eduardo-BDMAlves/ThermophysicalDB.jl/raw/main/docs/src/assets/example-own-measurements.xlsx): the volumetric heat capacity of ethanol and of water (a check of the instrument), temperatures in °C (six points), target `my_lab`. The ethanol sheet gives `u(T)` in °C, which is a difference; the water sheet gives `u(T)` and `u(P)` as relative (`%`), which the package takes of the value in K and kPa.
 
 ### Check before importing
 
-[`import_template`](@ref) with `only_check = true` reads the file and reports every problem, with the cell it is in, **without adding anything**, not even the database named in the file. A file with a wrong date, an unknown unit and a missing component gives all three at once, not one per attempt. The report also says whether the data could be written as a valid ThermoML file and, when they cannot, which criteria fail (the criteria are in the tables at the end of this page):
+**Question: is the file valid?** [`import_template`](@ref) with `only_check = true` reads the file and reports every problem with its cell, **without adding anything**, not even the database named in the file. A file with a wrong date, an unknown unit and a missing component gives all three at once. The report also says whether the data could be written as a valid ThermoML file and, when not, which criteria fail (listed at the end of this page):
 
 ```@example own
 example = pkgdir(ThermophysicalDB, "docs", "src", "assets", "example-literature.xlsx")
@@ -371,11 +394,11 @@ report = import_template(db, example; only_check = true)
 )
 ```
 
-`ok = true` means that the file can be imported, not that it was: `imported` is `false` here, and `points(db; source = "literature")` would still say that no such database exists.
+`ok = true` means that the file can be imported, not that it was: `imported` is `false`, and `points(db; source = "literature")` would still say that no such database exists.
 
 ### Import
 
-When the report is clean, the same call without `only_check` adds the points, and its result has the same `thermoml_compatible` and `thermoml_failures`, with `imported = true`. The database comes from the sheet `Reference` (it is created if it does not exist yet), and the second file goes into a different one, so a single call can also take several files:
+When the report is clean, the same call without `only_check` adds the points; its result has the same `thermoml_compatible` and `thermoml_failures`, with `imported = true`. The database comes from the sheet `Reference` (created if it does not exist), so a single call can take several files, each for its own database:
 
 ```@example own
 result = import_template(db, example; warn_duplicates = false)
@@ -393,13 +416,13 @@ points(db; source = "my_lab")
 
 ### Repeated points
 
-The example file describes the very article that was typed in by hand at the start, so those points are now in two databases, `papers` and `literature`. Nothing is removed or changed when this happens: [`duplicates`](@ref) lists the pairs, [`conflicts`](@ref) those that disagree beyond their uncertainties, and a selection keeps one copy of each by default (`duplicate = true` shows them all). Importing the same file again does the same: the points enter the database, and the later copy is left out of the selections.
+**Question: what if the same points are entered twice?** The example file describes the article that was typed by hand at the start, so those points are now in two databases, `papers` and `literature`. Nothing is removed: [`duplicates`](@ref) lists the pairs, [`conflicts`](@ref) those that disagree beyond their uncertainties, and a selection keeps one copy of each by default (`duplicate = true` shows all). Importing the same file again does the same: the points enter the database and the later copy is left out of selections.
 
 ```@example own
 duplicates(db)
 ```
 
-A few things the template accepts and checks:
+What the template accepts and checks:
 
 - the composition scales *Mole fraction*, *Mass fraction*, *Molality* and *Amount concentration*, and the unit chosen for the amounts must belong to the scale (mol/kg for a molality, not mol/L);
 - a **relative** uncertainty (%) is turned into an absolute one with the value of each point, and the coverage factor goes with it; for `u(T)` the percentage is taken of the temperature in K (also when the column is in °C or °F), see [A percentage of a temperature is taken of the absolute scale](@ref);
@@ -411,9 +434,9 @@ A few things the template accepts and checks:
 
 ## Naming the experiments
 
-**Why.** Months pass, and `my_lab` fills with experiments of both benches: some for the first article, some for the second, some for no article yet. The point that you measured last week and the one from March have the same property, the same instrument and the same compound; what separates them is what you decided to do with them, and that is recorded in **names**. A name is a label on an experiment (not on a single point), and it is what [`points`](@ref) can search for, what a publication lists and what travels with the experiment when it moves to another database.
+**Question: how do I find, later, the experiments of one work among all of them?** Two experiments of the same property, instrument and compound differ only in what you decided to do with them, and that is recorded in **names**. A name is a label on an *experiment* (not on a single point). [`points`](@ref) can search by it, a publication lists it, and it travels with the experiment when it moves to another database.
 
-Every experiment has at least one name (see above). [`add_name!`](@ref) adds another to the experiments of any selection and keeps the others, so a name can mark a group ("the isotherms of paper A") without taking away the name of an experiment. The two density experiments are one group, and the two experiments of the heat-capacity bench another:
+Every experiment has at least one name (see above). [`add_name!`](@ref) adds another to the experiments of a selection and keeps the existing ones, so one name can mark a group without removing the name of an experiment. Here the two density experiments get one name, and the two heat-capacity experiments another:
 
 ```@example own
 density = points(db; source = "my_lab", property = "Mass density")
@@ -427,7 +450,7 @@ add_name!(heat_capacity, "cp-micro-dsc")
 experiment_names(points(db; source = "my_lab"))
 ```
 
-Each point now lists the names of its experiment. The names are a filter of [`points`](@ref) (`experiment = "name"`, a `Regex`, or a vector of names), so one word gets back exactly the experiments of a work, whatever the dates and the properties:
+Each point now lists the names of its experiment. `experiment` is a filter of [`points`](@ref) and takes a name, a `Regex` or a vector of names:
 
 ```@example own
 table(points(db; experiment = "density-isotherms"))
@@ -435,7 +458,7 @@ table(points(db; experiment = "density-isotherms"))
 
 ### Changing and removing names
 
-**Why.** A name is chosen when the work is half done, and a better one appears later. [`modify_name!`](@ref) changes a name on the whole database (every experiment that has it, and the publications that cite it follow, see below) or, with a selection, only on its experiments. [`remove_name!`](@ref) takes one, several (a vector) or all (`true`) away from a selection. As with [`remove_points!`](@ref), nothing happens unless `confirm = true`, and the answer says what would change, so that a name that marks fifty experiments is not changed by accident:
+**Question: how do I change a name safely?** [`modify_name!`](@ref) renames a name in the whole database (every experiment that has it, and the publications that cite it follow, see below) or, with a selection, only on its experiments. [`remove_name!`](@ref) removes one name, several (a vector) or all (`true`) from a selection. As with [`remove_points!`](@ref), nothing happens unless `confirm = true`, and the call reports what would change, so a name that marks fifty experiments is not changed by accident:
 
 ```@example own
 modify_name!(db, "cp-micro-dsc", "cp-bench-b")                    # what would change
@@ -448,11 +471,11 @@ remove_name!(points(db; experiment = "check"), "check"; confirm = true)
 experiment_names(points(db; experiment = "cp-bench-b"))
 ```
 
-The same tools work for the experiments of the ThermoML archive: `add_name!` on a selection of the archive is how you label "the ones I compare with" (the archive is not changed; the names are kept in a file beside it). A name is also given when an experiment is added, with `name`, which is how the point of the next paragraph is named.
+The same functions work on experiments of the ThermoML archive: `add_name!` on a selection of the archive labels "the ones I compare with" (the archive is not changed; the names are kept in a file beside it). A name can also be given when an experiment is added, with `name`, as in the next section.
 
 ### Data that no article uses yet
 
-Measurement goes on. This point at 180 °C, with a pressure of 500 bar (inside the region as well), belongs to no article yet: it has its own name, and the publications of the next sections do not mention it. It is the reason for the care with names: the database now holds more than any one article will use.
+One more point, at 180 °C and 500 bar (also inside the region), belongs to no article yet. It has its own name, and the publications below do not mention it. Its role is to show that a database holds more than any one article uses, and that names, not databases, say which points belong together:
 
 ```@example own
 later = add_experiment!(
@@ -476,11 +499,18 @@ length(points(db; source = "my_lab"))
 
 ## Calling your data "This work"
 
-**Why.** Next to the literature, the points of your bench should not look like one more article: in the figures and tables of paper A the reader has to see which points are the new ones. But `my_lab` holds more than paper A, and two articles are being written at the same time, so "your data" is not the answer. The answer is a **publication**: a description of one article together with the names of the experiments that are its data.
+**Question: how do I mark the points of one article as "This work" when the database holds more?** With a **publication**: the description of one article (title, authors, year, ...) together with the names of the experiments that are its data. Three ways to say which points are "This work" in an output:
+
+| `this_work =` | Meaning | Advantage | Disadvantage |
+| :-- | :-- | :-- | :-- |
+| `:auto` (default) | The publication of the database, if there is only one | Nothing to type | With several publications an export refuses and a table marks none, so it has to be given |
+| `true` / `false` | The publication without a name (all the data of your `:user` databases) / nothing | Simple when everything measured is one article | `true` cannot tell two articles apart |
+| `"paper-A"` or a `Publication` | The experiments listed by that publication | Several articles side by side; follows renames; works across databases | The publication has to be created |
+| A selection of points | Exactly those points | No publication needed; any criterion | Not recorded anywhere, so it has to be repeated in every call |
 
 ### One publication for each article
 
-A [`Publication`](@ref) has the fields of an article (title, authors, year, ...) and, with `name` and `experiments`, the experiments (by name) that are its data. Each article takes its own:
+A [`Publication`](@ref) has the fields of an article and, with `name` and `experiments`, the experiments (by name) that are its data. One per article:
 
 ```@example own
 add_publication!(
@@ -506,11 +536,11 @@ add_publication!(
 publications(db)
 ```
 
-A publication refers to **names**, not to points: measuring more, adding a name or renaming one does not break it (a name that a publication uses cannot be lost), and the experiments of one article can be of several databases.
+A publication refers to **names**, not to points: measuring more, adding a name or renaming one does not break it (a name that a publication uses cannot be removed), and the experiments of one article can be in several databases.
 
 ### In a table
 
-`this_work = "paper-A"` in [`table`](@ref), in the figures and in the exports says which points are "This work" in that output. The points of your databases that are not in the publication are "Own data", and the literature is "Literature":
+`this_work = "paper-A"` in [`table`](@ref), in figures and in exports says which points are "This work" in that output. Points of your databases that are not in the publication are "Own data", and the literature is "Literature":
 
 ```@example own
 mine = points(db; source = "my_lab", property = "Mass density")
@@ -518,11 +548,11 @@ t = table(mine; this_work = "paper-A")
 unique(zip(t.work, t.temperature, t.pressure))
 ```
 
-The point at 180 °C (453.15 K) is in the selection and in the database, and it is "Own data": it is not in paper A. A selection of points can also be given as `this_work`, when a name is more than you need.
+The point at 180 °C (453.15 K) is in the selection and in the database, and it is "Own data": it is not in paper A.
 
 ### In a figure
 
-**Why a figure first.** The first figure of the paper is the one that says where the new data are, and it is where the labels matter. The points of the publication are one group of their own, drawn on top, larger than the others, with the label of the publication in the legend; with `marker_by = :work` the literature is one group too, instead of one marker for each article (twenty articles are a legend that nobody reads). The figure is the plane of the survey again, now with the conditions of paper A inside the region that was chosen, in °C and bar with the pressure on a logarithmic scale. The marker of "This work" is a hexagon (`highlight_marker`), and the colour of every marker is the density, so the new points are read against the literature next to them:
+**Question: how do I show new data against the literature?** The points of the publication are one group, drawn on top and larger than the others, with the publication label in the legend. With `marker_by = :work` the literature is also one group, instead of one marker per article (twenty articles are a legend nobody reads). The marker of "This work" is set by `highlight_marker` in [`plot_style`](@ref), here a hexagon; the colour of every marker is the density, so new points are read against their neighbours. The figures have a faint grid (`plot_style(grid = false)` removes it), with lines between the labelled ticks, to read positions:
 
 ```@example own
 density_all = points(db; component = "ethanol", pure = true, property = "Mass density")
@@ -540,7 +570,7 @@ plot_xpt(
 )
 ```
 
-The point at 180 °C is in the database but not in paper A, so it is not highlighted: the legend lists it as "Own data", apart from the literature and from "This work". The values themselves are better seen with the literature around the conditions of the bench. The filter `temperature = (380.0, 480.0)` (kelvin) keeps the neighbourhood; the density in g/cm³ and the pressure in bar, which is on a logarithmic axis, are other units than the first figure's, to show that every figure converts to the unit that you ask for (`xunit`, `yunit`, `cunit`):
+The 180 °C point is in the database but not in paper A, so it is not highlighted. To see the values, keep the literature around the bench conditions (`temperature = (380.0, 480.0)`, in kelvin) and draw isotherms. This figure uses other units than the first: pressure in bar on a logarithmic x axis and density in g/cm³; every figure converts to the unit requested (`xunit`, `yunit`, `cunit`):
 
 ```@example own
 nearby = points(
@@ -563,11 +593,11 @@ plot_isotherms(
 )
 ```
 
-Each colour is one temperature (in kelvin, the unit of the data, since `cunit` was not given). If your isotherm follows the trend of the literature the new points lie on the line of the points around them; if it does not, either the instrument or the article is wrong, and the figure is the quickest way to see it.
+Each colour is one temperature (in kelvin, the unit of the data, since `cunit` was not given). If the new isotherm follows the trend of the literature, its points lie on the line of the points around them; if not, either the measurement or the article has a problem, and the figure is the quickest way to see it.
 
 ### The tables and the references of the paper
 
-**Why.** A paper that contains its own data does not cite itself, and the articles of the *others* that it compares with must be in its bibliography. The publication says how your data are referred to, and the export builds the references from the selection. `cite` is kept in the `Publication` and every export can choose again:
+**Question: how does the paper cite the data?** A paper that contains its own data does not cite itself, but the articles it compares with belong in its bibliography. The publication records how its data are referred to, and the export builds the references from the selection. `cite` is stored in the `Publication`, and each export can choose again:
 
 | `cite` | The `reference` column and the references table | The `.bib` | For |
 | :-- | :-- | :-- | :-- |
@@ -584,7 +614,7 @@ write_references(joinpath(out, "paper_A_refs"), comparison; this_work = "paper-A
 sort(readdir(out))
 ```
 
-A selection of several databases is written as one list: the points of each database one after the other in the same file (the header once), the articles of all of them in one `.bib` (an article that two databases hold, with the same DOI, is one entry with one key), and one row of the references table for each property of your data. The ThermoML formats are for one database: export each part of `parts(view)`. The file has what the selection has: the point at 180 °C is in the first export, as "Own data", and the selection by name leaves it out:
+A selection of several databases is written as one list: the points of each database one after the other in the same file (header once), the articles of all of them in one `.bib` (an article held by two databases with the same DOI is one entry), and one row of the references table for each property of your data. The ThermoML formats are for one database: export each part of `parts(view)`. The file has what the selection has: the 180 °C point is in the first export, as "Own data", and the selection by name leaves it out:
 
 ```@example own
 only_a = points(db; experiment = "density-isotherms")
@@ -593,18 +623,21 @@ export_points(joinpath(out, "paper_A_only"), only_a; this_work = "paper-A", form
 
 ## When the article is published
 
-**Why a flow of its own.** For months the points were yours, in `my_lab`. Once the article has a DOI they are literature: someone else can cite them, and the figures of the next work should draw them like any other article, with its reference. The databases never mix (your data stay in `my_lab`, the literature in its own database, and the archive is read only), so the move of the data is something that you decide, with two functions that only say what they would do until `confirm = true`:
+**Question: how do my points become literature?** They stay in `my_lab` while they are yours. Once the article has a DOI they are literature: others can cite them, and later figures draw them like any article, with its reference. Databases never mix, so the move is explicit, and each function only reports what it would do until `confirm = true`:
 
-- [`move_experiments!`](@ref) moves the experiments that a name or a selection says to another database of yours, and [`move_reference!`](@ref) a whole reference. When only some points of an experiment are selected, those are copied and the others stay. The names go with the experiments.
-- [`publish!`](@ref) is the flow for the points of one article once it has a DOI: they become the reference of that article (title, authors, journal, year and pages from the DOI, completed with the publication), in a database of literature, and the publication ends. The rest of your notebook, here the 180 °C point, the heat-capacity bench and paper B, stays where it is.
+| Function | Moves | Use when |
+| :-- | :-- | :-- |
+| [`publish!`](@ref) | The data of one publication (or of a selection) into a literature database, with the reference built from the DOI | The article is out: the usual case |
+| [`move_experiments!`](@ref) | The experiments selected by name or selection; if only some points of an experiment are selected, they are copied and the others stay | You reorganise your own databases, with no DOI involved |
+| [`move_reference!`](@ref) | A whole reference, with its experiments | A typed article was created in the wrong database |
 
-Paper A is out. The destination is a database of literature for your published data (a new one, since `papers` holds typed articles; use any you have):
+Paper A is out. The destination is a literature database for your published data (a new one, because `papers` holds typed articles; any existing one works):
 
 ```@example own
 add_database!(db, "papers_lit"; kind = :literature, dir = root)
 ```
 
-First, what would happen. Check that the number of points and experiments is what the article reports; nothing has changed yet:
+First, what would happen. Check that the number of points and experiments matches the article; nothing changes yet:
 
 ```@example own
 plan = publish!(db, "paper-A"; doi = "10.5555/example.2026.100", to = "papers_lit", online = false)
@@ -618,7 +651,7 @@ publish!(db, "paper-A"; doi = "10.5555/example.2026.100", to = "papers_lit", onl
 length(points(db; source = "papers_lit")), length(points(db; source = "my_lab"))
 ```
 
-The points are now literature, with the reference of the article (its DOI), and are found by the name they kept; paper B and the point at 180 °C are still in `my_lab`, and the figures and tables of paper B still know what is "This work":
+The points are now literature, with the reference of the article (its DOI), and are found by the name they kept. Paper B and the 180 °C point are still in `my_lab`, and the tables and figures of paper B still know what is "This work":
 
 ```@example own
 points(db; experiment = "density-isotherms")
@@ -628,11 +661,11 @@ points(db; experiment = "density-isotherms")
 publications(db)
 ```
 
-`publish!(db; doi = ...)` with no name publishes all the data of your databases, the publication of [`set_publication!`](@ref), for the case in which everything you measured is one article. `publish!(db, selection; doi = ...)` takes any selection of points. The moves are in memory until [`save_database`](@ref), which writes the audit log of the move in both databases.
+`publish!(db; doi = ...)` with no name publishes all the data of your databases, the publication of [`set_publication!`](@ref), for when everything measured is one article; `publish!(db, selection; doi = ...)` takes any selection. The moves are in memory until [`save_database`](@ref), which writes the audit log of the move in both databases.
 
 ## What a reference needs
 
-There are two levels, and they are different questions. The first is what the **package** needs to store a reference: when something here is missing the import refuses and lists the cell, and nothing is added. The second is what **ThermoML** needs to write the same data as a valid ThermoML file: the package stores the data anyway, and the report lists what fails in `thermoml_failures`, so you can fix it now or later. Both apply to the spreadsheet and to the functions (`add_reference!`, `add_experiment!`, `add_measurement!`, `add_reference_data!`).
+Two levels, two different questions. What the **package** needs to store a reference: when something is missing, the import refuses and lists the cell, and nothing is added. What **ThermoML** needs to write the same data as a valid ThermoML file: the package stores the data anyway, and `thermoml_failures` lists what fails, so it can be fixed now or later. Both apply to the spreadsheet and to the functions (`add_reference!`, `add_experiment!`, `add_measurement!`, `add_reference_data!`).
 
 ### Required to add a reference to a database
 
