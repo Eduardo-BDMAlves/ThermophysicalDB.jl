@@ -190,6 +190,7 @@ ThermophysicalDB.BibtexReport
 
 ```@docs
 plotdata
+reference_label_texts
 plot_comparison
 plot_isotherms
 plot_isobars

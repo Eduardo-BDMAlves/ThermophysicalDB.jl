@@ -986,3 +986,54 @@ end
     # DynamicQuantities keeps no text of its units: the error says to use text.
     @test_throws ArgumentError plot_xpt(view; common..., xunit = DQ.uparse("K"))
 end
+
+@testitem "Reference labels of the legends" tags = [:plots] begin
+    using ThermophysicalDB
+    db = ThermophysicalDB.Database(ThermophysicalDB.Member[])
+    root = mktempdir()
+    add_database!(db, "lit"; kind = :literature, dir = root)
+    function article(doi, authors, year, title)
+        r = add_reference!(db; database = "lit", doi, authors, year, title)
+        e = add_experiment!(r; components = ["ethanol"])
+        for T in (290.0, 300.0)
+            add_measurement!(
+                e;
+                property = "Mass density",
+                unit = "kg/m3",
+                value = 790.0 - T / 100,
+                temperature = T,
+                pressure = 101.325,
+            )
+        end
+    end
+    article("10.1/a", ["Mylona, S. K."], 2020, "Surfaces of ethanol")
+    article("10.1/b", ["Silva, A.", "Souza, B."], 2019, "Density of ethanol")
+    article("10.1/c", ["Lima, C.", "Costa, D.", "Reis, E."], 2018, "Another density")
+    article("10.1/d", ["Lima, C.", "Rocha, F.", "Reis, G."], 2018, "A third density")
+    article("10.1/e", String[], 2017, "No authors")
+    d = plotdata(points(db; component = "ethanol"))
+    labels(style) = unique(reference_label_texts(d, style))
+    @test sort(labels(:author_year)) == sort([
+        "Mylona (2020)",
+        "Silva and Souza (2019)",
+        "Lima et al. (2018a)",
+        "Lima et al. (2018b)",
+        "10.1/e",
+    ])
+    @test "(Mylona, 2020)" in labels(:author_year_paren)
+    @test "Silva 2019" in labels(:surname_year)
+    @test sort(labels(:numeric)) == ["[1]", "[2]", "[3]", "[4]", "[5]"]
+    @test any(startswith("mylona2020"), labels(:key))
+    @test sort(labels(:doi)) == sort(unique(ThermophysicalDB.column(d, :doi)))
+    @test length(labels(r -> string(r.year, "/", r.doi))) == 5
+    @test_throws ArgumentError reference_label_texts(d, :nothing_like_this)
+
+    groups = ThermophysicalDB.point_groups(d, :reference)
+    @test "Mylona (2020)" in [g.label for g in groups]
+    @test ThermophysicalDB.natural_key("[2]") < ThermophysicalDB.natural_key("[10]")
+    fig = plot_xpt(points(db; component = "ethanol"); spec = true)
+    @test any(l -> l.label == "Silva and Souza (2019)", only(fig.panels).layers)
+    doi_fig = plot_xpt(points(db; component = "ethanol"); label_style = :doi, spec = true)
+    @test any(l -> l.label == "10.1/a", only(doi_fig.panels).layers)
+    @test_throws ArgumentError plot_xpt(points(db); label_style = :bad, spec = true)
+end

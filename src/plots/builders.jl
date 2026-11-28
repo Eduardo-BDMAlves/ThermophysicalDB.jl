@@ -62,6 +62,7 @@ function resolve_options(;
     unitformat = nothing,
     uncertainty = nothing,
     marker_by = :default,
+    label_style = :author_year,
 )
     s = resolve_style(style, colormap)
     defaults = plot_defaults()
@@ -75,7 +76,13 @@ function resolve_options(;
     by = marker_by === :default ? defaults.marker_by : marker_by
     by in MARKER_BY ||
         throw(ArgumentError("marker_by must be one of $(MARKER_BY), got $(repr(by))"))
-    return (; style = s, format, uncertainty = mode, marker_by = by)
+    return (;
+        style = s,
+        format,
+        uncertainty = mode,
+        marker_by = by,
+        label_style = check_label_style(label_style),
+    )
 end
 
 # The tags "(a)", "(b)", ... of the panels: `setting` is `:auto` (`auto` says whether to have
@@ -271,7 +278,7 @@ function figure_comparison(
     ys = Float64.(column(d, :value))
     calc = calculated(d, model, args)
     dev = deviation!(Vector{Float64}(undef, length(d)), ys, calc, spec)
-    groups = point_groups(d, o.marker_by)
+    groups = point_groups(d, o.marker_by; label_style = o.label_style)
     symbol = symbol_of(property)
     unit = value_unit(d, property)
 
@@ -337,7 +344,7 @@ function rows_mask(rows::AbstractVector{<:Integer}, n::Integer)
 end
 
 # The keywords that are options of the figure and the ones that filter the selection.
-const OPTION_KEYS = (:style, :colormap, :unitformat, :uncertainty, :marker_by)
+const OPTION_KEYS = (:style, :colormap, :unitformat, :uncertainty, :marker_by, :label_style)
 function split_options(kwargs)
     opts = Dict{Symbol,Any}()
     filters = Dict{Symbol,Any}()
@@ -403,7 +410,7 @@ function figure_lines(
     keep = findall(isfinite, level)
     sub = keep == 1:length(d) ? d : subset_data(d, [isfinite(l) for l in level])
     cond_keep = level[keep]
-    groups = point_groups(sub, o.marker_by)
+    groups = point_groups(sub, o.marker_by; label_style = o.label_style)
     layers = group_layers(o.style, groups, xs[keep], ys[keep]; color = cond_keep)
     if model !== nothing
         calc = model_values(sub, model; args)
@@ -464,7 +471,7 @@ function figure_parity(
     unit = value_unit(d, property)
     ys = Float64.(column(d, :value))
     calc = calculated(d, model, args)
-    groups = point_groups(d, o.marker_by)
+    groups = point_groups(d, o.marker_by; label_style = o.label_style)
     layers = group_layers(o.style, groups, calc, ys)
     finite = [v for v in vcat(calc, ys) if isfinite(v)]
     isempty(finite) && throw(ArgumentError("there are no finite values to compare"))
@@ -611,7 +618,7 @@ function figure_residuals(
     ys = Float64.(column(d, :value))
     calc = calculated(d, model, args)
     dev = deviation!(Vector{Float64}(undef, length(d)), ys, calc, spec)
-    groups = point_groups(d, by)
+    groups = point_groups(d, by; label_style = o.label_style)
     layers = Layer[spec.kind === :smape ?
           Layer(; kind = :hline, y = [0.0], color = o.style.foreground, alpha = 0.0) :
           Layer(;
@@ -734,7 +741,7 @@ function figure_xpt(
     layers = Layer[]
     if !isempty(base)
         sub = length(base) == length(d) ? d : subset_data(d, .!mask)
-        groups = point_groups(sub, o.marker_by)
+        groups = point_groups(sub, o.marker_by; label_style = o.label_style)
         append!(layers, group_layers(o.style, groups, xs[base], ys[base]; color = cs[base]))
     end
     star = findall(mask)
@@ -945,7 +952,7 @@ function figure_facets(
         only_property(d)
         [
             (g.label, subset_data(d, rows_mask(g.rows, length(d)))) for
-            g in point_groups(d, by; maxgroups = maxpanels)
+            g in point_groups(d, by; maxgroups = maxpanels, label_style = o.label_style)
         ]
     end
     length(pieces) <= maxpanels || throw(
@@ -968,7 +975,7 @@ function figure_facets(
         property = only_property(piece)
         xs = variable_values(piece, x)
         ys = Float64.(column(piece, :value))
-        groups = point_groups(piece, inner_by)
+        groups = point_groups(piece, inner_by; label_style = o.label_style)
         cs = color === nothing ? nothing : variable_values(piece, color)
         layers = group_layers(o.style, groups, xs, ys; color = cs)
         push!(

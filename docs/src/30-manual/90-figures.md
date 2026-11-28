@@ -249,3 +249,25 @@ plot_comparison(d; model = kell, backend = :plots)
 ## Styles, labels and defaults
 
 A [`PlotStyle`](@ref) (`plot_style(:default)`, `plot_style(:neon)`) sets colours, markers and sizes; `plot_defaults(...; persist = true)` sets the defaults for this session and keeps them for the next ones. The symbol of a property that has none (or that you want written another way) is set with [`register_symbol!`](@ref).
+
+### How a reference is written in the legend
+
+With `marker_by = :reference` each article is one entry of the legend. `label_style` says how it is written:
+
+| `label_style` | Example | Use when |
+| :-- | :-- | :-- |
+| `:author_year` (default) | Mylona et al. (2020) | The text of a paper |
+| `:author_year_paren` | (Mylona et al., 2020) | The style of a citation in parentheses |
+| `:surname_year` | Mylona 2020 | Short legends with many articles |
+| `:numeric` | [1] | The shortest; the numbers follow the order of the points, so a table has to say which is which |
+| `:key` | mylona2020surfaces | The same as the `.bib` file of the references |
+| `:doi` | the DOI | Where the article has to be identified without ambiguity |
+| a function | whatever it returns | Your own pattern |
+
+One author is written `Mylona`, two `Mylona and Silva` and three or more `Mylona et al.`. When two articles of the selection give the same text, letters follow the year (`2020a`, `2020b`, in the order of the DOI); the letters depend on the selection, so the same article can be `2020` in a figure that has only it. Without authors the DOI is written, and without a year `n.d.`. A function gets `(; source, doi, year, authors, title, journal)` and must return a different text for each article, because articles with the same text are one group:
+
+```julia
+plot_xpt(data; label_style = r -> string(first(r.authors), ", ", r.year))
+```
+
+[`reference_label_texts`](@ref) gives the texts of a selection, for a table that has to agree with the legend.

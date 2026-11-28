@@ -39,7 +39,7 @@ function figure_deviation_map(
     top = top > 0 ? top : 1.0
     range = absolute_value ? (0.0, top) : (-top, top)
     colormap = absolute_value ? o.style.colormap : o.style.diverging
-    groups = point_groups(d, o.marker_by)
+    groups = point_groups(d, o.marker_by; label_style = o.label_style)
     layers = group_layers(o.style, groups, xs, ys; color = dev)
     label = deviation_label(
         spec,
@@ -250,7 +250,7 @@ function figure_ternary(
     limits = limits[1] == limits[2] ? (limits[1] - 1, limits[2] + 1) : limits
     keep_data =
         length(keep) == length(sub) ? sub : subset_data(sub, rows_mask(keep, length(sub)))
-    groups = point_groups(keep_data, o.marker_by)
+    groups = point_groups(keep_data, o.marker_by; label_style = o.label_style)
     append!(layers, group_layers(o.style, groups, xs, ys; color = cs))
     panel = PanelSpec(;
         layers,

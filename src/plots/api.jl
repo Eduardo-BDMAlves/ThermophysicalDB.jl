@@ -10,7 +10,10 @@ the axes and of the colour (text such as `"MPa"`, or a unit of a units package),
 exactly by [`table`](@ref). `style` is a [`PlotStyle`](@ref) or `:default` / `:neon`,
 `colormap` the name of a colour scheme, `unitformat` one of `:square`, `:round`, `:slash` or a
 function (see [`axis_label`](@ref)), `marker_by` what the markers tell apart (`:reference`,
-`:method`, `:phase`, `:year_group`, `:work`, `nothing`), `uncertainty` (`:auto`, `:bars`, `:band`,
+`:method`, `:phase`, `:year_group`, `:work`, `nothing`), `label_style` how a reference is written in
+the legend when `marker_by = :reference` (`:author_year`, the default, gives `Mylona et al. (2020)`;
+`:author_year_paren`, `:surname_year`, `:numeric`, `:key`, `:doi`, or a function of the reference,
+see [`reference_label_texts`](@ref)), `uncertainty` (`:auto`, `:bars`, `:band`,
 `:none`), `size = (width, height)` the size of the figure in pixels (each figure has its own
 default), `backend` the plotting package and `spec = true` the [`FigureSpec`](@ref) without
 drawing it. The defaults are those of [`plot_defaults`](@ref). When the database has a

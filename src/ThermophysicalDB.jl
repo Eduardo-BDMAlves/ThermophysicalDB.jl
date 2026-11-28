@@ -113,6 +113,7 @@ include("plots/kde.jl")
 include("plots/style.jl")
 include("plots/spec.jl")
 include("plots/data.jl")
+include("plots/reflabels.jl")
 include("plots/builders.jl")
 include("plots/vle.jl")
 include("plots/extra.jl")
@@ -217,6 +218,7 @@ export COMPOSITION_SCALES,
     plot_xpt,
     plot_xy,
     plotdata,
+    reference_label_texts,
     register_symbol!,
     render,
     reset_plot_defaults!,
