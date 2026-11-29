@@ -1,6 +1,6 @@
 # Location of the on-disk data: one root directory with a sub-directory per data source.
 #
-#   <root>/thermoml/   cached NIST/TRC ThermoML archive and its manifest
+#   <root>/thermoml/   cached ThermoML archive and its manifest
 #   <root>/user/       the user's own database (never touched by archive updates)
 
 const DATA_DIR_ENV = "THERMOPHYSICALDB_DATA_DIR"

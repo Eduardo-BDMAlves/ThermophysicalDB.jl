@@ -9,7 +9,7 @@ This page is a guided tour of the functions you use when you **measure points an
 The questions, in order:
 
 1. **Where is the gap?** Which conditions of a property have no point in the literature, so that a new measurement adds something.
-2. **Where do my points live?** The NIST archive is read-only; your data and the articles it lacks go in databases of your own, searched together with the archive as if it were one (see [Several databases that look like one](@ref updates)).
+2. **Where do my points live?** The ThermoML archive is read-only; your data and the articles it lacks go in databases of your own, searched together with the archive as if it were one (see [Several databases that look like one](@ref updates)).
 3. **How do I add the data?** By code, in one call per article, or from an Excel template; with the units you write them in.
 4. **How do I fix and name what I typed?** Edit or remove points, and label experiments so that they can be selected later.
 5. **How do I show which points are mine?** "This work" in tables, figures and exports, for one article although the database holds more.
@@ -23,7 +23,7 @@ Main.DocsSetup.activate!()
 
 ## Creating databases of your own
 
-**Question: where should my points go?** Not in the archive: it is a copy of what NIST publishes and is replaced when NIST updates it. And not mixed with typed literature either, because the two differ in what is known about them: for your own measurements you know the sample and the instrument, for an article you only know what its authors wrote. Each database therefore has a *kind*, and the databases stay **separate**: a point belongs to one of them, and they are searched together only when you ask for it.
+**Question: where should my points go?** Not in the archive: it is a copy of the published archive and is replaced when the archive is updated. And not mixed with typed literature either, because the two differ in what is known about them: for your own measurements you know the sample and the instrument, for an article you only know what its authors wrote. Each database therefore has a *kind*, and the databases stay **separate**: a point belongs to one of them, and they are searched together only when you ask for it.
 
 | Kind | For | Priority when the same point is in two databases |
 | :-- | :-- | :-- |

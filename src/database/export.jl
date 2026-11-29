@@ -274,7 +274,11 @@ function merge_rows(c::NamedTuple, idx::Vector{Int})
 end
 
 # The references tables of the parts as one: the rows of the same article and property are one.
-function merge_summaries(summaries::Vector{ReferenceSummary}, bib::Bibliography)
+function merge_summaries(
+    summaries::Vector{ReferenceSummary},
+    bib::Bibliography,
+    label_style::Union{Symbol,Function} = :author_year,
+)
     first_summary = summaries[1]
     columns = [getfield(s, :columns) for s in summaries]
     names = keys(columns[1])
@@ -292,6 +296,8 @@ function merge_summaries(summaries::Vector{ReferenceSummary}, bib::Bibliography)
     perm = sortperm([(r.year, r.month, lowercase(r.key), r.property) for r in rows])
     sorted = rows[perm]
     merged = NamedTuple{names}(Tuple([r[k] for r in sorted] for k in names))
+    labels = citation_labels(bib, merged.key, label_style)
+    merged = merge(merged, (; citation = String[labels[k] for k in merged.key]))
     legend = Dict{String,String}()
     for s in summaries, (k, x) in getfield(s, :legend)
         get!(legend, k, x)
@@ -338,7 +344,7 @@ function reference_summary(
             rest...,
         ) for (k, p) in enumerate(sel.view.parts) if !isempty(p)
     ]
-    return merge_summaries(summaries, sel.total)
+    return merge_summaries(summaries, sel.total, get(rest, :label_style, :author_year))
 end
 
 function build_bibliography(

@@ -132,6 +132,7 @@ const DEFAULT_SETTINGS = (
     uncertainty = :auto,
     backend = nothing,
     marker_by = :reference,
+    label_style = :author_year,
 )
 
 function check_default(name::Symbol, value)
@@ -149,6 +150,8 @@ function check_default(name::Symbol, value)
         value === nothing || value in PLOT_BACKENDS_KNOWN
     elseif name === :marker_by
         value === nothing || value in (:reference, :method, :phase, :year_group, :work)
+    elseif name === :label_style
+        value in LABEL_STYLES
     elseif name === :colormap
         value === nothing || value isa Symbol
     else
@@ -178,7 +181,7 @@ end
 
 """
     plot_defaults(; style, colormap, deviation, deviation_unit, unitformat, uncertainty,
-                  backend, marker_by, persist = false) -> NamedTuple
+                  backend, marker_by, label_style, persist = false) -> NamedTuple
 
 The defaults of the figures: the values that a figure uses when you do not give them. Without
 arguments it returns the current ones. `style` is `:default` or `:neon` ([`plot_style`](@ref));
@@ -187,7 +190,8 @@ arguments it returns the current ones. `style` is `:default` or `:neon` ([`plot_
 [`axis_label`](@ref); `uncertainty` how the uncertainty of the points is shown (`:auto`, `:bars`,
 `:band` or `:none`); `backend` (`:makie` or `:plots`) the one that draws when both are loaded;
 `marker_by` what the marker of a point tells apart (`:reference`, `:method`, `:phase`,
-`:year_group`, `:work` or `nothing`).
+`:year_group`, `:work` or `nothing`); `label_style` how the legends write a reference (one of the
+symbols of [`reference_label_texts`](@ref); a function cannot be a default, give it to the figure).
 
 The new values hold for this Julia session. With `persist = true` they are also kept with
 Preferences.jl, in the `LocalPreferences.toml` of the active environment, and are the starting

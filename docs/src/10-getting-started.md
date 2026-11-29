@@ -43,7 +43,7 @@ What that call does depends on what is already on your machine:
 
 | Situation | What `database()` does |
 | :-- | :-- |
-| First use ever | Downloads the ThermoML Archive from NIST (about 190 MB), verifies its SHA-256 digest, parses the 11 923 articles, and writes a binary cache next to the archive. This takes a few minutes. |
+| First use ever | Downloads the ThermoML Archive (about 190 MB), verifies its SHA-256 digest, parses the 11 923 articles, and writes a binary cache next to the archive. This takes a few minutes. |
 | Later sessions | Checks whether a new version of the database was published (it warns you if so, see [Updates](@ref updates)), then loads the binary cache, which is much faster than parsing. |
 | Same session | Returns the object it already built, immediately. |
 

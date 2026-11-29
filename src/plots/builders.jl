@@ -62,7 +62,7 @@ function resolve_options(;
     unitformat = nothing,
     uncertainty = nothing,
     marker_by = :default,
-    label_style = :author_year,
+    label_style = :default,
 )
     s = resolve_style(style, colormap)
     defaults = plot_defaults()
@@ -81,7 +81,9 @@ function resolve_options(;
         format,
         uncertainty = mode,
         marker_by = by,
-        label_style = check_label_style(label_style),
+        label_style = check_label_style(
+            label_style === :default ? defaults.label_style : label_style,
+        ),
     )
 end
 

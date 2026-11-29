@@ -290,12 +290,14 @@ function export_head(
     report === :gum && round_metrological!(t.value, t.unc, t.unc_k2)
 
     label = fill("", length(rf))
+    texts = Dict{String,String}(zip(summary.key, summary.citation))
     for (k, id) in enumerate(bib.ids)
         entry = bib.entries[k]
         doi = collapse === nothing ? rf.doi[id] : something(field_value(entry, "doi"), "")
         label[id] =
             reference === :key ? entry.key :
-            reference === :text ? citation_text(entry) : (isempty(doi) ? entry.key : doi)
+            reference === :text ? get(texts, entry.key, citation_text(entry)) :
+            (isempty(doi) ? entry.key : doi)
     end
     n = length(view.rows)
     reference_column = Vector{String}(undef, n)

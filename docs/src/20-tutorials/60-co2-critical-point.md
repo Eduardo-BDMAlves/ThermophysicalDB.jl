@@ -424,7 +424,7 @@ The pressure is on the horizontal axis and the temperature is the colour, so iso
 
 ## References
 
-The equations of state and the reference equation are cited in the text; the full entries are in the [Bibliography](@ref bibliography). The experimental data come from the ThermoML Archive of NIST/TRC and the articles it indexes; see [About the data](@ref 40-about-data).
+The equations of state and the reference equation are cited in the text; the full entries are in the [Bibliography](@ref bibliography). The experimental data come from the ThermoML Archive and the articles it indexes; see [About the data](@ref 40-about-data).
 
 ## Sources of the data
 

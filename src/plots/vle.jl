@@ -23,9 +23,12 @@ rows of a table: for each, the reference, the system, the temperature and the pr
 units of the table, `NaN` when the point does not say) and the mole fraction of the first
 component in the liquid (`x`) and in the vapour (`y`), `NaN` when it was not measured, and
 `fixed`, the condition that the point holds fixed (`:temperature` for a bubble pressure,
-`:pressure` for a boiling temperature, `:both` when both were set).
+`:pressure` for a boiling temperature, `:both` when both were set). `source` is the database of the
+reference, `work` the label of the points of the user (`""` for the literature) and `refs` the
+authors of the references, which the legends use.
 """
 struct EquilibriumPoints
+    source::Vector{String}
     doi::Vector{String}
     year::Vector{Int16}
     components::Vector{String}
@@ -34,6 +37,8 @@ struct EquilibriumPoints
     x::Vector{Float64}
     y::Vector{Float64}
     fixed::Vector{Symbol}
+    work::Vector{String}
+    refs::Dict{RefKey,RefInfo}
 end
 
 Base.length(e::EquilibriumPoints) = length(e.x)
@@ -83,6 +88,8 @@ function equilibrium(d::PlotData)
     tunit, punit = temperature_unit(d), pressure_unit(d)
     doi, year, comps = c.doi, c.year, c.components
     n = length(d)
+    sources = column(d, :source)
+    works = work_labels(d)
     prop = c.property
     role = fill(:none, n)
     for i = 1:n
@@ -118,6 +125,8 @@ function equilibrium(d::PlotData)
     end
     used = falses(n)
     out = (
+        source = String[],
+        work = String[],
         doi = String[],
         year = Int16[],
         components = String[],
@@ -128,6 +137,8 @@ function equilibrium(d::PlotData)
         fixed = Symbol[],
     )
     function add!(i, T, p, x, y, fixed)
+        push!(out.source, sources[i])
+        push!(out.work, works === nothing || works[i] == LITERATURE_LABEL ? "" : works[i])
         push!(out.doi, doi[i])
         push!(out.year, year[i])
         push!(out.components, comps[i])
@@ -204,6 +215,7 @@ function equilibrium(d::PlotData)
         end
     end
     return EquilibriumPoints(
+        out.source,
         out.doi,
         out.year,
         out.components,
@@ -212,6 +224,8 @@ function equilibrium(d::PlotData)
         out.x,
         out.y,
         out.fixed,
+        out.work,
+        d.refs,
     )
 end
 
@@ -256,9 +270,29 @@ function sections(e::EquilibriumPoints, by::Symbol, tol, wanted)
     return sections
 end
 
-function reference_groups(e::EquilibriumPoints, rows::Vector{Int}, style::PlotStyle)
-    labels = [isempty(e.doi[i]) ? string(e.year[i]) : e.doi[i] for i in rows]
-    names = sort(unique(labels))
+# The groups of the legend: one for each reference, written as `label_style` says, and one for the
+# points of the user (see `this_work`), whose label is the one of the publication.
+function reference_groups(
+    e::EquilibriumPoints,
+    rows::Vector{Int},
+    style::PlotStyle,
+    label_style::Union{Symbol,Function} = :author_year,
+)
+    keys_ = RefKey[]
+    seen = Set{RefKey}()
+    ids = Dict{Int,RefKey}()
+    for i in rows
+        k = (e.source[i], e.doi[i], Int(e.year[i]))
+        ids[i] = k
+        k in seen || (push!(seen, k); push!(keys_, k))
+    end
+    texts = label_style === :doi ? nothing : label_table(keys_, e.refs, label_style)
+    labels = String[
+        !isempty(e.work[i]) ? e.work[i] :
+        texts === nothing ? (isempty(e.doi[i]) ? string(e.year[i]) : e.doi[i]) :
+        texts[ids[i]] for i in rows
+    ]
+    names = sort!(unique(labels); by = natural_key)
     return [
         (name, rows[findall(==(name), labels)], group_marker(style, k)...) for
         (k, name) in enumerate(names)
@@ -350,7 +384,7 @@ function figure_vle(
     for rows in secs
         layers = Layer[]
         level = sum(cond[rows]) / length(rows)
-        for (name, r, marker, filled) in reference_groups(e, rows, o.style)
+        for (name, r, marker, filled) in reference_groups(e, rows, o.style, o.label_style)
             for (xs, ys, isbubble) in ((e.x, value, true), (e.y, value, false))
                 keep = [i for i in r if isfinite(xs[i]) && isfinite(ys[i])]
                 isempty(keep) && continue

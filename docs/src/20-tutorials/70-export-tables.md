@@ -109,7 +109,7 @@ Thermal conductivity of liquid toluene~\\cite{$cites}.
 
 ## The notice
 
-The data of this tutorial come from one database, the NIST/TRC ThermoML Archive, and the files carry the notice of that database: where the data come from, how to cite the dataset, that the data were reformatted, and that the articles should be credited. It is the first line of the `.csv` and `.tex` (after `#` and `%`), a comment at the top of the `.bib` and of the tables of references, the `origin` entry of a `.json`, the `origin` group of a `.jld2` and the `origin` sheet of a `.xlsx`:
+The data of this tutorial come from one database, the ThermoML Archive, and the files carry the notice of that database: where the data come from, how to cite the dataset, that the data were reformatted, and that the articles should be credited. It is the first line of the `.csv` and `.tex` (after `#` and `%`), a comment at the top of the `.bib` and of the tables of references, the `origin` entry of a `.json`, the `origin` group of a `.jld2` and the `origin` sheet of a `.xlsx`:
 
 ```@example export
 print(ThermophysicalDB.notice_text())

@@ -1,7 +1,7 @@
 # The compound database: one row per chemical species, with every way of naming it.
 #
 # It is separate from the ThermoML dataset on purpose. The ThermoML archive stays exactly as
-# NIST publishes it; this table only helps to find, identify and complete compounds, and it is
+# it is published; this table only helps to find, identify and complete compounds, and it is
 # linked to the dataset by the InChIKey (see `link_compounds`). Each row keeps where it came
 # from (`source`, and `retrieved` for data fetched later) and whether the user added or
 # changed it (`custom`).

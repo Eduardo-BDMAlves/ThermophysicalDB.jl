@@ -44,7 +44,7 @@ mixture("Viscosity")
 
 ## Naming the components in other ways
 
-The names above are the ones the articles use, but you do not have to remember them. The archive stays as NIST publishes it, and a second, separate database, the [compound database](@ref compounds), knows every way of naming a compound. `database()` joins the two (see [`link_compounds!`](@ref)), and each component can be named in a different way: here ethanol by its SMILES and water by its CAS number. The compound database is loaded the first time a name has to be understood.
+The names above are the ones the articles use, but you do not have to remember them. The archive stays as it is published, and a second, separate database, the [compound database](@ref compounds), knows every way of naming a compound. `database()` joins the two (see [`link_compounds!`](@ref)), and each component can be named in a different way: here ethanol by its SMILES and water by its CAS number. The compound database is loaded the first time a name has to be understood.
 
 ```@example mix
 by_identifiers = points(
