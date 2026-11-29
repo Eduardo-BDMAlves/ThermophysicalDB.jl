@@ -291,7 +291,7 @@ function point_groups(
     d::PlotData,
     by;
     maxgroups::Integer = 20,
-    label_style::Union{Symbol,Function} = :author_year,
+    label_style::Union{Symbol,Function} = :default,
 )
     by in MARKER_BY || throw(
         ArgumentError(

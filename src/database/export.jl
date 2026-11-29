@@ -29,6 +29,7 @@ end
 
 # How the data of the user are cited: the `cite` of the call, or the one of the publication.
 function work_cite(pub::Union{Nothing,Publication}, cite::Symbol)
+    cite = session_cite(cite)
     cite in CITE_CHOICES ||
         throw(ArgumentError("cite must be one of $(CITE_CHOICES), got $(repr(cite))"))
     pub === nothing && return :label
@@ -277,7 +278,7 @@ end
 function merge_summaries(
     summaries::Vector{ReferenceSummary},
     bib::Bibliography,
-    label_style::Union{Symbol,Function} = :author_year,
+    label_style::Union{Symbol,Function} = :default,
 )
     first_summary = summaries[1]
     columns = [getfield(s, :columns) for s in summaries]
@@ -344,7 +345,7 @@ function reference_summary(
             rest...,
         ) for (k, p) in enumerate(sel.view.parts) if !isempty(p)
     ]
-    return merge_summaries(summaries, sel.total, get(rest, :label_style, :author_year))
+    return merge_summaries(summaries, sel.total, get(rest, :label_style, :default))
 end
 
 function build_bibliography(

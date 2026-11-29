@@ -157,7 +157,7 @@ function label_table(
 end
 
 """
-    reference_label_texts(data, style = :author_year) -> Vector{String}
+    reference_label_texts(data, style = work_defaults().label_style) -> Vector{String}
 
 The label of the reference of each point, as the legends of the figures write it. `style` is
 `:author_year` (`Mylona et al. (2020)`), `:author_year_paren` (`(Mylona et al., 2020)`),
@@ -172,8 +172,8 @@ are not from a database) or without a year the label falls back to the DOI, or t
 A function must give a different text to each reference: the points of two references with
 the same text are one group of the legend.
 """
-function reference_label_texts(d::PlotData, style::Union{Symbol,Function} = :author_year)
-    check_label_style(style)
+function reference_label_texts(d::PlotData, style::Union{Symbol,Function} = :default)
+    style = check_label_style(resolve_label_style(style))
     style === :doi && return reference_labels(d)
     source = column(d, :source)
     doi = column(d, :doi)

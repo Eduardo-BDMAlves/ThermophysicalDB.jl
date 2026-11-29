@@ -647,6 +647,7 @@ pub_selector(p::Publication) = (p, isempty(p.name) ? nothing : p.experiments)
 # only publication of the database; with several the answer is an error when `strict`, and none
 # otherwise, so that a table is never refused for it.
 function resolve_work(db::Database, this_work, strict::Bool)
+    this_work = session_this_work(this_work)
     (this_work === false || this_work === nothing) && return nothing
     everything = publications(db)
     if this_work === :auto

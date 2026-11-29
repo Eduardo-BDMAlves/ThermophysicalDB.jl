@@ -229,3 +229,45 @@ end
         @test length(T.points(db; source = "papers", property = "Mass density")) == 3 + 2
     end
 end
+
+@testitem "work_defaults: one setting for the tables, the exports and the figures" setup =
+    [TwoDatabases, OwnData, WorkData, NotebookData] tags = [:unit] begin
+    T = ThermophysicalDB
+    mktempdir() do dir
+        db, _ = NotebookData.notebook(dir)
+        for (name, label, experiments) in
+            (("paper-A", "Paper A", ["visc-run"]), ("paper-B", "Paper B", String[]))
+            T.add_publication!(db, T.Publication(; name, label, year = 2026, experiments))
+        end
+        mine = T.points(db; source = "my_lab")
+        marked(t) = :work in propertynames(t) && "Paper A" in t.work
+        try
+            @test T.work_defaults() ==
+                  (this_work = :auto, cite = :auto, label_style = :author_year)
+            # Two publications: nothing is marked until the session says which one is this work.
+            @test !marked(T.table(mine))
+            T.work_defaults(this_work = "paper-A")
+            @test marked(T.table(mine))
+            # The figures follow the same setting.
+            @test T.work_labels(T.plotdata(mine)) !== nothing
+            # A call that gives its own wins.
+            @test !marked(T.table(mine; this_work = false))
+            @test !marked(T.table(mine; this_work = "paper-B"))
+            # The setting is checked, the unknown names are refused.
+            @test_throws ArgumentError T.work_defaults(this_work = 3)
+            @test_throws ArgumentError T.work_defaults(cite = :nope)
+            @test_throws ArgumentError T.work_defaults(nothing_like = 1)
+            T.work_defaults(cite = :unpublished)
+            @test T.work_cite(T.publications(db)[1], :auto) === :unpublished
+            @test T.work_cite(T.publications(db)[1], :label) === :label
+            # Everything returns to the start.
+            T.reset_work_defaults!()
+            @test T.work_defaults() ==
+                  (this_work = :auto, cite = :auto, label_style = :author_year)
+            @test !marked(T.table(mine))
+            @test T.work_labels(T.plotdata(mine)) === nothing
+        finally
+            T.reset_work_defaults!()
+        end
+    end
+end

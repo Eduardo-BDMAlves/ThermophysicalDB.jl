@@ -30,7 +30,9 @@ and this project adheres to [Semantic Versioning].
   - The figures have a faint grid behind the data, with lines between the labelled ticks (nine steps per decade on a logarithmic axis, five between ticks on a linear one): `plot_style(grid = false)` removes it
   - The tutorial "Adding your own data" is now "Normal use for a researcher": the whole path of an experimentalist, with the question each section answers and a comparison of the routes (a look for a gap in the literature with `plot_xpt`, creating databases, adding data by code in the units of the bench (°C, bar) and by spreadsheet, with pictures of the template, editing, names, two articles in preparation, the references table, the figures of "This work" in other units and `publish!`)
   - `label_style` now rules every place that names a reference, not only the legends of the figures: the `citation` column of `reference_summary` (and so the text of a summary written as Markdown, CSV or on the screen), the `reference` column of an exported table written with `reference = :text`, and the legends of the equilibrium figures (`plot_pxy`, `plot_txy`, `plot_xy`), which also name the points of the user with the label of the publication; one text, with the letters after the year, wherever the same article appears
-  - `plot_defaults(label_style = :surname_year)` sets the way to write a reference for every figure of the session (only the symbols; a function is given to the figure)
+  - `work_defaults(; this_work, cite, label_style)` sets for the session what the tables, the exports and the figures use when a call does not give it, so that the references table and the legends of an article agree without repeating the arguments (`reset_work_defaults!()` and every call of `database()` return the starting values)
+    - An argument of a call wins over it, and it wins over what the database stores (the `cite` of the publication); the first time a setting that is not the starting one decides something, a message says so
+    - `label_style` lives only here: it is not an option of `plot_defaults`
 
 ## [0.1.3] - 2026-11-22
 

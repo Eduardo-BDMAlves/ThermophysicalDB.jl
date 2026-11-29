@@ -1093,17 +1093,21 @@ end
     )
     @test "Mylona 2020" in unique(head.reference_column)
 
-    # A default for all the figures.
+    # One setting for the figures and the tables.
     try
-        plot_defaults(label_style = :surname_year)
+        work_defaults(label_style = :surname_year)
         fig = plot_xpt(v; spec = true)
         @test any(l -> l.label == "Mylona 2020", only(fig.panels).layers)
+        @test "Mylona 2020" in unique(reference_summary(v; kw...).citation)
         fig = plot_xpt(v; label_style = :author_year, spec = true)
         @test any(l -> l.label == "Mylona (2020)", only(fig.panels).layers)
-        @test_throws ArgumentError plot_defaults(label_style = :bad)
-        @test_throws ArgumentError plot_defaults(label_style = r -> "x")
+        @test_throws ArgumentError work_defaults(label_style = :bad)
+        @test_throws ArgumentError plot_defaults(label_style = :author_year)
+        @test work_defaults().label_style === :surname_year
+        reset_work_defaults!()
+        @test work_defaults().label_style === :author_year
     finally
-        empty!(ThermophysicalDB.PLOT_DEFAULTS)
+        reset_work_defaults!()
     end
 end
 

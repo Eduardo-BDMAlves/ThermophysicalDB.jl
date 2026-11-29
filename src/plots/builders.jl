@@ -81,9 +81,7 @@ function resolve_options(;
         format,
         uncertainty = mode,
         marker_by = by,
-        label_style = check_label_style(
-            label_style === :default ? defaults.label_style : label_style,
-        ),
+        label_style = check_label_style(resolve_label_style(label_style)),
     )
 end
 

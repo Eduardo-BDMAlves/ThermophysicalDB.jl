@@ -48,7 +48,7 @@ function citation_labels(
     ordered::Vector{String},
     style::Union{Symbol,Function},
 )
-    check_label_style(style)
+    style = check_label_style(resolve_label_style(style))
     by_key = Dict{String,BibEntry}(e.key => e for e in bib.entries)
     unique_keys = unique(ordered)
     style === :key && return Dict{String,String}(k => k for k in unique_keys)
@@ -209,8 +209,8 @@ of the entry. The keys are those of [`bibtex`](@ref); the keywords `online`, `ca
 `refresh`, `include_source`, `include_package` and `progress` act as there. `policy` is passed to the
 conversion of uncertainties to ``k = 2`` (see [`table`](@ref)). `label_style` says how the column
 `citation` (the text of the reference when the table is not written with keys) names an article, as
-in the legends of the figures: `:author_year` (`Chirico et al. (2003)`, the default),
-`:author_year_paren`, `:surname_year`, `:numeric`, `:key`, `:doi` or a function (see
+in the legends of the figures (the default is the `label_style` of [`work_defaults`](@ref)):
+`:author_year` (`Chirico et al. (2003)`), `:author_year_paren`, `:surname_year`, `:numeric`, `:key`, `:doi` or a function (see
 [`reference_label_texts`](@ref)); two articles with the same label get letters after the year.
 
 For a selection of a [`Database`](@ref) that holds the data of the user, see
@@ -227,7 +227,7 @@ function reference_summary(
     policy::Symbol = :nominal,
     bibliography::Union{Nothing,Bibliography} = nothing,
     collapse::Union{Nothing,Integer} = nothing,
-    label_style::Union{Symbol,Function} = :author_year,
+    label_style::Union{Symbol,Function} = :default,
     kwargs...,
 )
     statistic in (:median, :mean) ||

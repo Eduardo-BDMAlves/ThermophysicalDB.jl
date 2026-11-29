@@ -611,6 +611,28 @@ only_article = points(db; experiment = ["measurement-1", "measurement-2", "heat-
 export_points(joinpath(out, "article_only"), only_article; this_work = "ethanol-article", formats = (:csv,))
 ```
 
+### The same settings for the whole session
+
+**Question: how do I make the tables and the figures of an article agree without repeating the arguments?** Three settings decide what a table, an export or a figure writes about your data: `this_work` (which data are the publication), `cite` (how the exports refer to them) and `label_style` (how a reference is written). `work_defaults` sets them once for the session, and every call that does not give its own follows them:
+
+```@example own
+work_defaults(this_work = "ethanol-article", label_style = :author_year)
+export_points(joinpath(out, "session"), comparison; formats = (:csv,))
+plot_xpt(comparison; marker_by = :work, backend = :makie, size = (760, 460))
+```
+
+| Way | Advantages | Disadvantages |
+| :-- | :-- | :-- |
+| An argument in each call | Explicit; the call says everything | Repeated; one call that forgets it writes a different label |
+| `work_defaults(...)` at the start | One place; the tables of the references and the legends of the figures write the same text | State of the session: `work_defaults()` shows what is in force |
+| The `Publication` in the database | Travels with the database; `cite` and the data that are "This work" are stored | Not for taste (`label_style`); it says nothing about the figures of another article |
+
+An argument of a call wins over `work_defaults`, and `work_defaults` wins over what the database stores. The settings return to their starting values when the package is loaded and at each call of `database()`, and `reset_work_defaults!()` does it by hand. The first time a call uses a setting that is not the starting one, a message says so.
+
+```@example own
+reset_work_defaults!()
+```
+
 ## When the article is published
 
 **Question: how do my points become literature?** They stay in `my_lab` while they are yours. Once the article has a DOI they are literature: others can cite them, and later figures draw them like any article, with its reference. Databases never mix, so the move is explicit, and each function only reports what it would do until `confirm = true`:

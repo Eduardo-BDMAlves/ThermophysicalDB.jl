@@ -230,6 +230,8 @@ PlotData
 FigureSpec
 plot_defaults
 reset_plot_defaults!
+work_defaults
+reset_work_defaults!
 plot_style
 PlotStyle
 axis_label

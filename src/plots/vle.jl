@@ -276,8 +276,9 @@ function reference_groups(
     e::EquilibriumPoints,
     rows::Vector{Int},
     style::PlotStyle,
-    label_style::Union{Symbol,Function} = :author_year,
+    label_style::Union{Symbol,Function} = :default,
 )
+    label_style = resolve_label_style(label_style)
     keys_ = RefKey[]
     seen = Set{RefKey}()
     ids = Dict{Int,RefKey}()

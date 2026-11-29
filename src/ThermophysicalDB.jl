@@ -87,6 +87,7 @@ include("outliers/surface.jl")
 include("outliers/detect.jl")
 include("outliers/pipeline.jl")
 include("database/publication.jl")
+include("database/work_defaults.jl")
 include("database/members.jl")
 include("database/registry.jl")
 include("database/inputs.jl")
@@ -206,6 +207,8 @@ export COMPOSITION_SCALES,
     plot_xpt!,
     plot_comparison,
     plot_defaults,
+    work_defaults,
+    reset_work_defaults!,
     plot_facets,
     plot_isobars,
     plot_isotherms,

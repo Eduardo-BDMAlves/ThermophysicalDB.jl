@@ -37,6 +37,8 @@ network) a warning is shown and names are understood the way the dataset spells 
 given instead (`compound_library = cdb`, attached at once), or a function that returns one
 (loaded when it is first needed).
 
+Every call also returns the settings of [`work_defaults`](@ref) to their starting values.
+
 `prefetch_compounds = n` also asks PubChem, once the database is ready, for the `n` most
 measured compounds that the compound database lacks (see [`prefetch_compounds!`](@ref); it
 needs the network and downloads the compound database if it is not there yet). It is off by
@@ -64,6 +66,7 @@ function database(;
     fetch = fetch_latest_release,
     download = download_file,
 )
+    reset_work_defaults!()
     library_key = compound_library isa Bool ? compound_library : objectid(compound_library)
     memo_key = string(dir, '\0', user_databases ? databases : "", '\0', library_key)
     memo = DATABASE_MEMO[]
