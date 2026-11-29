@@ -641,7 +641,7 @@ for what it lacks), and the publication is removed, so the points are literature
 The rest of your data stay where they are, and the names of the experiments are kept.
 
 `what` says which points: the name of a publication prepared with [`add_publication!`](@ref)
-(`publish!(db, "paper-A"; doi = "10.…")`), a selection of points
+(`publish!(db, "ethanol-article"; doi = "10.…")`), a selection of points
 (`publish!(db, points(db; experiment = r"^visc"); doi = ...)`), or nothing, for all the data of
 the databases of kind `:user` (the publication of [`set_publication!`](@ref)). `doi` defaults to
 the one of the publication, and `to` to the only database of literature of your own.

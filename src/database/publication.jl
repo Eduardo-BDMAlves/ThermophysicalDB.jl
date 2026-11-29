@@ -33,10 +33,10 @@ them takes `cite = ...` to choose again:
 
 `name` and `experiments` say which points are the publication's. Without a `name` the publication
 is the one of all the data of the user ([`set_publication!`](@ref)). With a `name` (such as
-`"paper-A"`) it is one of several that can be prepared at the same time, and its points are those
+`"ethanol-article"`) it is one of several that can be prepared at the same time, and its points are those
 of the experiments whose names (see [`add_name!`](@ref)) are in `experiments`
 ([`add_publication!`](@ref), [`add_to_publication!`](@ref)); the other data of the user are not
-part of it. Any export or figure takes it as `this_work = "paper-A"`, or takes the selection of
+part of it. Any export or figure takes it as `this_work = "ethanol-article"`, or takes the selection of
 points itself (`this_work = points(db; experiment = ...)`).
 
 `label` cannot be empty or be `"$(LITERATURE_LABEL)"` or `"$(OWN_LABEL)"` (the names of the other

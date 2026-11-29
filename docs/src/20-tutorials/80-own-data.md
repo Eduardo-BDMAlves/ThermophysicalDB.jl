@@ -243,7 +243,7 @@ notebook = add_reference!(
     authors = ["Alves, E."],
 )
 
-isotherm_433 = add_experiment!(notebook; components = ["ethanol"])
+isotherm_433 = add_experiment!(notebook; components = ["ethanol"], name = "measurement-1")
 ```
 
 The temperature is `"160 °C"` and the pressures are in bar; the package converts them to kelvin and kilopascal, the units of the archive, so your points sit next to the literature with no extra step. Uncertainties that are differences only change scale (0.02 °C is 0.02 K; 0.5 bar is 50 kPa), so they are given in the stored unit, here with ``k = 2``. `unc = "0.05 %"` is relative to the value:
@@ -271,12 +271,12 @@ table(points(db; source = "my_lab"))
 
 Check the table: 433.15 K and 35 000 kPa, whatever units were typed (the table can show other units, see the figures below). Density grows with pressure, as ``\kappa_T`` says, and the growth slows down, because the liquid is already more compact. A decrease with pressure would be a reason to check the input.
 
-### Weeks later: the second isotherm, with another name
+### The second isotherm and the names of the experiments
 
-The second isotherm is another experiment of the same notebook. **Every experiment has a name**, so it can be found among many: the automatic name is `<database>_yyyy_mm_dd_HH:MM`, followed by `_<compound>` for a pure substance, unless `name` is given. The first experiment above has the automatic one; this one has a chosen name:
+The second isotherm is another experiment of the same notebook. **Every experiment has a name**, so it can be found among many. Without `name` the package writes one, `<database>_yyyy_mm_dd_HH:MM`, followed by `_<compound>` for a pure substance; the two isotherms are called `measurement-1` and `measurement-2`, as they would be in the text of the article:
 
 ```@example own
-isotherm_473 = add_experiment!(notebook; components = ["ethanol"], name = "dens-473")
+isotherm_473 = add_experiment!(notebook; components = ["ethanol"], name = "measurement-2")
 
 for (P, ρ) in (("350 bar", 636.0), ("450 bar", 652.0), ("550 bar", 666.0), ("650 bar", 678.5))
     add_measurement!(
@@ -436,7 +436,7 @@ What the template accepts and checks:
 
 **Question: how do I find, later, the experiments of one work among all of them?** Two experiments of the same property, instrument and compound differ only in what you decided to do with them, and that is recorded in **names**. A name is a label on an *experiment* (not on a single point). [`points`](@ref) can search by it, a publication lists it, and it travels with the experiment when it moves to another database.
 
-Every experiment has at least one name (see above). [`add_name!`](@ref) adds another to the experiments of a selection and keeps the existing ones, so one name can mark a group without removing the name of an experiment. Here the two density experiments get one name, and the two heat-capacity experiments another:
+Every experiment has at least one name (see above). [`add_name!`](@ref) adds another to the experiments of a selection and keeps the existing ones, so one name can mark a group without removing the name of an experiment. Here the two density isotherms get one name (a group of experiments), and the heat-capacity experiments another:
 
 ```@example own
 density = points(db; source = "my_lab", property = "Mass density")
@@ -461,27 +461,27 @@ table(points(db; experiment = "density-isotherms"))
 **Question: how do I change a name safely?** [`modify_name!`](@ref) renames a name in the whole database (every experiment that has it, and the publications that cite it follow, see below) or, with a selection, only on its experiments. [`remove_name!`](@ref) removes one name, several (a vector) or all (`true`) from a selection. As with [`remove_points!`](@ref), nothing happens unless `confirm = true`, and the call reports what would change, so a name that marks fifty experiments is not changed by accident:
 
 ```@example own
-modify_name!(db, "cp-micro-dsc", "cp-bench-b")                    # what would change
+modify_name!(db, "cp-micro-dsc", "heat-capacity")                  # what would change
 ```
 
 ```@example own
-modify_name!(db, "cp-micro-dsc", "cp-bench-b"; confirm = true)
-add_name!(points(db; experiment = "cp-bench-b"), "check")          # a second name
+modify_name!(db, "cp-micro-dsc", "heat-capacity"; confirm = true)
+add_name!(points(db; experiment = "heat-capacity"), "check")        # a second name
 remove_name!(points(db; experiment = "check"), "check"; confirm = true)
-experiment_names(points(db; experiment = "cp-bench-b"))
+experiment_names(points(db; experiment = "heat-capacity"))
 ```
 
 The same functions work on experiments of the ThermoML archive: `add_name!` on a selection of the archive labels "the ones I compare with" (the archive is not changed; the names are kept in a file beside it). A name can also be given when an experiment is added, with `name`, as in the next section.
 
-### Data that no article uses yet
+### An experiment that the article does not use
 
-One more point, at 180 °C and 500 bar (also inside the region), belongs to no article yet. It has its own name, and the publications below do not mention it. Its role is to show that a database holds more than any one article uses, and that names, not databases, say which points belong together:
+One more point, at 180 °C and 500 bar (also inside the region), is measured but will not be in the article. It is `measurement-3`, and the publication below does not list it. A database holds everything that was measured, and the names say which experiments go into the article:
 
 ```@example own
 later = add_experiment!(
     add_reference!(db; database = "my_lab", title = "Laboratory notebook, autumn (example)", year = 2026),
     components = ["ethanol"],
-    name = "dens-453-extra",
+    name = "measurement-3",
 )
 add_measurement!(
     later;
@@ -504,51 +504,41 @@ length(points(db; source = "my_lab"))
 | `this_work =` | Meaning | Advantage | Disadvantage |
 | :-- | :-- | :-- | :-- |
 | `:auto` (default) | The publication of the database, if there is only one | Nothing to type | With several publications an export refuses and a table marks none, so it has to be given |
-| `true` / `false` | The publication without a name (all the data of your `:user` databases) / nothing | Simple when everything measured is one article | `true` cannot tell two articles apart |
-| `"paper-A"` or a `Publication` | The experiments listed by that publication | Several articles side by side; follows renames; works across databases | The publication has to be created |
+| `true` / `false` | The publication without a name (all the data of your `:user` databases) / nothing | Simple when everything measured is the article | Nothing is left as "Own data", so a forgotten experiment is not noticed |
+| `"ethanol-article"` or a `Publication` | The experiments listed by that publication | Says exactly which experiments are the article, so one that you forgot shows as "Own data"; follows renames; works across databases | The publication has to be created |
 | A selection of points | Exactly those points | No publication needed; any criterion | Not recorded anywhere, so it has to be repeated in every call |
 
-### One publication for each article
+### The publication of the article
 
-A [`Publication`](@ref) has the fields of an article and, with `name` and `experiments`, the experiments (by name) that are its data. One per article:
+A [`Publication`](@ref) has the fields of an article (title, authors, year, ...) and, in `experiments`, the names of the experiments that are its data. Here the article reports the two density isotherms and the heat capacities; `measurement-3` is left out on purpose:
 
 ```@example own
 add_publication!(
     db,
     Publication(;
-        name = "paper-A",
-        title = "Density of ethanol at high temperature and pressure (example)",
+        name = "ethanol-article",
+        title = "Density and heat capacity of ethanol at high temperature and pressure (example)",
         authors = ["Alves, E."],
         year = 2026,
-        experiments = ["density-isotherms"],
-    ),
-)
-add_publication!(
-    db,
-    Publication(;
-        name = "paper-B",
-        title = "Heat capacity of ethanol by micro DSC (example)",
-        authors = ["Alves, E."],
-        year = 2026,
-        experiments = ["cp-bench-b"],
+        experiments = ["measurement-1", "measurement-2", "heat-capacity"],
     ),
 )
 publications(db)
 ```
 
-A publication refers to **names**, not to points: measuring more, adding a name or renaming one does not break it (a name that a publication uses cannot be removed), and the experiments of one article can be in several databases.
+A database usually has one publication at a time, the article that is being written; a second one is only needed when the same database holds the data of two articles (a measurement campaign that gives two papers, for instance). A publication refers to **names**, not to points: measuring more, adding a name or renaming one does not break it (a name that a publication uses cannot be removed), and the experiments of one article can be in several databases.
 
 ### In a table
 
-`this_work = "paper-A"` in [`table`](@ref), in figures and in exports says which points are "This work" in that output. Points of your databases that are not in the publication are "Own data", and the literature is "Literature":
+`this_work = "ethanol-article"` in [`table`](@ref), in figures and in exports says which points are "This work" in that output. Points of your databases that are not in the publication are "Own data", and the literature is "Literature":
 
 ```@example own
 mine = points(db; source = "my_lab", property = "Mass density")
-t = table(mine; this_work = "paper-A")
+t = table(mine; this_work = "ethanol-article")
 unique(zip(t.work, t.temperature, t.pressure))
 ```
 
-The point at 180 °C (453.15 K) is in the selection and in the database, and it is "Own data": it is not in paper A.
+The point at 180 °C (453.15 K) is in the selection and in the database, and it is "Own data": `measurement-3` is not in the publication. That is what the group is for: the points that you measured and that the article does not use, either on purpose or because an experiment was forgotten in the list.
 
 ### In a figure
 
@@ -558,7 +548,7 @@ The point at 180 °C (453.15 K) is in the selection and in the database, and it 
 density_all = points(db; component = "ethanol", pure = true, property = "Mass density")
 plot_xpt(
     density_all;
-    this_work = "paper-A",
+    this_work = "ethanol-article",
     marker_by = :work,
     style = plot_style(highlight_marker = :hexagon),
     xunit = "°C",
@@ -570,7 +560,7 @@ plot_xpt(
 )
 ```
 
-The 180 °C point is in the database but not in paper A, so it is not highlighted. To see the values, keep the literature around the bench conditions (`temperature = (380.0, 480.0)`, in kelvin) and draw isotherms. This figure uses other units than the first: pressure in bar on a logarithmic x axis and density in g/cm³; every figure converts to the unit requested (`xunit`, `yunit`, `cunit`):
+The 180 °C point is in the database but not in the publication, so it is not highlighted. To see the values, keep the literature around the bench conditions (`temperature = (380.0, 480.0)`, in kelvin) and draw isotherms. This figure uses other units than the first: pressure in bar on a logarithmic x axis and density in g/cm³; every figure converts to the unit requested (`xunit`, `yunit`, `cunit`):
 
 ```@example own
 nearby = points(
@@ -582,7 +572,7 @@ nearby = points(
 )
 plot_isotherms(
     nearby;
-    this_work = "paper-A",
+    this_work = "ethanol-article",
     marker_by = :work,
     style = plot_style(highlight_marker = :hexagon),
     xunit = "bar",
@@ -609,16 +599,16 @@ Each colour is one temperature (in kelvin, the unit of the data, since `cunit` w
 comparison = points(db; component = "ethanol", pure = true, property = "Mass density")
 out = mktempdir()
 
-export_points(joinpath(out, "paper_A"), comparison; this_work = "paper-A", formats = (:csv, :tex))
-write_references(joinpath(out, "paper_A_refs"), comparison; this_work = "paper-A", online = false, cache = false, progress = false)
+export_points(joinpath(out, "article"), comparison; this_work = "ethanol-article", formats = (:csv, :tex))
+write_references(joinpath(out, "article_refs"), comparison; this_work = "ethanol-article", online = false, cache = false, progress = false)
 sort(readdir(out))
 ```
 
 A selection of several databases is written as one list: the points of each database one after the other in the same file (header once), the articles of all of them in one `.bib` (an article held by two databases with the same DOI is one entry), and one row of the references table for each property of your data. The ThermoML formats are for one database: export each part of `parts(view)`. The file has what the selection has: the 180 °C point is in the first export, as "Own data", and the selection by name leaves it out:
 
 ```@example own
-only_a = points(db; experiment = "density-isotherms")
-export_points(joinpath(out, "paper_A_only"), only_a; this_work = "paper-A", formats = (:csv,))
+only_article = points(db; experiment = ["measurement-1", "measurement-2", "heat-capacity"])
+export_points(joinpath(out, "article_only"), only_article; this_work = "ethanol-article", formats = (:csv,))
 ```
 
 ## When the article is published
@@ -631,7 +621,7 @@ export_points(joinpath(out, "paper_A_only"), only_a; this_work = "paper-A", form
 | [`move_experiments!`](@ref) | The experiments selected by name or selection; if only some points of an experiment are selected, they are copied and the others stay | You reorganise your own databases, with no DOI involved |
 | [`move_reference!`](@ref) | A whole reference, with its experiments | A typed article was created in the wrong database |
 
-Paper A is out. The destination is a literature database for your published data (a new one, because `papers` holds typed articles; any existing one works):
+The article is out. The destination is a literature database for your published data (a new one, because `papers` holds typed articles; any existing one works):
 
 ```@example own
 add_database!(db, "papers_lit"; kind = :literature, dir = root)
@@ -640,21 +630,21 @@ add_database!(db, "papers_lit"; kind = :literature, dir = root)
 First, what would happen. Check that the number of points and experiments matches the article; nothing changes yet:
 
 ```@example own
-plan = publish!(db, "paper-A"; doi = "10.5555/example.2026.100", to = "papers_lit", online = false)
+plan = publish!(db, "ethanol-article"; doi = "10.5555/example.2026.100", to = "papers_lit", online = false)
 (plan.published, plan.points, plan.experiments, plan.references)
 ```
 
 Then do it:
 
 ```@example own
-publish!(db, "paper-A"; doi = "10.5555/example.2026.100", to = "papers_lit", online = false, confirm = true)
+publish!(db, "ethanol-article"; doi = "10.5555/example.2026.100", to = "papers_lit", online = false, confirm = true)
 length(points(db; source = "papers_lit")), length(points(db; source = "my_lab"))
 ```
 
-The points are now literature, with the reference of the article (its DOI), and are found by the name they kept. Paper B and the 180 °C point are still in `my_lab`, and the tables and figures of paper B still know what is "This work":
+The points are now literature, with the reference of the article (its DOI), and are found by the name they kept. The 180 °C point (`measurement-3`) is still in `my_lab`, as "Own data":
 
 ```@example own
-points(db; experiment = "density-isotherms")
+points(db; experiment = "measurement-1")
 ```
 
 ```@example own

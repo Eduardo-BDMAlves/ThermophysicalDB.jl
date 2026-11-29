@@ -46,17 +46,17 @@ end
     add_publication!(db, publication; database = nothing) -> Database
 
 Add a publication that is prepared next to others: `publication` is a [`Publication`](@ref) with a
-`name` (`"paper-A"`) and, in `experiments`, the names of the experiments that are its data (see
+`name` (`"ethanol-article"`) and, in `experiments`, the names of the experiments that are its data (see
 [`add_name!`](@ref)). Its points are the ones of those experiments, in any database, and no others:
 the rest of your data stay what they are. It is kept in the database `database` of kind `:user`
-(the first by default). Use it with `this_work = "paper-A"` in a table, a figure or an export, and
+(the first by default). Use it with `this_work = "ethanol-article"` in a table, a figure or an export, and
 with [`publish!`](@ref) when the article is out. A name that no experiment has is an
 `ArgumentError`, so a typo is not a publication with no data.
 
 ```julia
-add_publication!(db, Publication(; name = "paper-A", title = "...", year = 2026,
+add_publication!(db, Publication(; name = "ethanol-article", title = "...", year = 2026,
                                  experiments = ["visc-run-1", "visc-run-2"]))
-add_to_publication!(db, "paper-A", "visc-run-3")
+add_to_publication!(db, "ethanol-article", "measurement-3")
 ```
 """
 function add_publication!(
@@ -66,7 +66,7 @@ function add_publication!(
 )
     isempty(publication.name) && throw(
         ArgumentError(
-            "a publication that is prepared next to others needs a name: Publication(; name = \"paper-A\", ...)",
+            "a publication that is prepared next to others needs a name: Publication(; name = \"ethanol-article\", ...)",
         ),
     )
     any(m -> any(p -> p.name == publication.name, m.publications), db.members) && throw(
