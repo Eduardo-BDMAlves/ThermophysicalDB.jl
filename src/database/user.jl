@@ -144,6 +144,13 @@ function write_member_meta(m::Member, n::Integer)
         "saved_at" => utc_timestamp(),
         "measurements" => Int(n),
     )
+    for pub in m.publications
+        if isempty(pub.name)
+            meta["publication"] = publication_toml(pub)
+        else
+            get!(meta, "publications", Dict{String,Any}())[pub.name] = publication_toml(pub)
+        end
+    end
     path = joinpath(dirname(m.path), MEMBER_META)
     tmp = path * ".tmp"
     open(io -> TOML.print(io, meta), tmp, "w")
@@ -169,7 +176,7 @@ function writable_member(db::Database, name::Union{Nothing,AbstractString})
     m = db.members[member_index(db, name)]
     m.kind === :thermoml && throw(
         ArgumentError(
-            "the ThermoML archive is never changed; add the data to a database of your own (add_database!)",
+            "the ThermoML database is never changed; add the data to a database of your own (add_database!)",
         ),
     )
     return m
@@ -243,6 +250,87 @@ function set_priority!(db::Database, name::AbstractString, priority::Integer)
     return db
 end
 
+"""
+    set_publication!(db, publication; database = nothing) -> Database
+    set_publication!(db, nothing; database = nothing) -> Database
+
+Tell the database what your data are going to be published as: `publication` is a
+[`Publication`](@ref). From then on the points of the databases of kind `:user` are called
+`publication.label` (by default "This work") in the column `work` of [`table`](@ref), in the
+figures (one group of its own, drawn on top and highlighted) and, when the references are written,
+the article is `publication`. All the databases of the user take it, so that all their points make
+one group; `database = "name"` gives it to one only. `nothing` takes it away. A database that was
+saved keeps the publication in its description file (and a database that was not, takes it when it
+is saved); [`publication`](@ref) returns it.
+
+Setting it again, for example with the DOI once the article is out, replaces it everywhere.
+"""
+function set_publication!(
+    db::Database,
+    publication::Union{Nothing,Publication};
+    database::Union{Nothing,AbstractString} = nothing,
+)
+    targets = if database === nothing
+        own = [m for m in db.members if m.kind === :user]
+        isempty(own) && throw(
+            ArgumentError(
+                "there is no database of kind :user to hold the data of this work; create one with add_database!(db, name)",
+            ),
+        )
+        own
+    else
+        m = db.members[member_index(db, database)]
+        m.kind === :user || throw(
+            ArgumentError(
+                "only a database of kind :user holds the data of this work; \"$(m.name)\" is :$(m.kind)",
+            ),
+        )
+        [m]
+    end
+    publication !== nothing &&
+        !isempty(publication.name) &&
+        throw(
+            ArgumentError(
+                "\"$(publication.name)\" is a named publication: use add_publication!(db, publication)",
+            ),
+        )
+    for m in targets
+        filter!(p -> !isempty(p.name), m.publications)
+        publication === nothing || pushfirst!(m.publications, publication)
+        persist_publications!(
+            m,
+            publication === nothing ? "removed" : "label=$(publication.label)",
+        )
+    end
+    return db
+end
+
+# Write the publications of a database that was saved, with a note in its audit log.
+function persist_publications!(m::Member, detail::AbstractString)
+    if m.persistent && isfile(joinpath(dirname(m.path), MEMBER_META))
+        write_member_meta(m, is_open(m) ? length(m.dataset.measurements) : member_points(m))
+        audit_record!(dirname(m.path), "publication_changed", m.name; detail)
+    end
+    return nothing
+end
+
+"""
+    publication(db) -> Union{Nothing,Publication}
+
+The [`Publication`](@ref) that the data of the databases of kind `:user` are called, or `nothing`
+when it was not set (see [`set_publication!`](@ref)). When databases saved apart hold different
+ones, the first by priority is the one.
+"""
+function publication(db::Database)::Union{Nothing,Publication}
+    for m in db.members
+        m.kind === :user || continue
+        for p in m.publications
+            isempty(p.name) && return p
+        end
+    end
+    return nothing
+end
+
 # The databases saved in `root`: a folder with a description and a data file. One that cannot be
 # used (another schema version, a damaged file) is skipped with a warning, never an error.
 function discover_members(root::AbstractString; taken = String[])
@@ -272,6 +360,14 @@ function discover_members(root::AbstractString; taken = String[])
                 path = data,
                 priority = Int(get(meta, "priority", DEFAULT_PRIORITY[kind])),
                 persistent = true,
+                publications = Publication[
+                    (haskey(meta, "publication") ?
+                     [publication_from_toml(meta["publication"])] : Publication[])...,
+                    (publication_from_toml(d) for (_, d) in sort!(
+                        collect(get(meta, "publications", Dict{String,Any}()));
+                        by = first,
+                    ))...,
+                ],
             )
             member_catalog(member)    # reads the file; fails here, not in the first query
             push!(found, member)
@@ -652,6 +748,7 @@ function commit_experiment!(
     scales::Vector{Symbol};
     purpose = "",
     number::Integer = 0,
+    name::AbstractString = "",
 )
     ds = live_dataset(ref)
     touch!(ds)
@@ -667,12 +764,17 @@ function commit_experiment!(
         purpose = intern!(ds.purposes, String(purpose)),
     )
     catalog_size(ds) == before || refresh!(ref.database, ref.member)
+    if !isempty(strip(name))
+        push_name!(ds, id, strip(name))
+    elseif ref.member.kind === :user
+        push_name!(ds, id, automatic_name(ref.database, ref.member, ds, ids))
+    end
     return ExperimentRef(ref.database, ref.member, ds, id, ref.id, length(specs))
 end
 
 """
     add_experiment!(ref; components, composition_scale = nothing, purpose = "", number = 0,
-                    compounds = nothing) -> ExperimentRef
+                    compounds = nothing, name = "") -> ExperimentRef
     add_experiment!(db; reference, database = nothing, components, ...) -> ExperimentRef
 
 Add an experiment to a reference of a database of your own: a set of points of one system, that is
@@ -681,6 +783,8 @@ name that the compound database knows exactly, or `(inchikey = ..., cas = ..., n
 [`resolve_compound`](@ref). `compounds` is a `CompoundDB` to look them up in (by default the one of
 the package). `composition_scale` is one of [`COMPOSITION_SCALES`](@ref) for all components, or one
 for each; the default is `:mole_fraction` for a mixture, and a pure compound has no composition.
+`name` names the experiment (see [`add_name!`](@ref)); in a database of kind `:user` an experiment
+without one is named `<database>_yyyy_mm_dd_HH:MM`, with `_<compound>` for one pure substance.
 `reference` of the second form is the result of [`add_reference!`](@ref) or a DOI already in the
 database.
 
@@ -699,10 +803,11 @@ function add_experiment!(
     purpose::AbstractString = "",
     number::Integer = 0,
     compounds = nothing,
+    name::AbstractString = "",
 )
     specs = check_components(components, compounds)
     scales = check_scales(composition_scale, length(specs))
-    return commit_experiment!(ref, specs, scales; purpose, number)
+    return commit_experiment!(ref, specs, scales; purpose, number, name)
 end
 
 function add_experiment!(db::Database; reference, database = nothing, kwargs...)

@@ -1,7 +1,7 @@
 # The references of the package, read from `CITATION.cff` when the package is precompiled.
 #
 # `CITATION.cff` is the one place where the works that the package credits are written: the
-# dataset and the standard of the ThermoML Archive, the articles about it, the work of the
+# dataset and the standard of the ThermoML database, the articles about it, the work of the
 # group. The notice, the entries of every `.bib` and the bibliography of the documentation
 # are all derived from it. The file is read once, while the package is precompiled, and the
 # result is stored in the compiled package: nothing is read or parsed when the package is

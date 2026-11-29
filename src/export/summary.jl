@@ -39,6 +39,53 @@ function citation_text(entry::BibEntry)
     return string(names[1], " et al.", tail)
 end
 
+# The label of each entry of `ordered` (the keys of the rows, in their order) in the style of
+# the legends of the figures (`label_style`, see `reference_label_texts`): `Chirico (2003)` and
+# the letters after the year when two entries have the same label. An entry without author is
+# written with its key (the label "This work" is one), as is any entry with the style `:key`.
+function citation_labels(
+    bib::Bibliography,
+    ordered::Vector{String},
+    style::Union{Symbol,Function},
+)
+    style = check_label_style(resolve_label_style(style))
+    by_key = Dict{String,BibEntry}(e.key => e for e in bib.entries)
+    unique_keys = unique(ordered)
+    style === :key && return Dict{String,String}(k => k for k in unique_keys)
+    keys_ = RefKey[]
+    infos = Dict{RefKey,RefInfo}()
+    ref_of = Dict{String,RefKey}()
+    for k in unique_keys
+        e = by_key[k]
+        year = something(tryparse(Int, something(field_value(e, "year"), "")), 0)
+        rk = (k, something(field_value(e, "doi"), ""), Int16(year))
+        authors = field_value(e, "author")
+        names =
+            authors === nothing ? String[] :
+            String[plain_text(strip(a)) for a in split(authors, " and ")]
+        infos[rk] = RefInfo(
+            names,
+            plain_text(something(field_value(e, "title"), "")),
+            plain_text(something(field_value(e, "journal"), "")),
+        )
+        push!(keys_, rk)
+        ref_of[k] = rk
+    end
+    texts = label_table(keys_, infos, style === :doi ? :author_year : style)
+    out = Dict{String,String}()
+    for k in unique_keys
+        rk = ref_of[k]
+        if style === :doi
+            out[k] = isempty(rk[2]) ? k : rk[2]
+        elseif style isa Symbol && style !== :numeric && isempty(infos[rk].authors)
+            out[k] = k
+        else
+            out[k] = texts[rk]
+        end
+    end
+    return out
+end
+
 const SMALL_WORDS =
     ("a", "an", "and", "by", "for", "from", "in", "of", "on", "the", "to", "with")
 
@@ -160,7 +207,15 @@ absolute uncertainty in the unit of the property. A method name longer than
 The rows are ordered by year, then by month (when the DOI entry has it), then by the key
 of the entry. The keys are those of [`bibtex`](@ref); the keywords `online`, `cache`,
 `refresh`, `include_source`, `include_package` and `progress` act as there. `policy` is passed to the
-conversion of uncertainties to ``k = 2`` (see [`table`](@ref)).
+conversion of uncertainties to ``k = 2`` (see [`table`](@ref)). `label_style` says how the column
+`citation` (the text of the reference when the table is not written with keys) names an article, as
+in the legends of the figures (the default is the `label_style` of [`work_defaults`](@ref)):
+`:author_year` (`Chirico et al. (2003)`), `:author_year_paren`, `:surname_year`, `:numeric`, `:key`, `:doi` or a function (see
+[`reference_label_texts`](@ref)); two articles with the same label get letters after the year.
+
+For a selection of a [`Database`](@ref) that holds the data of the user, see
+[`Publication`](@ref): `this_work` and `cite` say how those data are referred to, and all of them
+make one row for each property, whatever the number of their references.
 """
 function reference_summary(
     view::DataView;
@@ -170,11 +225,14 @@ function reference_summary(
     method_length::Integer = 24,
     purity_digits::Integer = 6,
     policy::Symbol = :nominal,
+    bibliography::Union{Nothing,Bibliography} = nothing,
+    collapse::Union{Nothing,Integer} = nothing,
+    label_style::Union{Symbol,Function} = :default,
     kwargs...,
 )
     statistic in (:median, :mean) ||
         throw(ArgumentError("statistic must be :median or :mean, got :$statistic"))
-    bib = collect_bibliography(view; kwargs...)
+    bib = bibliography === nothing ? collect_bibliography(view; kwargs...) : bibliography
     ds = view.dataset
     m, ex, rf, pr = ds.measurements, ds.experiments, ds.references, ds.properties
 
@@ -201,6 +259,7 @@ function reference_summary(
     for r in view.rows
         e = m.experiment[r]
         ref = ex.reference[e]
+        collapse === nothing || (ref = Int32(collapse))
         ref == NO_ID && continue
         p = m.property[r]
         key = (ref, p)
@@ -264,7 +323,7 @@ function reference_summary(
     years = Int[
         something(
             tryparse(Int, something(field_value(entry_of(g), "year"), "")),
-            Int(rf.year[group_ref[g]]),
+            collapse === nothing ? Int(rf.year[group_ref[g]]) : 0,
         ) for g in eachindex(group_ref)
     ]
     months =
@@ -273,6 +332,7 @@ function reference_summary(
     names = String[pr.label[group_prop[g]] for g in eachindex(group_ref)]
     order = sortperm(collect(zip(years, months, lowercase.(keys_), names)))
 
+    labels_of = citation_labels(bib, keys_[order], label_style)
     legend = Dict{String,String}()
     abbreviations = Dict{String,String}()
     method_full = String[join(methods[g], "; ") for g in order]
@@ -288,10 +348,13 @@ function reference_summary(
     from_T, from_p = NativeTemperature(), NativePressure()
     columns = (;
         key = keys_[order],
-        doi = String[rf.doi[group_ref[g]] for g in order],
+        doi = String[
+            collapse === nothing ? rf.doi[group_ref[g]] :
+            something(field_value(entry_of(g), "doi"), "") for g in order
+        ],
         year = years[order],
         month = months[order],
-        citation = String[citation_text(entry_of(g)) for g in order],
+        citation = String[labels_of[k] for k in keys_[order]],
         property = names[order],
         unit = String[pr.unit[group_prop[g]] for g in order],
         system = String[join(systems[g], "; ") for g in order],
@@ -441,7 +504,10 @@ function cell_value(
     dash = latex ? "--" : "–"
     if col === :reference
         reference === :key && return esc(c.key[i])
-        reference === :cite && latex && return string("\\cite{", c.key[i], "}")
+        reference === :cite &&
+            latex &&
+            !(c.key[i] in getfield(s, :bibliography).uncited) &&
+            return string("\\cite{", c.key[i], "}")
         return esc(c.citation[i])
     end
     col === :property && return esc(c.property[i])
@@ -523,7 +589,7 @@ methods are explained in a note at the end of the table. `columns` is a list tak
 vary, and the purity, its analysis and the purification only when an article states them. `digits` and `uncertainty_digits` are significant digits. The caption may use
 LaTeX; the rest of the text is escaped.
 
-Data from the ThermoML Archive come with a notice (origin, citation of the dataset and
+Data from the ThermoML database come with a notice (origin, citation of the dataset and
 conditions of use) as comments at the top of the text; `notice = false` leaves it out.
 """
 function latex_table(
@@ -674,7 +740,7 @@ end
     csv_table(summary; notice = true) -> String
 
 All the columns of the summary as CSV, with full method names and the units in the
-headers (`T_min [K]`, `p_max [MPa]`, `unc_rel [%]`). For data from the ThermoML Archive the
+headers (`T_min [K]`, `p_max [MPa]`, `unc_rel [%]`). For data from the ThermoML database the
 first line is the notice, a comment starting with `#`; skip it when reading
 (`header = 2`), or pass `notice = false`.
 """
@@ -735,7 +801,10 @@ function write_references(
     table = (;),
     kwargs...,
 )
-    s = reference_summary(view; kwargs...)
+    return write_summary_files(prefix, reference_summary(view; kwargs...), formats, table)
+end
+
+function write_summary_files(prefix::AbstractString, s::ReferenceSummary, formats, table)
     for format in formats
         if format === :bib
             write(string(prefix, ".bib"), bibtex(s))

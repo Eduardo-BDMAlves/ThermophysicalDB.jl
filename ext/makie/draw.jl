@@ -128,6 +128,7 @@ function draw_layer!(ax, layer::T.Layer, panel::T.PanelSpec, style::T.PlotStyle)
             color = with_alpha(c, layer.alpha),
             strokecolor = c,
             strokewidth = layer.width > 0 ? layer.width : 1.0,
+            labelled...,
         )
     elseif kind === :heatmap
         Makie.heatmap!(
@@ -188,6 +189,14 @@ function axis_of(cell, panel::T.PanelSpec, style::T.PlotStyle)
     )
     panel.aspect_equal && (kwargs[:aspect] = Makie.DataAspect())
     ax = Makie.Axis(cell; kwargs...)
+    if style.grid
+        # The lines between the labelled ticks: nine steps in a decade of a logarithmic axis, five
+        # between the ticks of a linear one, so that the position of a point can be read.
+        ax.xminorticks = Makie.IntervalsBetween(panel.xscale === :log10 ? 9 : 5)
+        ax.yminorticks = Makie.IntervalsBetween(panel.yscale === :log10 ? 9 : 5)
+        ax.xminorgridvisible = true
+        ax.yminorgridvisible = true
+    end
     panel.frame || Makie.hidedecorations!(ax)
     panel.frame || Makie.hidespines!(ax)
     if panel.xticks !== nothing
@@ -206,8 +215,16 @@ function theme_of(style::T.PlotStyle)
         textcolor = fg,
         Axis = (
             backgroundcolor = Makie.RGBAf(0, 0, 0, 0),
-            xgridvisible = false,
-            ygridvisible = false,
+            xgridvisible = style.grid,
+            ygridvisible = style.grid,
+            xgridcolor = with_alpha(fg, 0.2),
+            ygridcolor = with_alpha(fg, 0.2),
+            xgridwidth = 0.7,
+            ygridwidth = 0.7,
+            xminorgridcolor = with_alpha(fg, 0.1),
+            yminorgridcolor = with_alpha(fg, 0.1),
+            xminorgridwidth = 0.5,
+            yminorgridwidth = 0.5,
             xticklabelcolor = fg,
             yticklabelcolor = fg,
             xlabelcolor = fg,

@@ -10,13 +10,31 @@ the axes and of the colour (text such as `"MPa"`, or a unit of a units package),
 exactly by [`table`](@ref). `style` is a [`PlotStyle`](@ref) or `:default` / `:neon`,
 `colormap` the name of a colour scheme, `unitformat` one of `:square`, `:round`, `:slash` or a
 function (see [`axis_label`](@ref)), `marker_by` what the markers tell apart (`:reference`,
-`:method`, `:phase`, `:year_group`, `nothing`), `uncertainty` (`:auto`, `:bars`, `:band`,
-`:none`), `backend` the plotting package and `spec = true` the [`FigureSpec`](@ref) without
-drawing it. The defaults are those of [`plot_defaults`](@ref).
+`:method`, `:phase`, `:year_group`, `:work`, `nothing`), `label_style` how a reference is written in
+the legend when `marker_by = :reference` (`:author_year`, the default, gives `Mylona et al. (2020)`;
+`:author_year_paren`, `:surname_year`, `:numeric`, `:key`, `:doi`, or a function of the reference,
+see [`reference_label_texts`](@ref)), `uncertainty` (`:auto`, `:bars`, `:band`,
+`:none`), `size = (width, height)` the size of the figure in pixels (each figure has its own
+default), `backend` the plotting package and `spec = true` the [`FigureSpec`](@ref) without
+drawing it. The defaults are those of [`plot_defaults`](@ref). When the database has a
+[`Publication`](@ref) ([`set_publication!`](@ref)) the points of the user are one group of their
+own, "This work" by default, in the highlight colour and marker of the style and drawn last, whatever
+`marker_by` is; `marker_by = :work` tells only them from the rest. `this_work` says which points
+those are when there is more than one publication or only some of your points are in it: the name
+of a publication (`this_work = "ethanol-article"`, see [`add_publication!`](@ref)), a selection of points
+or `false`.
 """
 
-function draw(builder, args...; backend = nothing, spec::Bool = false, kwargs...)
+function draw(
+    builder,
+    args...;
+    backend = nothing,
+    spec::Bool = false,
+    size = nothing,
+    kwargs...,
+)
     figure = builder(args...; kwargs...)
+    size === nothing || (figure = resize(figure, size))
     return spec ? figure : render(figure; backend)
 end
 
@@ -82,11 +100,19 @@ $PLOT_COMMON
 plot_residuals(data; kwargs...) = draw(figure_residuals, data; kwargs...)
 
 """
-    plot_xpt(data; color = :value, highlight = nothing, ...)
+    plot_xpt(data; color = :value, highlight = nothing, xscale = :linear, yscale = :linear, ...)
 
 The plane of temperature and pressure of the points, coloured by the value of the property;
-`color = :count` counts the points in each cell, and `highlight` (a DOI or a list of them, a
-`Regex` or a function) draws the points of those references as stars ("This work").
+`color = :count` counts the points in each cell (the cells with no points are left empty, the
+conditions that nobody has measured), and `highlight` (a DOI or a list of them, a `Regex` or a
+function) draws the points of those references as stars ("This work"). With `color = :count` the
+points of the user that are "This work" (see `this_work`) are drawn over the map, and are not
+counted. `region = (xlow, xhigh, ylow, yhigh)`, in the units of the axes and with `nothing` for an
+open end (`region = (150, nothing, 300, nothing)` for "above 150 °C and 300 bar"), shades that
+rectangle of the plane and names it `region_label` in the legend: the conditions that you chose to
+measure. `xscale` and `yscale` are `:linear` or `:log10`: the pressure spans decades, and a
+logarithmic `yscale = :log10` spreads the low pressures that a linear axis squeezes (the cells of
+the count are then equal in the logarithm).
 
 $PLOT_COMMON
 """

@@ -132,7 +132,7 @@ Purities and `water` are fractions, `NaN` where the source does not state them;
 `purity_kind` is `"mass"`, `"mole"`, `"volume"` or `"unspecified"` (`""` without a purity)
 and `purity_basis` is `"supplier"`, `"measured"` or `"estimated"` (`""` when unknown).
 `analysis` and `purification` list the methods of every step, separated by `"; "`. The
-ThermoML archive has no name for the supplier, so `supplier` is empty for its samples and
+ThermoML database has no name for the supplier, so `supplier` is empty for its samples and
 `origin` (`"Commercial source"`, ...) is what it says about where the sample came from.
 Use [`purity_step_table`](@ref) for the steps one by one.
 """

@@ -278,6 +278,34 @@ end
     cnt = only(plot_xpt(d; color = :count, spec = true).panels)
     @test only(cnt.layers).kind === :heatmap && sum(filter(!isnan, only(cnt.layers).z)) == n
 
+    logp = only(plot_xpt(d; yscale = :log10, spec = true).panels)
+    @test logp.yscale === :log10 && logp.xscale === :linear
+    logc = only(plot_xpt(d; color = :count, yscale = :log10, spec = true).panels)
+    @test logc.yscale === :log10 && sum(filter(!isnan, only(logc.layers).z)) == n
+    @test_throws ArgumentError plot_xpt(d; yscale = :sqrt, spec = true)
+
+    @test plot_style().grid && !plot_style(grid = false).grid
+    @test only(plot_xpt(d; style = plot_style(grid = false), spec = true).panels) isa Any
+
+    reg = only(plot_xpt(d; region = (nothing, nothing, 500.0, nothing), spec = true).panels)
+    rl = only(filter(l -> l.kind === :polygon, reg.layers))
+    @test rl.label == "Region to measure" && minimum(rl.y) == 500.0 && reg.legend
+    regc = only(
+        plot_xpt(
+            d;
+            color = :count,
+            region = (nothing, nothing, 500.0, nothing),
+            spec = true,
+        ).panels,
+    )
+    @test any(l -> l.kind === :polygon, regc.layers)
+    @test_throws ArgumentError plot_xpt(d; region = (1, 2, 3), spec = true)
+    @test_throws ArgumentError plot_xpt(
+        d;
+        region = (nothing, nothing, 1e9, nothing),
+        spec = true,
+    )
+
     fac = plot_by_reference(d; spec = true)
     @test length(fac.panels) == 3 && fac.ncols == 3 && fac.nrows == 1
     @test [p.tag for p in fac.panels] == ["(a)", "(b)", "(c)"]
@@ -437,6 +465,17 @@ end
     plain = ThermophysicalDB.figure_facets(d; by = :reference)
     coloured = ThermophysicalDB.figure_facets(d; by = :reference, color = :temperature)
     @test coloured.size[1] > plain.size[1]
+    # `size` is the user's: the width and the height in pixels.
+    @test plot_comparison(d; model = truth, spec = true, size = (800, 500)).size ==
+          (800, 500)
+    @test plot_xpt(d; spec = true, size = [500.0, 400.0]).size == (500, 400)
+    @test_throws ArgumentError plot_comparison(d; model = truth, spec = true, size = 800)
+    @test_throws ArgumentError plot_comparison(
+        d;
+        model = truth,
+        spec = true,
+        size = (0, 400),
+    )
 end
 
 @testitem "the Makie extension draws every figure" setup = [PlotSamples] tags = [:unit] begin
@@ -946,4 +985,148 @@ end
 
     # DynamicQuantities keeps no text of its units: the error says to use text.
     @test_throws ArgumentError plot_xpt(view; common..., xunit = DQ.uparse("K"))
+end
+
+@testitem "Reference labels of the legends" tags = [:plots] begin
+    using ThermophysicalDB
+    # The InChIKey identifies the compound without the list of compounds (the CI has only the example one).
+    ETHANOL = "LFQSCWFLJHTTHZ-UHFFFAOYSA-N"
+    db = ThermophysicalDB.Database(ThermophysicalDB.Member[])
+    root = mktempdir()
+    add_database!(db, "lit"; kind = :literature, dir = root)
+    function article(doi, authors, year, title)
+        r = add_reference!(db; database = "lit", doi, authors, year, title)
+        e = add_experiment!(r; components = [ETHANOL])
+        for T in (290.0, 300.0)
+            add_measurement!(
+                e;
+                property = "Mass density",
+                unit = "kg/m3",
+                value = 790.0 - T / 100,
+                temperature = T,
+                pressure = 101.325,
+            )
+        end
+    end
+    article("10.1/a", ["Mylona, S. K."], 2020, "Surfaces of ethanol")
+    article("10.1/b", ["Silva, A.", "Souza, B."], 2019, "Density of ethanol")
+    article("10.1/c", ["Lima, C.", "Costa, D.", "Reis, E."], 2018, "Another density")
+    article("10.1/d", ["Lima, C.", "Rocha, F.", "Reis, G."], 2018, "A third density")
+    article("10.1/e", String[], 2017, "No authors")
+    d = plotdata(points(db))
+    labels(style) = unique(reference_label_texts(d, style))
+    @test sort(labels(:author_year)) == sort([
+        "Mylona (2020)",
+        "Silva and Souza (2019)",
+        "Lima et al. (2018a)",
+        "Lima et al. (2018b)",
+        "10.1/e",
+    ])
+    @test "(Mylona, 2020)" in labels(:author_year_paren)
+    @test "Silva 2019" in labels(:surname_year)
+    @test sort(labels(:numeric)) == ["[1]", "[2]", "[3]", "[4]", "[5]"]
+    @test any(startswith("mylona2020"), labels(:key))
+    @test sort(labels(:doi)) == sort(unique(ThermophysicalDB.column(d, :doi)))
+    @test length(labels(r -> string(r.year, "/", r.doi))) == 5
+    @test_throws ArgumentError reference_label_texts(d, :nothing_like_this)
+
+    groups = ThermophysicalDB.point_groups(d, :reference)
+    @test "Mylona (2020)" in [g.label for g in groups]
+    @test ThermophysicalDB.natural_key("[2]") < ThermophysicalDB.natural_key("[10]")
+    fig = plot_xpt(points(db); spec = true)
+    @test any(l -> l.label == "Silva and Souza (2019)", only(fig.panels).layers)
+    doi_fig = plot_xpt(points(db); label_style = :doi, spec = true)
+    @test any(l -> l.label == "10.1/a", only(doi_fig.panels).layers)
+    @test_throws ArgumentError plot_xpt(points(db); label_style = :bad, spec = true)
+end
+
+@testitem "label_style in the summaries, the exported tables and the defaults" tags =
+    [:plots] begin
+    using ThermophysicalDB
+    ETHANOL = "LFQSCWFLJHTTHZ-UHFFFAOYSA-N"   # the InChIKey needs no list of compounds
+    db = ThermophysicalDB.Database(ThermophysicalDB.Member[])
+    add_database!(db, "lit"; kind = :literature, dir = mktempdir())
+    function article(doi, authors, year, title)
+        r = add_reference!(db; database = "lit", doi, authors, year, title)
+        e = add_experiment!(r; components = [ETHANOL])
+        for T in (290.0, 300.0)
+            add_measurement!(
+                e;
+                property = "Mass density",
+                unit = "kg/m3",
+                value = 790.0 - T / 100,
+                temperature = T,
+                pressure = 101.325,
+            )
+        end
+    end
+    article("10.1/a", ["Mylona, S. K."], 2020, "Surfaces of ethanol")
+    article("10.1/b", ["Silva, A.", "Souza, B."], 2019, "Density of ethanol")
+    article("10.1/c", ["Lima, C.", "Costa, D.", "Reis, E."], 2018, "Another density")
+    article("10.1/d", ["Lima, C.", "Rocha, F.", "Reis, G."], 2018, "A third density")
+    v = points(db)
+    kw = (; online = false, progress = false)
+    cite(style) = sort(unique(reference_summary(v; kw..., label_style = style).citation))
+    @test cite(:author_year) == sort([
+        "Mylona (2020)",
+        "Silva and Souza (2019)",
+        "Lima et al. (2018a)",
+        "Lima et al. (2018b)",
+    ])
+    @test "(Mylona, 2020)" in cite(:author_year_paren)
+    @test cite(:numeric) == ["[1]", "[2]", "[3]", "[4]"]
+    @test sort(cite(:doi)) == ["10.1/a", "10.1/b", "10.1/c", "10.1/d"]
+    s = reference_summary(v; kw..., label_style = :key)
+    @test s.citation == s.key
+    @test all(
+        startswith("Z"),
+        reference_summary(v; kw..., label_style = r -> "Z" * string(r.year)).citation,
+    )
+    @test_throws ArgumentError reference_summary(v; kw..., label_style = :bad)
+
+    # The text of the references of an exported table is the same text.
+    part = only(v.parts)
+    head = ThermophysicalDB.export_head(part; reference = :text, kw...)
+    @test "Mylona (2020)" in unique(head.reference_column)
+    head = ThermophysicalDB.export_head(
+        part;
+        reference = :text,
+        label_style = :surname_year,
+        kw...,
+    )
+    @test "Mylona 2020" in unique(head.reference_column)
+
+    # One setting for the figures and the tables.
+    try
+        work_defaults(label_style = :surname_year)
+        fig = plot_xpt(v; spec = true)
+        @test any(l -> l.label == "Mylona 2020", only(fig.panels).layers)
+        @test "Mylona 2020" in unique(reference_summary(v; kw...).citation)
+        fig = plot_xpt(v; label_style = :author_year, spec = true)
+        @test any(l -> l.label == "Mylona (2020)", only(fig.panels).layers)
+        @test_throws ArgumentError work_defaults(label_style = :bad)
+        @test_throws ArgumentError plot_defaults(label_style = :author_year)
+        @test work_defaults().label_style === :surname_year
+        reset_work_defaults!()
+        @test work_defaults().label_style === :author_year
+    finally
+        reset_work_defaults!()
+    end
+end
+
+@testitem "the legends of the equilibrium figures name the references" setup = [VleSamples] tags =
+    [:unit, :fast] begin
+    using ThermophysicalDB: plot_pxy, equilibrium
+    d = VleSamples.data()
+    e = equilibrium(d)
+    @test length(e.source) == length(e) && all(isempty, e.work)
+    fig = plot_pxy(d; label_style = :doi, spec = true)
+    legend(f) = unique(
+        l.label for p in f.panels for l in p.layers if l.kind === :scatter && l.label != ""
+    )
+    names = filter(!in(("bubble (x)", "dew (y)")), legend(fig))
+    @test !isempty(names) && all(startswith("10.1/"), names)
+    fig = plot_pxy(d; spec = true)             # no authors known: the DOI stands in
+    @test filter(!in(("bubble (x)", "dew (y)")), legend(fig)) ⊆ names
+    @test_throws ArgumentError plot_pxy(d; label_style = :nope, spec = true)
 end

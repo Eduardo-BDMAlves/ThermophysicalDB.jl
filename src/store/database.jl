@@ -16,8 +16,8 @@ end
 
 The ThermoML database, ready to query with [`points`](@ref).
 
-The first call ever downloads the archive from NIST, parses it and saves a binary cache
-next to it, which takes a few minutes. Later sessions only check whether NIST has a newer
+The first call ever downloads the ThermoML database, parses it and saves a binary cache
+next to it, which takes a few minutes. Later sessions only check whether a newer
 archive (`update` as in [`ensure_archive`](@ref): `:notify` warns, `:install` upgrades and
 keeps the installed archive if the download fails, `:never` stays offline) and then load the
 cache, which is much faster than parsing. A changed archive or schema version rebuilds the
@@ -36,6 +36,8 @@ network) a warning is shown and names are understood the way the dataset spells 
 `compound_library = false` gives the database without it; a compound database of your own can be
 given instead (`compound_library = cdb`, attached at once), or a function that returns one
 (loaded when it is first needed).
+
+Every call also returns the settings of [`work_defaults`](@ref) to their starting values.
 
 `prefetch_compounds = n` also asks PubChem, once the database is ready, for the `n` most
 measured compounds that the compound database lacks (see [`prefetch_compounds!`](@ref); it
@@ -64,6 +66,7 @@ function database(;
     fetch = fetch_latest_release,
     download = download_file,
 )
+    reset_work_defaults!()
     library_key = compound_library isa Bool ? compound_library : objectid(compound_library)
     memo_key = string(dir, '\0', user_databases ? databases : "", '\0', library_key)
     memo = DATABASE_MEMO[]
@@ -75,7 +78,7 @@ function database(;
         # The dataset is read from the cache file the first time a query needs it.
         Member("thermoml"; kind = :thermoml, path = cache_data_path(dir))
     else
-        @info "Building the local database from the ThermoML archive (needed once per archive version)"
+        @info "Building the local database from the ThermoML database (needed once per ThermoML version)"
         ds, _ = build_dataset(archive_path(manifest; dir); progress)
         try
             write_cache(dir, ds, manifest)

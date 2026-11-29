@@ -4,9 +4,9 @@ CurrentModule = ThermophysicalDB
 
 # [Compounds and their identifiers](@id compounds)
 
-The ThermoML Archive names its compounds as each article did, and a few of them have no InChIKey at all. The compound database is a second, separate table that knows every way of naming a compound: all its names, its CAS number, its PubChem CID, its formula, its molar mass, its SMILES, its InChI and its InChIKey. It lets you find a compound from any of them, links the compounds of the archive to it, and is the place to complete what an article left out.
+The ThermoML database names its compounds as each article did, and a few of them have no InChIKey at all. The compound database is a second, separate table that knows every way of naming a compound: all its names, its CAS number, its PubChem CID, its formula, its molar mass, its SMILES, its InChI and its InChIKey. It lets you find a compound from any of them, links the compounds of the archive to it, and is the place to complete what an article left out.
 
-Nothing here changes the ThermoML data. The archive stays exactly as NIST publishes it, and when the two disagree both are shown and you choose.
+Nothing here changes the ThermoML data. The archive stays exactly as it is published, and when the two disagree both are shown and you choose.
 
 ## Two databases
 
@@ -14,7 +14,7 @@ The package keeps two databases, side by side and never mixed:
 
 | Database | What it holds | Where it comes from | Can you change it? |
 | :-- | :-- | :-- | :-- |
-| the **thermophysical database** (`database()`) | the experimental points: properties, conditions, uncertainties, samples, references | the ThermoML Archive of NIST/TRC | no, it is the reference; you only add your own points as another source |
+| the **thermophysical database** (`database()`) | the experimental points: properties, conditions, uncertainties, samples, references | the ThermoML database | no, it is the reference; you only add your own points as another source |
 | the **compound database** (`compound_database()`) | the nomenclature and the base properties of the compounds: every name, CAS number, PubChem CID, formula, molar mass, SMILES, InChI and InChIKey | lists derived from PubChem, fixed at one commit | the lists are never touched; the compounds you add or complete with [`register_compound!`](@ref) go to a separate file of your own (`custom.jld2`) and are loaded together with the lists, as one database |
 
 What you add is kept apart on your computer and never written into the lists or into the archive: `register_compound!` changes the database in the session, and [`save_compounds`](@ref) writes only the compounds you added or changed to `custom.jld2`. Every call of `compound_database()` reads the lists and then lays that file over them, so the variable you work with is a single database. [`database`](@ref) attaches it to the archive (see [`link_compounds!`](@ref)). The join only records which compound of the compound database describes each compound of the archive; it never renames, merges or corrects anything in the archive. Where the two disagree you see both and you choose.

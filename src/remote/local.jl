@@ -29,7 +29,7 @@ end
     install_archive!(path; version = nothing, sha256 = nothing, dir = thermoml_dir(),
                      keep_old = false) -> Manifest
 
-Install a ThermoML archive that is already on disk, e.g. one downloaded in a browser from
+Install a ThermoML database that is already on disk, e.g. one downloaded in a browser from
 <https://data.nist.gov/od/id/mds2-2422>. The file is verified against its SHA-256 (taken
 from `sha256`, else from `path * ".sha256"`, else from the releases this package knows),
 copied into the data directory and recorded, exactly like a download. Afterwards
@@ -86,6 +86,6 @@ function install_archive!(
         rm(joinpath(dir, previous.archive_name); force = true)
     end
     forget_database!()
-    @info "Installed ThermoML archive $ver from a local file" path = abspath(path)
+    @info "Installed ThermoML database $ver from a local file" path = abspath(path)
     return manifest
 end

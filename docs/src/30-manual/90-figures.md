@@ -224,6 +224,10 @@ ternary = plotdata(
 plot_ternary(ternary; style = :default)
 ```
 
+## Your data next to the literature
+
+When the database has a [`Publication`](@ref) ([`set_publication!`](@ref)), every point of a database of kind `:user` is one group of its own in all the figures: "This work" (or the label you chose) in the legend, drawn last with the highlight colour and marker of the style, whatever `marker_by` is. `marker_by = :work` puts all the literature together as well, to compare one group with the other. The tutorial [Normal use for a researcher](@ref tutorial_own_data) shows it with two benches, two articles in preparation and the literature; `this_work = "paper-A"` says which points are the ones of one article.
+
 ## Your own layout and the other package
 
 In Makie the figures also fill a position of a layout of yours, with the same keywords: `plot_comparison!(fig[1, 1], d; model = kell)`.
@@ -245,3 +249,25 @@ plot_comparison(d; model = kell, backend = :plots)
 ## Styles, labels and defaults
 
 A [`PlotStyle`](@ref) (`plot_style(:default)`, `plot_style(:neon)`) sets colours, markers and sizes; `plot_defaults(...; persist = true)` sets the defaults for this session and keeps them for the next ones. The symbol of a property that has none (or that you want written another way) is set with [`register_symbol!`](@ref).
+
+### How a reference is written in the legend
+
+With `marker_by = :reference` each article is one entry of the legend. `label_style` says how it is written:
+
+| `label_style` | Example | Use when |
+| :-- | :-- | :-- |
+| `:author_year` (default) | Mylona et al. (2020) | The text of a paper |
+| `:author_year_paren` | (Mylona et al., 2020) | The style of a citation in parentheses |
+| `:surname_year` | Mylona 2020 | Short legends with many articles |
+| `:numeric` | [1] | The shortest; the numbers follow the order of the points, so a table has to say which is which |
+| `:key` | mylona2020surfaces | The same as the `.bib` file of the references |
+| `:doi` | the DOI | Where the article has to be identified without ambiguity |
+| a function | whatever it returns | Your own pattern |
+
+One author is written `Mylona`, two `Mylona and Silva` and three or more `Mylona et al.`. When two articles of the selection give the same text, letters follow the year (`2020a`, `2020b`, in the order of the DOI); the letters depend on the selection, so the same article can be `2020` in a figure that has only it. Without authors the DOI is written, and without a year `n.d.`. A function gets `(; source, doi, year, authors, title, journal)` and must return a different text for each article, because articles with the same text are one group:
+
+```julia
+plot_xpt(data; label_style = r -> string(first(r.authors), ", ", r.year))
+```
+
+[`reference_label_texts`](@ref) gives the texts of a selection, for a table that has to agree with the legend. The same `label_style` is accepted by [`reference_summary`](@ref) (column `citation`), by the exported tables written with `reference = :text` and by the equilibrium figures, so the text of an article is the same in the figure and in the table that goes beside it. `work_defaults(label_style = :surname_year)` makes a style the default of the session, for the figures and the tables at once (a function can be set there too).

@@ -155,7 +155,7 @@ report = write_bibtex("water.bib", v)
 report
 ```
 
-For each article, the entry delivered by the DOI is compared with the metadata of the archive. The DOI entry is the one written, a field that only the archive has is added to it, and the report lists the fields on which the two disagree, which is a quick way to spot errors in the archive. The file also contains the entries for the ThermoML Archive and for the ThermoML standard, so the origin of the data is credited wherever the file goes.
+For each article, the entry delivered by the DOI is compared with the metadata of the archive. The DOI entry is the one written, a field that only the archive has is added to it, and the report lists the fields on which the two disagree, which is a quick way to spot errors in the archive. The file also contains the entries for the ThermoML database and for the ThermoML standard, so the origin of the data is credited wherever the file goes.
 
 ### A table of the articles
 

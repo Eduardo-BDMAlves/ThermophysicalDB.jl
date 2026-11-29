@@ -2,7 +2,7 @@
     ThermophysicalDB
 
 Download, cache and query experimental thermophysical property data from public
-databases, starting with the NIST/TRC ThermoML Archive.
+databases, starting with the ThermoML database.
 """
 module ThermophysicalDB
 
@@ -86,11 +86,17 @@ include("outliers/trend.jl")
 include("outliers/surface.jl")
 include("outliers/detect.jl")
 include("outliers/pipeline.jl")
+include("database/publication.jl")
+include("database/work_defaults.jl")
 include("database/members.jl")
 include("database/registry.jl")
 include("database/inputs.jl")
 include("database/repeats.jl")
 include("database/database.jl")
+include("database/names.jl")
+include("database/publications.jl")
+include("database/export.jl")
+include("database/move.jl")
 include("compounds/linked.jl")
 include("database/duplicates.jl")
 include("query/combine.jl")
@@ -108,6 +114,7 @@ include("plots/kde.jl")
 include("plots/style.jl")
 include("plots/spec.jl")
 include("plots/data.jl")
+include("plots/reflabels.jl")
 include("plots/builders.jl")
 include("plots/vle.jl")
 include("plots/extra.jl")
@@ -149,6 +156,21 @@ export COMPOSITION_SCALES,
     created_at,
     modified_at,
     set_priority!,
+    Publication,
+    set_publication!,
+    add_publication!,
+    add_to_publication!,
+    remove_from_publication!,
+    remove_publication!,
+    publications,
+    add_name!,
+    remove_name!,
+    modify_name!,
+    experiment_names,
+    move_reference!,
+    move_experiments!,
+    publish!,
+    publication,
     CompositionConversion,
     CompoundDB,
     convert_composition,
@@ -185,6 +207,8 @@ export COMPOSITION_SCALES,
     plot_xpt!,
     plot_comparison,
     plot_defaults,
+    work_defaults,
+    reset_work_defaults!,
     plot_facets,
     plot_isobars,
     plot_isotherms,
@@ -197,6 +221,7 @@ export COMPOSITION_SCALES,
     plot_xpt,
     plot_xy,
     plotdata,
+    reference_label_texts,
     register_symbol!,
     render,
     reset_plot_defaults!,

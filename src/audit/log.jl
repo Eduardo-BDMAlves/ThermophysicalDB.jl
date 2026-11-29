@@ -1,5 +1,5 @@
 # The audit log: a plain text record of the permanent changes that the package makes to the data
-# on disk (the ThermoML archive that is installed, the databases of the user that are saved, the
+# on disk (the ThermoML database that is installed, the databases of the user that are saved, the
 # compounds that are saved). It records what changed and when, not who did it.
 #
 # It cannot be made impossible to edit (the package is open source and the file is the user's), but

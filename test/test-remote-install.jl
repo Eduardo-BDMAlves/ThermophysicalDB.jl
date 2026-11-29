@@ -301,7 +301,7 @@ end
 
         T.UNRECOGNIZED_WARNED[] = false
         status =
-            @test_logs (:warn, r"no ThermoML archive link.*recognises.*install_archive!") T.check_update(;
+            @test_logs (:warn, r"no ThermoML database link.*recognises.*install_archive!") T.check_update(;
                 dir,
                 fetch = unrecognised,
                 download,
@@ -322,7 +322,7 @@ end
         @test !T.UNRECOGNIZED_WARNED[]
 
         # nothing installed: the built-in release is the target and the warning is shown
-        status = @test_logs (:warn, r"no ThermoML archive link") T.check_update(;
+        status = @test_logs (:warn, r"no ThermoML database link") T.check_update(;
             dir = joinpath(tmp, "empty"),
             fetch = unrecognised,
             download,
@@ -331,7 +331,7 @@ end
 
         # through ensure_archive and update_database!
         T.UNRECOGNIZED_WARNED[] = false
-        manifest = @test_logs (:warn, r"no ThermoML archive link") T.ensure_archive(;
+        manifest = @test_logs (:warn, r"no ThermoML database link") T.ensure_archive(;
             dir,
             fetch = unrecognised,
             download,
@@ -371,7 +371,7 @@ end
 
         # ensure_archive warns, with a message about the republication
         manifest =
-            @test_logs (:warn, r"republished the ThermoML archive 2024-01-01") T.ensure_archive(;
+            @test_logs (:warn, r"republished the ThermoML database 2024-01-01") T.ensure_archive(;
                 dir,
                 fetch = () -> release,
                 download = republished,

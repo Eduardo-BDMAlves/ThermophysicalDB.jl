@@ -47,7 +47,7 @@ database for good, copy that folder, or [`export_database`](@ref) it first. The 
 
 A database with points that were not saved is not removed unless `force = true`, because those
 points exist nowhere else; save them with [`save_database`](@ref) first, or say that they can go.
-Nothing is removed if any of the names is not valid (the ThermoML archive is never removed).
+Nothing is removed if any of the names is not valid (the ThermoML database is never removed).
 `to` is the folder that receives what is removed, for when the temporary directory is not the
 place.
 

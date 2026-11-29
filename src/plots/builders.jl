@@ -62,6 +62,7 @@ function resolve_options(;
     unitformat = nothing,
     uncertainty = nothing,
     marker_by = :default,
+    label_style = :default,
 )
     s = resolve_style(style, colormap)
     defaults = plot_defaults()
@@ -75,7 +76,13 @@ function resolve_options(;
     by = marker_by === :default ? defaults.marker_by : marker_by
     by in MARKER_BY ||
         throw(ArgumentError("marker_by must be one of $(MARKER_BY), got $(repr(by))"))
-    return (; style = s, format, uncertainty = mode, marker_by = by)
+    return (;
+        style = s,
+        format,
+        uncertainty = mode,
+        marker_by = by,
+        label_style = check_label_style(resolve_label_style(label_style)),
+    )
 end
 
 # The tags "(a)", "(b)", ... of the panels: `setting` is `:auto` (`auto` says whether to have
@@ -103,9 +110,9 @@ function group_layers(
 )
     layers = Layer[]
     for (k, g) in enumerate(groups)
-        marker, filled = group_marker(style, k)
+        marker, filled, mine = group_look(style, g, k)
         c = if color === nothing
-            style.palette[1]
+            something(mine, style.palette[1])
         elseif color isa AbstractString
             String(color)
         else
@@ -121,7 +128,7 @@ function group_layers(
                 marker,
                 filled,
                 label = g.label,
-                size = style.markersize,
+                size = g.highlight ? style.markersize * 1.9 : style.markersize,
             ),
         )
     end
@@ -271,7 +278,7 @@ function figure_comparison(
     ys = Float64.(column(d, :value))
     calc = calculated(d, model, args)
     dev = deviation!(Vector{Float64}(undef, length(d)), ys, calc, spec)
-    groups = point_groups(d, o.marker_by)
+    groups = point_groups(d, o.marker_by; label_style = o.label_style)
     symbol = symbol_of(property)
     unit = value_unit(d, property)
 
@@ -324,7 +331,7 @@ function figure_comparison(
         ncols = 1,
         style = o.style,
         heights = Float64[heights[1], heights[2]],
-        size = (640, 720),
+        size = (720, 600),
         sharex = true,
     )
 end
@@ -337,7 +344,7 @@ function rows_mask(rows::AbstractVector{<:Integer}, n::Integer)
 end
 
 # The keywords that are options of the figure and the ones that filter the selection.
-const OPTION_KEYS = (:style, :colormap, :unitformat, :uncertainty, :marker_by)
+const OPTION_KEYS = (:style, :colormap, :unitformat, :uncertainty, :marker_by, :label_style)
 function split_options(kwargs)
     opts = Dict{Symbol,Any}()
     filters = Dict{Symbol,Any}()
@@ -403,7 +410,7 @@ function figure_lines(
     keep = findall(isfinite, level)
     sub = keep == 1:length(d) ? d : subset_data(d, [isfinite(l) for l in level])
     cond_keep = level[keep]
-    groups = point_groups(sub, o.marker_by)
+    groups = point_groups(sub, o.marker_by; label_style = o.label_style)
     layers = group_layers(o.style, groups, xs[keep], ys[keep]; color = cond_keep)
     if model !== nothing
         calc = model_values(sub, model; args)
@@ -464,7 +471,7 @@ function figure_parity(
     unit = value_unit(d, property)
     ys = Float64.(column(d, :value))
     calc = calculated(d, model, args)
-    groups = point_groups(d, o.marker_by)
+    groups = point_groups(d, o.marker_by; label_style = o.label_style)
     layers = group_layers(o.style, groups, calc, ys)
     finite = [v for v in vcat(calc, ys) if isfinite(v)]
     isempty(finite) && throw(ArgumentError("there are no finite values to compare"))
@@ -611,7 +618,7 @@ function figure_residuals(
     ys = Float64.(column(d, :value))
     calc = calculated(d, model, args)
     dev = deviation!(Vector{Float64}(undef, length(d)), ys, calc, spec)
-    groups = point_groups(d, by)
+    groups = point_groups(d, by; label_style = o.label_style)
     layers = Layer[spec.kind === :smape ?
           Layer(; kind = :hline, y = [0.0], color = o.style.foreground, alpha = 0.0) :
           Layer(;
@@ -624,7 +631,11 @@ function figure_residuals(
     for (k, g) in enumerate(groups)
         values = [v for v in dev[g.rows] if isfinite(v)]
         isempty(values) && continue
-        color = o.style.palette[mod1(k, length(o.style.palette))]
+        color = if g.highlight
+            o.style.highlight
+        else
+            o.style.palette[mod1(k, length(o.style.palette))]
+        end
         if length(values) >= MIN_POINTS_VIOLIN && kind !== :box
             append!(layers, violin_layers(k, values, color))
             kind === :both && append!(layers, box_layers(k, values, 0.08, color))
@@ -632,7 +643,7 @@ function figure_residuals(
             append!(layers, box_layers(k, values, 0.25, color))
         end
         if show_points
-            marker, filled = group_marker(o.style, k)
+            marker, filled, _ = group_look(o.style, g, k)
             push!(
                 layers,
                 Layer(;
@@ -688,8 +699,16 @@ function figure_xpt(
     xunit = nothing,
     yunit = nothing,
     cunit = nothing,
+    xscale::Symbol = :linear,
+    yscale::Symbol = :linear,
+    region = nothing,
+    region_label::AbstractString = "Region to measure",
     kwargs...,
 )
+    for sc in (xscale, yscale)
+        sc in (:linear, :log10) ||
+            throw(ArgumentError("a scale is :linear or :log10, got $(repr(sc))"))
+    end
     opts, filters = split_options(kwargs)
     d = prepare_data(
         data,
@@ -702,7 +721,19 @@ function figure_xpt(
     xlabel = variable_label(d, x; format = o.format)
     ylabel = variable_label(d, y; format = o.format)
     if color === :count
-        return xpt_counts(d, xs, ys, xlabel, ylabel, bins, o)
+        return xpt_counts(
+            d,
+            xs,
+            ys,
+            xlabel,
+            ylabel,
+            bins,
+            o;
+            xscale,
+            yscale,
+            region,
+            region_label,
+        )
     end
     cs = variable_values(d, color)
     mask = highlight === nothing ? falses(length(d)) : highlight_mask(d, highlight)
@@ -710,7 +741,7 @@ function figure_xpt(
     layers = Layer[]
     if !isempty(base)
         sub = length(base) == length(d) ? d : subset_data(d, .!mask)
-        groups = point_groups(sub, o.marker_by)
+        groups = point_groups(sub, o.marker_by; label_style = o.label_style)
         append!(layers, group_layers(o.style, groups, xs[base], ys[base]; color = cs[base]))
     end
     star = findall(mask)
@@ -729,6 +760,7 @@ function figure_xpt(
             ),
         )
     end
+    region === nothing || pushfirst!(layers, region_layer(region, xs, ys, o, region_label))
     finite = [v for v in cs if isfinite(v)]
     isempty(finite) &&
         throw(ArgumentError("the variable $(repr(color)) has no finite values"))
@@ -743,6 +775,8 @@ function figure_xpt(
         layers,
         xlabel,
         ylabel,
+        xscale,
+        yscale,
         colorbar,
         colormap = o.style.colormap,
         colorrange = Float64.(limits),
@@ -766,37 +800,111 @@ function highlight_mask(d::PlotData, highlight)
     return BitVector([Bool(test(l)) for l in labels])
 end
 
-function xpt_counts(d, xs, ys, xlabel, ylabel, bins, o)
-    all(isfinite, xs) && all(isfinite, ys) || (
-        keep = [i for i in eachindex(xs) if isfinite(xs[i]) && isfinite(ys[i])];
-        xs = xs[keep];
-        ys = ys[keep]
+# The rectangle `(xlow, xhigh, ylow, yhigh)` of the plane (in the units of the axes) that a figure
+# marks, for instance the conditions that nobody has measured: an end that is `nothing` is the
+# end of the points of the figure.
+function region_layer(region, xs, ys, o, label)
+    (region isa Tuple || region isa AbstractVector) && length(region) == 4 || throw(
+        ArgumentError(
+            "region is (xlow, xhigh, ylow, yhigh) in the units of the axes, with nothing for an open end, got $(repr(region))",
+        ),
     )
-    isempty(xs) && throw(ArgumentError("there are no points to count"))
+    fx = [v for v in xs if isfinite(v)]
+    fy = [v for v in ys if isfinite(v)]
+    (isempty(fx) || isempty(fy)) &&
+        throw(ArgumentError("there are no points for the region"))
+    x0 = something(region[1], minimum(fx))
+    x1 = something(region[2], maximum(fx))
+    y0 = something(region[3], minimum(fy))
+    y1 = something(region[4], maximum(fy))
+    (x0 < x1 && y0 < y1) || throw(
+        ArgumentError("the region is empty: $(repr(region)) in the range of the points"),
+    )
+    return Layer(;
+        kind = :polygon,
+        x = [x0, x1, x1, x0],
+        y = [y0, y0, y1, y1],
+        color = o.style.highlight,
+        alpha = 0.15,
+        width = 1.5,
+        label = String(label),
+    )
+end
+
+# The map of the number of points in each cell of the plane; the points of the user (`work` of the
+# table) are drawn over it, so that the cells with no points show where they are. On a logarithmic
+# axis the cells are equal in the logarithm.
+function xpt_counts(
+    d,
+    xs,
+    ys,
+    xlabel,
+    ylabel,
+    bins,
+    o;
+    xscale = :linear,
+    yscale = :linear,
+    region = nothing,
+    region_label = "Region to measure",
+)
+    xs = collect(Float64, xs)
+    ys = collect(Float64, ys)
+    usable(v, sc) = isfinite(v) && (sc === :linear || v > 0)
+    keep = [i for i in eachindex(xs) if usable(xs[i], xscale) && usable(ys[i], yscale)]
+    isempty(keep) && throw(ArgumentError("there are no points to count"))
+    work = work_labels(d)
+    mine =
+        work === nothing ? falses(length(xs)) :
+        BitVector([w != LITERATURE_LABEL && w != OWN_LABEL for w in work])
+    forward(v, sc) = sc === :log10 ? log10(v) : v
+    back(v, sc) = sc === :log10 ? 10.0^v : v
+    tx = [forward(xs[i], xscale) for i in keep]
+    ty = [forward(ys[i], yscale) for i in keep]
     nx, ny = bins
-    x0, x1 = extrema(xs)
-    y0, y1 = extrema(ys)
+    x0, x1 = extrema(tx)
+    y0, y1 = extrema(ty)
     x1 == x0 && (x1 = x0 + 1)
     y1 == y0 && (y1 = y0 + 1)
     xe = collect(range(x0, x1; length = nx + 1))
     ye = collect(range(y0, y1; length = ny + 1))
     counts = zeros(nx, ny)
-    for i in eachindex(xs)
-        ix = min(nx, 1 + floor(Int, (xs[i] - x0) / (x1 - x0) * nx))
-        iy = min(ny, 1 + floor(Int, (ys[i] - y0) / (y1 - y0) * ny))
+    for k in eachindex(tx)
+        mine[keep[k]] && continue
+        ix = min(nx, 1 + floor(Int, (tx[k] - x0) / (x1 - x0) * nx))
+        iy = min(ny, 1 + floor(Int, (ty[k] - y0) / (y1 - y0) * ny))
         counts[ix, iy] += 1
     end
+    any(>(0), counts) || throw(ArgumentError("there are no points to count"))
     z = replace(counts, 0.0 => NaN)
     limits = (1.0, maximum(counts))
     limits = limits[1] == limits[2] ? (0.0, limits[2]) : limits
-    layer = Layer(; kind = :heatmap, x = xe, y = ye, z)
+    layers = [Layer(; kind = :heatmap, x = back.(xe, xscale), y = back.(ye, yscale), z)]
+    region === nothing || push!(layers, region_layer(region, xs, ys, o, region_label))
+    star = [i for i in keep if mine[i]]
+    if !isempty(star)
+        push!(
+            layers,
+            Layer(;
+                kind = :scatter,
+                x = xs[star],
+                y = ys[star],
+                color = o.style.highlight,
+                marker = o.style.highlight_marker,
+                filled = true,
+                label = String(work[first(star)]),
+                size = o.style.markersize * 1.6,
+            ),
+        )
+    end
     colorbar = ColorbarSpec(raw"\mathrm{points}", o.style.counts, limits)
     panel = PanelSpec(;
-        layers = [layer],
+        layers,
         xlabel,
         ylabel,
+        xscale,
+        yscale,
         colorbar,
-        legend = false,
+        legend = !isempty(star) || region !== nothing,
         colormap = o.style.counts,
         colorrange = limits,
     )
@@ -844,7 +952,7 @@ function figure_facets(
         only_property(d)
         [
             (g.label, subset_data(d, rows_mask(g.rows, length(d)))) for
-            g in point_groups(d, by; maxgroups = maxpanels)
+            g in point_groups(d, by; maxgroups = maxpanels, label_style = o.label_style)
         ]
     end
     length(pieces) <= maxpanels || throw(
@@ -867,7 +975,7 @@ function figure_facets(
         property = only_property(piece)
         xs = variable_values(piece, x)
         ys = Float64.(column(piece, :value))
-        groups = point_groups(piece, inner_by)
+        groups = point_groups(piece, inner_by; label_style = o.label_style)
         cs = color === nothing ? nothing : variable_values(piece, color)
         layers = group_layers(o.style, groups, xs, ys; color = cs)
         push!(

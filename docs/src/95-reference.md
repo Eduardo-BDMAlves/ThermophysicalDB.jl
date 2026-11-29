@@ -95,6 +95,21 @@ clear_database!
 created_at
 modified_at
 set_priority!
+Publication
+set_publication!
+add_publication!
+add_to_publication!
+remove_from_publication!
+remove_publication!
+publications
+add_name!
+modify_name!
+remove_name!
+experiment_names
+move_reference!
+move_experiments!
+publish!
+publication
 databases_dir
 resolve_compound
 ReferenceRef
@@ -175,6 +190,7 @@ ThermophysicalDB.BibtexReport
 
 ```@docs
 plotdata
+reference_label_texts
 plot_comparison
 plot_isotherms
 plot_isobars
@@ -214,6 +230,8 @@ PlotData
 FigureSpec
 plot_defaults
 reset_plot_defaults!
+work_defaults
+reset_work_defaults!
 plot_style
 PlotStyle
 axis_label

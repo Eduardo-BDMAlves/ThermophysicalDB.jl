@@ -170,7 +170,7 @@ end
 Write the databases `names` (a name, a vector of names, or `nothing` for every database of your
 own) to the file `path`, a `.tdb`, to take them to another computer or to give them to someone, who
 reads them with [`import_database!`](@ref). Only databases of your own can be exported (`:user` and
-`:literature`); the ThermoML archive can be downloaded again.
+`:literature`); the ThermoML database can be downloaded again.
 
 What is exported is what was **saved**: a database that was never saved is refused, and one that
 has changes only in memory is exported as it was saved, with a warning. Save first
@@ -403,7 +403,7 @@ function check_replaceable(db::Database, name::AbstractString)
     i = findfirst(m -> lowercase(m.name) == lowercase(name), db.members)
     i === nothing && return nothing
     m = db.members[i]
-    m.kind === :thermoml && throw(ArgumentError("the ThermoML archive is never replaced"))
+    m.kind === :thermoml && throw(ArgumentError("the ThermoML database is never replaced"))
     meta = member_meta(m)
     (meta === nothing || unsaved_changes(m, meta)) && throw(
         ArgumentError(

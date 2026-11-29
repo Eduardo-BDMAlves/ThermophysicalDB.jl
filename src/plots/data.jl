@@ -1,6 +1,16 @@
 # The data of the figures: the columns of a selection are built once, and the figures take what
 # they need from them (without copying the vectors), evaluating the models once.
 
+"What a figure knows of a reference besides its DOI and year: the authors, the title and the journal."
+struct RefInfo
+    authors::Vector{String}
+    title::String
+    journal::String
+end
+
+"The key that tells apart the references of a table: the database, the DOI and the year."
+const RefKey = Tuple{String,String,Int16}
+
 """
     PlotData
 
@@ -13,12 +23,14 @@ struct PlotData
     table::PointTable
     calc::Union{Nothing,Vector{Float64}}
     cache::Dict{Any,Vector{Float64}}
+    refs::Dict{RefKey,RefInfo}
 end
 
-PlotData(t::PointTable, calc = nothing) = PlotData(
+PlotData(t::PointTable, calc = nothing, refs = Dict{RefKey,RefInfo}()) = PlotData(
     t,
     calc === nothing ? nothing : Vector{Float64}(calc),
     Dict{Any,Vector{Float64}}(),
+    refs,
 )
 
 Base.length(d::PlotData) = length(d.table)
@@ -101,6 +113,7 @@ function plotdata(
     pressure_unit = nothing,
     calc = nothing,
     sortby = [:doi, :temperature],
+    this_work = :auto,
     kwargs...,
 )
     source isa PlotData && return source
@@ -116,14 +129,18 @@ function plotdata(
         return PlotData(source, calc)
     end
     view = isempty(kwargs) ? source : points(source; kwargs...)
-    t = table(view; unit, temperature_unit, pressure_unit, sortby)
-    return PlotData(t, calc)
+    t = if view isa DatabaseView && this_work !== :auto
+        table(view; unit, temperature_unit, pressure_unit, sortby, this_work)
+    else
+        table(view; unit, temperature_unit, pressure_unit, sortby)
+    end
+    return PlotData(t, calc, reference_infos(view))
 end
 
 # The part of the data in a mask (a table with those rows, the calculated values of them).
 function subset_data(d::PlotData, mask::AbstractVector{Bool})
     t = d.table[mask]
-    return PlotData(t, d.calc === nothing ? nothing : d.calc[mask])
+    return PlotData(t, d.calc === nothing ? nothing : d.calc[mask], d.refs)
 end
 
 # One data set per property, for the facets.
@@ -229,14 +246,19 @@ end
 """
     PointGroup
 
-The label of a group of points and their positions in the data.
+The label of a group of points and their positions in the data. `highlight` marks the group of the
+data of the user ("This work", see [`set_publication!`](@ref)), which the figures draw last, in its
+own colour and marker.
 """
 struct PointGroup
     label::String
     rows::Vector{Int}
+    highlight::Bool
 end
 
-const MARKER_BY = (:reference, :method, :phase, :year_group, nothing)
+PointGroup(label::AbstractString, rows::Vector{Int}) = PointGroup(label, rows, false)
+
+const MARKER_BY = (:reference, :method, :phase, :year_group, :work, nothing)
 
 # The text that tells apart the references: the DOI, or the year when there is none.
 function reference_labels(d::PlotData)
@@ -245,33 +267,72 @@ function reference_labels(d::PlotData)
     return [isempty(doi[i]) ? string(year[i]) : string(doi[i]) for i = 1:length(d)]
 end
 
+# The points that are the user's: where the column `work` (see `table` of a `DatabaseView`) is
+# not "Literature". `nothing` when the data have no such column or no such point.
+function work_labels(d::PlotData)
+    haskey(parent(d), :work) || return nothing
+    work = column(d, :work)
+    any(x -> x != LITERATURE_LABEL && x != OWN_LABEL, work) || return nothing
+    return work
+end
+
 """
     point_groups(data, by; maxgroups = 20) -> Vector{PointGroup}
 
-Group the points as `by` says: `:reference` (the DOI), `:method`, `:phase`, `:year_group` (by
-decade) or `nothing` (one group). The groups come ordered by their label; when there are more
-than `maxgroups`, the largest `maxgroups - 1` stay and the others are put together as
-`"others"`.
+Group the points as `by` says: `:reference` (labelled as `label_style` says, see
+[`reference_label_texts`](@ref); `Mylona et al. (2020)` by default), `:method`, `:phase`, `:year_group` (by
+decade), `:work` ("$(LITERATURE_LABEL)" and the label of the publication, see
+[`set_publication!`](@ref)) or `nothing` (one group). The groups come ordered by their label;
+when there are more than `maxgroups`, the largest `maxgroups - 1` stay and the others are put
+together as `"others"`. The points of the user are always one group of their own, whatever `by`
+is, and it comes last (it has `highlight` set).
 """
-function point_groups(d::PlotData, by; maxgroups::Integer = 20)
+function point_groups(
+    d::PlotData,
+    by;
+    maxgroups::Integer = 20,
+    label_style::Union{Symbol,Function} = :default,
+)
     by in MARKER_BY || throw(
         ArgumentError(
             "marker_by must be one of $(filter(!isnothing, collect(MARKER_BY))) or nothing, got $(repr(by))",
         ),
     )
+    by === :work &&
+        !haskey(parent(d), :work) &&
+        throw(
+            ArgumentError(
+                "marker_by = :work needs the column work: set the publication of the database with set_publication!",
+            ),
+        )
     n = length(d)
+    work = work_labels(d)
     keys_ = if by === nothing
         fill("", n)
     elseif by === :reference
-        reference_labels(d)
+        reference_label_texts(d, label_style)
     elseif by === :year_group
         [string(10 * (Int(y) ÷ 10), "s") for y in column(d, :year)]
+    elseif by === :work
+        String[String(v) for v in column(d, :work)]
     else
         String[isempty(v) ? "(none)" : String(v) for v in column(d, by)]
     end
+    mine = falses(n)
+    if work !== nothing
+        for i = 1:n
+            if work[i] != LITERATURE_LABEL && work[i] != OWN_LABEL
+                keys_[i] = String(work[i])
+                mine[i] = true
+            elseif by === nothing
+                keys_[i] = work[i]
+            end
+        end
+    end
     index = Dict{String,Vector{Int}}()
+    own = Dict{String,Vector{Int}}()
     for i = 1:n
-        push!(get!(index, keys_[i], Int[]), i)
+        push!(get!(mine[i] ? own : index, keys_[i], Int[]), i)
     end
     groups = [PointGroup(k, v) for (k, v) in index]
     if length(groups) > maxgroups
@@ -279,17 +340,29 @@ function point_groups(d::PlotData, by; maxgroups::Integer = 20)
         rest = reduce(vcat, (g.rows for g in groups[maxgroups:end]))
         sort!(rest)
         groups = vcat(groups[1:(maxgroups-1)], [PointGroup("others", rest)])
-        sort!(groups; by = g -> g.label == "others" ? "￿" : g.label)
+        sort!(groups; by = g -> g.label == "others" ? "￿" : natural_key(g.label))
     else
-        sort!(groups; by = g -> g.label)
+        sort!(groups; by = g -> natural_key(g.label))
     end
+    append!(groups, [PointGroup(k, v, true) for (k, v) in sort!(collect(own); by = first)])
     return groups
 end
+
+# The label with the numbers padded, so that [2] comes before [10].
+natural_key(label::AbstractString) = replace(label, r"\d+" => m -> lpad(m, 8, '0'))
 
 # The marker of the k-th group: the shapes of the style, filled and then open.
 function group_marker(style::PlotStyle, k::Integer)
     n = length(style.markers)
     return (style.markers[mod1(k, n)], k <= n)
+end
+
+# How a group is drawn: its marker, whether it is filled and its colour (`nothing` when the
+# caller decides it). The data of the user have the marker and the colour of the style for them.
+function group_look(style::PlotStyle, g::PointGroup, k::Integer)
+    g.highlight && return (style.highlight_marker, true, style.highlight)
+    marker, filled = group_marker(style, k)
+    return (marker, filled, nothing)
 end
 
 # Values that are the same up to a tolerance, as a vector of the groups they make (for the

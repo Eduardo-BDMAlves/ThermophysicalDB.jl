@@ -1,5 +1,5 @@
 # The data the scenarios run on: the synthetic database of the benchmarks (fast, the same for every
-# revision, usable in a workflow) or the real ThermoML archive of this computer (the numbers that
+# revision, usable in a workflow) or the real ThermoML database of this computer (the numbers that
 # matter). Both give the same `Context`, so a scenario is written once.
 
 using ThermophysicalDB: ThermophysicalDB

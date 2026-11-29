@@ -16,11 +16,11 @@ Everything is stored under one root directory, returned by [`database_dir`](@ref
 | macOS | `~/Library/Application Support/ThermophysicalDB` |
 | Linux | `$XDG_DATA_HOME/ThermophysicalDB` (default `~/.local/share/ThermophysicalDB`) |
 
-Inside it, each data source has its own folder. The NIST archive lives in `thermoml/`:
+Inside it, each data source has its own folder. The ThermoML database lives in `thermoml/`:
 
 | File | Content |
 | :-- | :-- |
-| `ThermoML.vYYYY-MM-DD.tgz` | the archive exactly as NIST publishes it |
+| `ThermoML.vYYYY-MM-DD.tgz` | the archive exactly as it is published |
 | `manifest.toml` | version, SHA-256 digest, source URL, download date and size of the archive. Written last: a manifest on disk always describes a complete, verified archive. |
 | `dataset.jld2` | the parsed database as flat arrays (the binary cache) |
 | `dataset.toml` | which archive and schema version the cache was built from. Written last, so a cache without it is ignored. |
@@ -46,16 +46,16 @@ db = database()
 ```
 
 1. Returns the object already built in this session, if there is one.
-2. Makes sure a verified archive is installed (`ensure_archive`): downloads it if missing, or checks whether NIST has a newer one.
+2. Makes sure a verified archive is installed (`ensure_archive`): downloads it if missing, or checks whether a newer one is published.
 3. Loads the binary cache if it matches the installed archive; otherwise parses the archive and writes the cache.
 
 The keywords change this behaviour:
 
 | Keyword | Effect |
 | :-- | :-- |
-| `update = :notify` (default) | If NIST has a newer archive, keep the local one and log a warning. |
+| `update = :notify` (default) | If a newer archive is published, keep the local one and log a warning. |
 | `update = :install` | Download and switch to the newer archive. |
-| `update = :never` | Do not contact NIST at all. Use this offline. |
+| `update = :never` | Do not contact the archive server at all. Use this offline. |
 | `reload = true` | Repeat the update check and reload, even within the same session. |
 | `rebuild = true` | Also ignore the cache and parse the archive again. |
 | `progress = false` | No progress bars, useful in scripts and in CI. |
@@ -63,7 +63,7 @@ The keywords change this behaviour:
 
 ## Several databases that look like one
 
-[`database`](@ref) returns a [`Database`](@ref): a list of independent databases, the *members*. Today it holds the ThermoML archive (`:thermoml`); points you measure (`:user`) or take from the literature (`:literature`) are separate members with the same tables and the same fields, so nothing of the archive is ever changed by what you add. Every member lives in its own file and is read only when a query can find something in it.
+[`database`](@ref) returns a [`Database`](@ref): a list of independent databases, the *members*. Today it holds the ThermoML database (`:thermoml`); points you measure (`:user`) or take from the literature (`:literature`) are separate members with the same tables and the same fields, so nothing of the archive is ever changed by what you add. Every member lives in its own file and is read only when a query can find something in it.
 
 ```julia
 db = database()
@@ -229,7 +229,7 @@ The workbook has a **Guide**, a **Reference** sheet (the DOI, the authors, and a
 - **Names, not addresses.** The importer finds each cell by a name defined in the workbook (`ref_doi`, `exp1_property`, `pts1_table`...), so a file that you filled in stays readable when the layout of the template changes.
 - Paste values only (Paste Special > Values) into the template: a normal paste replaces the menus and the checks of the cells.
 
-## Repeated points
+## [Repeated points](@id repeated_points)
 
 The same measurement can be in two databases: the archive and the points you copied from the same article, for example. They are kept in both (so you can open just one), and `duplicate` decides what a selection shows. **By default the repeated points are left out of the selection** (they stay in the databases); `duplicate = true` shows every point:
 
@@ -254,23 +254,23 @@ When the same work, with the same conditions (exactly the same temperature, pres
 
 ## Checking and updating by hand
 
-[`check_update`](@ref) compares the local archive with the latest one published by NIST. It never throws because of network problems: if NIST cannot be reached it falls back to the releases the package knows, and says so in `source`.
+[`check_update`](@ref) compares the local archive with the latest one published. It never throws because of network problems: if the archive server cannot be reached it falls back to the releases the package knows, and says so in `source`.
 
 ```julia
 status = check_update()
 status.state       # :not_installed, :up_to_date, :update_available or :unknown
 status.latest      # the most recent release known
-status.source      # :remote if NIST answered, :builtin otherwise
+status.source      # :remote if the server answered, :builtin otherwise
 ```
 
-[`update_database!`](@ref) installs the latest archive only if the local one is missing or outdated. Old archives are deleted after a successful installation. If NIST has a newer archive but it cannot be downloaded (the server is unstable, or the file is not the one NIST published), the archive you have stays in use and a warning says so; the next call tries again. Only when nothing is installed is the error thrown. [`database`](@ref) and [`ensure_archive`](@ref) with `update = :install` behave the same way.
+[`update_database!`](@ref) installs the latest archive only if the local one is missing or outdated. Old archives are deleted after a successful installation. If a newer archive is published but it cannot be downloaded (the server is unstable, or the file is not the one that was published), the archive you have stays in use and a warning says so; the next call tries again. Only when nothing is installed is the error thrown. [`database`](@ref) and [`ensure_archive`](@ref) with `update = :install` behave the same way.
 
 ## Integrity
 
 Every installation follows the same safe sequence, whether the file was downloaded or supplied by you:
 
 1. the archive is written to a temporary `.part` file;
-2. its SHA-256 digest is compared with the one NIST publishes (or with a digest that you provide);
+2. its SHA-256 digest is compared with the one published with the archive (or with a digest that you provide);
 3. only if they match is the file moved into place;
 4. the manifest is written last.
 
@@ -278,7 +278,7 @@ A download that was interrupted, truncated or corrupted never looks like a valid
 
 ## Sharing databases
 
-[`export_database`](@ref) writes one or more of your databases to a single `.tdb` file, and [`import_database!`](@ref) reads it on another computer. Only what was **saved** is exported (you are warned when the copy in memory has more), and the ThermoML archive is never exported.
+[`export_database`](@ref) writes one or more of your databases to a single `.tdb` file, and [`import_database!`](@ref) reads it on another computer. Only what was **saved** is exported (you are warned when the copy in memory has more), and the ThermoML database is never exported.
 
 ```julia
 export_database(db, "my_lab", "hexane.tdb")              # one database
@@ -305,19 +305,19 @@ audit_checkpoint(; database = "thermoml")         # to write down elsewhere: pro
 
 ## When the download fails
 
-The archive is served by NIST through a redirect, and some networks, proxies and firewalls refuse the connection. ThermophysicalDB.jl does not give up at the first error:
+The archive is served through a redirect, and some networks, proxies and firewalls refuse the connection. ThermophysicalDB.jl does not give up at the first error:
 
 - A download makes up to **four attempts**, pausing 2, 5 and 10 seconds between them. Each pause is announced in a warning with the reason for the previous failure.
 - Within each attempt it tries up to **three independent ways** of fetching the file: Julia's own downloader, the same downloader with a browser-style `User-Agent`, and the `curl` program of the operating system (which uses the system's network stack, certificates and proxy settings) when it is available.
 - A transfer that receives no data is cancelled (after 20 seconds by Julia's downloader, after 30 by `curl`), so a server that accepts the connection and then stops sending cannot hold the download for ever. To also limit a transfer that keeps going slowly, set the environment variable `THERMOPHYSICALDB_DOWNLOAD_TIMEOUT` to the seconds that each try may last (there is no limit by default).
-- What the system `curl` received before a try failed is kept next to the archive (`ThermoML.vYYYY-MM-DD.tgz.part.curl-part`), and its next try continues from there, so a server that stops sending now and then lets the download advance instead of starting again from zero. A later call continues too. The file is moved into place only when the transfer is complete, and it is discarded if the server cannot continue it. Whatever is continued is still checked against the SHA-256 that NIST publishes.
+- What the system `curl` received before a try failed is kept next to the archive (`ThermoML.vYYYY-MM-DD.tgz.part.curl-part`), and its next try continues from there, so a server that stops sending now and then lets the download advance instead of starting again from zero. A later call continues too. The file is moved into place only when the transfer is complete, and it is discarded if the server cannot continue it. Whatever is continued is still checked against the SHA-256 that is published with the archive.
 - A partial file is never left behind in place of the archive.
 
 If every attempt fails, the error lists each try and what went wrong, and says what to do:
 
 1. **Check the connection, VPN or proxy.** If your network requires a proxy, set the `HTTPS_PROXY` environment variable before starting Julia.
 2. **Download the file in a browser** from [https://data.nist.gov/od/id/mds2-2422](https://data.nist.gov/od/id/mds2-2422) and install it with [`install_archive!`](@ref).
-3. **Try again later.** The NIST servers sometimes refuse requests temporarily.
+3. **Try again later.** The archive servers sometimes refuse requests temporarily.
 
 ## Installing an archive from a file
 

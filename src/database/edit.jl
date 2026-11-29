@@ -43,7 +43,7 @@ function edit_parts(db::Database, selection)
         isempty(part.rows) && continue
         m.kind === :thermoml && throw(
             ArgumentError(
-                "the selection has points of \"$(m.name)\", the ThermoML archive, which is never changed; select the points of your own databases (points(db; database = \"name\", ...))",
+                "the selection has points of \"$(m.name)\", the ThermoML database, which is never changed; select the points of your own databases (points(db; database = \"name\", ...))",
             ),
         )
         member_dataset(m) === part.dataset || throw(

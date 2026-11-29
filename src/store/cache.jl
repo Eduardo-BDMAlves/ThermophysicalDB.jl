@@ -1,4 +1,4 @@
-# On-disk cache of the parsed Dataset, next to the ThermoML archive it came from.
+# On-disk cache of the parsed Dataset, next to the ThermoML database it came from.
 #
 #   dataset.jld2   the columns (written first, to a .part file, then moved into place)
 #   dataset.toml   small description written LAST: its presence marks a complete cache,

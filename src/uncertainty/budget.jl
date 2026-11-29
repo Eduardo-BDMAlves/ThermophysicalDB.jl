@@ -382,7 +382,7 @@ with the columns
 is `"statistical"`, `"device"`, `"combined"` or `"expanded"`; `origin` is `"given"` or
 `"derived"`. `value` is the uncertainty as stated, `k` its coverage factor, `level` the
 level of confidence (`NaN` if unknown), `standard = value / k` and `method` how it was
-obtained. Units are those of the quantity, as stored. The ThermoML archive states only the
+obtained. Units are those of the quantity, as stored. The ThermoML database states only the
 expanded uncertainty of the property, so a database built from it has no rows.
 """
 function uncertainty_table(ds::Dataset; view::Union{Nothing,DataView} = nothing)
