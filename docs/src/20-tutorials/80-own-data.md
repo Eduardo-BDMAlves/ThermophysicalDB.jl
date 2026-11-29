@@ -305,7 +305,7 @@ experiment_names(points(db; source = "my_lab"))   # the names of the experiment 
 | Route | Advantage | Disadvantage |
 | :-- | :-- | :-- |
 | `update_points!` / `remove_points!` | One call for any selection; recorded in the audit log | Works on points already in the database |
-| Fix the spreadsheet and import again | The file stays the record of what was entered | The corrected points are added next to the old ones as duplicates (see [Repeated points](@ref)); the old ones still have to be removed |
+| Fix the spreadsheet and import again | The file stays the record of what was entered | The corrected points are added next to the old ones as duplicates (see [Repeated points](@ref repeated_points)); the old ones still have to be removed |
 | `remove_reference!` and add again | Cleanest when the whole article is wrong | Everything of that reference has to be entered again |
 
 ```@example own

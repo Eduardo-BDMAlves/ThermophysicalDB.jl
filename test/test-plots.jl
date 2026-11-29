@@ -989,12 +989,14 @@ end
 
 @testitem "Reference labels of the legends" tags = [:plots] begin
     using ThermophysicalDB
+    # The InChIKey identifies the compound without the list of compounds (the CI has only the example one).
+    ETHANOL = "LFQSCWFLJHTTHZ-UHFFFAOYSA-N"
     db = ThermophysicalDB.Database(ThermophysicalDB.Member[])
     root = mktempdir()
     add_database!(db, "lit"; kind = :literature, dir = root)
     function article(doi, authors, year, title)
         r = add_reference!(db; database = "lit", doi, authors, year, title)
-        e = add_experiment!(r; components = ["ethanol"])
+        e = add_experiment!(r; components = [ETHANOL])
         for T in (290.0, 300.0)
             add_measurement!(
                 e;
@@ -1011,7 +1013,7 @@ end
     article("10.1/c", ["Lima, C.", "Costa, D.", "Reis, E."], 2018, "Another density")
     article("10.1/d", ["Lima, C.", "Rocha, F.", "Reis, G."], 2018, "A third density")
     article("10.1/e", String[], 2017, "No authors")
-    d = plotdata(points(db; component = "ethanol"))
+    d = plotdata(points(db))
     labels(style) = unique(reference_label_texts(d, style))
     @test sort(labels(:author_year)) == sort([
         "Mylona (2020)",
@@ -1031,9 +1033,9 @@ end
     groups = ThermophysicalDB.point_groups(d, :reference)
     @test "Mylona (2020)" in [g.label for g in groups]
     @test ThermophysicalDB.natural_key("[2]") < ThermophysicalDB.natural_key("[10]")
-    fig = plot_xpt(points(db; component = "ethanol"); spec = true)
+    fig = plot_xpt(points(db); spec = true)
     @test any(l -> l.label == "Silva and Souza (2019)", only(fig.panels).layers)
-    doi_fig = plot_xpt(points(db; component = "ethanol"); label_style = :doi, spec = true)
+    doi_fig = plot_xpt(points(db); label_style = :doi, spec = true)
     @test any(l -> l.label == "10.1/a", only(doi_fig.panels).layers)
     @test_throws ArgumentError plot_xpt(points(db); label_style = :bad, spec = true)
 end
@@ -1041,11 +1043,12 @@ end
 @testitem "label_style in the summaries, the exported tables and the defaults" tags =
     [:plots] begin
     using ThermophysicalDB
+    ETHANOL = "LFQSCWFLJHTTHZ-UHFFFAOYSA-N"   # the InChIKey needs no list of compounds
     db = ThermophysicalDB.Database(ThermophysicalDB.Member[])
     add_database!(db, "lit"; kind = :literature, dir = mktempdir())
     function article(doi, authors, year, title)
         r = add_reference!(db; database = "lit", doi, authors, year, title)
-        e = add_experiment!(r; components = ["ethanol"])
+        e = add_experiment!(r; components = [ETHANOL])
         for T in (290.0, 300.0)
             add_measurement!(
                 e;
@@ -1061,7 +1064,7 @@ end
     article("10.1/b", ["Silva, A.", "Souza, B."], 2019, "Density of ethanol")
     article("10.1/c", ["Lima, C.", "Costa, D.", "Reis, E."], 2018, "Another density")
     article("10.1/d", ["Lima, C.", "Rocha, F.", "Reis, G."], 2018, "A third density")
-    v = points(db; component = "ethanol")
+    v = points(db)
     kw = (; online = false, progress = false)
     cite(style) = sort(unique(reference_summary(v; kw..., label_style = style).citation))
     @test cite(:author_year) == sort([

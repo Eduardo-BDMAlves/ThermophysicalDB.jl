@@ -229,7 +229,7 @@ The workbook has a **Guide**, a **Reference** sheet (the DOI, the authors, and a
 - **Names, not addresses.** The importer finds each cell by a name defined in the workbook (`ref_doi`, `exp1_property`, `pts1_table`...), so a file that you filled in stays readable when the layout of the template changes.
 - Paste values only (Paste Special > Values) into the template: a normal paste replaces the menus and the checks of the cells.
 
-## Repeated points
+## [Repeated points](@id repeated_points)
 
 The same measurement can be in two databases: the archive and the points you copied from the same article, for example. They are kept in both (so you can open just one), and `duplicate` decides what a selection shows. **By default the repeated points are left out of the selection** (they stay in the databases); `duplicate = true` shows every point:
 
