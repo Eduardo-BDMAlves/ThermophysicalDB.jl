@@ -101,7 +101,7 @@ The rest of the page measures inside the shaded region: an isotherm at 160 °C a
 
 **Question: how does an article that the archive lacks get in?** It goes in a database of kind `:literature`, in the same structure the archive uses, so that a typed point and an archive point are the same to every filter and figure. A point has three layers, added one at a time: the reference (where it comes from), the experiment (which system was studied) and the points (what was measured).
 
-The example article reports the **volumetric heat capacity at constant pressure**, ``c_p^V = \rho\, c_p`` in J K⁻¹ cm⁻³, of ethanol + water mixtures at 101.325 kPa: the heat absorbed per kelvin by one cubic centimetre of liquid. A calorimeter with a cell of fixed volume measures it directly (it is ``C_p/V``), without the density; the specific heat capacity ``c_p`` (J K⁻¹ kg⁻¹) needs the density of the same sample, which is why ThermoML lists them as different properties. The composition is a **mass fraction**, ``w_i = m_i / m_{\text{total}}``, which does not depend on temperature.
+The example article reports the **volumetric heat capacity at constant pressure**, ``\rho\, c_p`` in J K⁻¹ cm⁻³, of ethanol + water mixtures at 101.325 kPa: the heat absorbed per kelvin by one cubic centimetre of liquid. A calorimeter with a cell of fixed volume measures it directly (it is ``C_p/V``), without the density; the specific heat capacity ``c_p`` (J K⁻¹ kg⁻¹) needs the density of the same sample, which is why ThermoML lists them as different properties. The composition is a **mass fraction**, ``w_i = m_i / m_{\text{total}}``, which does not depend on temperature.
 
 ### 1. The reference
 
@@ -338,7 +338,7 @@ save_database(db, "my_lab")
 | Code | Scriptable and reproducible; good for a program that produces points | Needs Julia; a typing mistake is found only when the call runs |
 | Spreadsheet | Familiar to whoever collects the data; menus for units, properties and phases; `only_check` lists every problem with its cell before anything is added | One experiment per sheet, up to 200 points; the sample data (purity, supplier) are read but not stored yet |
 
-The example is a second set of points, a **volumetric heat capacity** measured by a micro DSC (``c_p^V = \rho\, c_p``), entered through Excel. The spreadsheet functions load with the extension that is activated by loading `XLSX`:
+The example is a second set of points, a **volumetric heat capacity** measured by a micro DSC (``\rho\, c_p``), entered through Excel. The spreadsheet functions load with the extension that is activated by loading `XLSX`:
 
 ```@example own
 using XLSX   # loading it activates the spreadsheet functions
@@ -499,14 +499,22 @@ length(points(db; source = "my_lab"))
 
 ## Calling your data "This work"
 
-**Question: how do I mark the points of one article as "This work" when the database holds more?** With a **publication**: the description of one article (title, authors, year, ...) together with the names of the experiments that are its data. Three ways to say which points are "This work" in an output:
+**Question: how do I mark the points of one article as "This work" when the database holds more?** Every output (table, figure, export) sorts its points into three groups:
 
-| `this_work =` | Meaning | Advantage | Disadvantage |
+- **"This work"**: the points of the article that you are writing, the ones the output is about;
+- **"Own data"**: points that you measured (they are in your `:user` databases) but that are not part of the article, for instance a test run or an experiment that was left out;
+- **"Literature"**: everything else, that is, the ThermoML database and the other sources.
+
+The argument `this_work` says which points are the first group; the other two follow from where the points come from. The article is described by a **publication**: its title, authors, year, ... together with the names of the experiments that are its data. There are four ways to give `this_work`, from the one that needs nothing to the one that asks for the most:
+
+| `this_work =` | "This work" is | Advantage | Disadvantage |
 | :-- | :-- | :-- | :-- |
-| `:auto` (default) | The publication of the database, if there is only one | Nothing to type | With several publications an export refuses and a table marks none, so it has to be given |
-| `true` / `false` | The publication without a name (all the data of your `:user` databases) / nothing | Simple when everything measured is the article | Nothing is left as "Own data", so a forgotten experiment is not noticed |
-| `"ethanol-article"` or a `Publication` | The experiments listed by that publication | Says exactly which experiments are the article, so one that you forgot shows as "Own data"; follows renames; works across databases | The publication has to be created |
-| A selection of points | Exactly those points | No publication needed; any criterion | Not recorded anywhere, so it has to be repeated in every call |
+| `:auto` (default) | The experiments of the publication of the database, when it has exactly one; no publication means no "This work" | Nothing to type | With two or more publications an export refuses to guess and a table or a figure marks none, so one has to be named |
+| `true` / `false` | `true`: every point of your `:user` databases, with no publication needed. `false`: no point | Simple when everything that you measured is the article | The group "Own data" is empty, so an experiment that you forgot to leave out is not noticed |
+| `"ethanol-article"` or a `Publication` | The experiments that the publication lists | Says exactly which experiments are the article, so one that is not listed shows as "Own data"; follows renames; works across databases | The publication has to be created first (next section) |
+| A selection of points, such as `points(db; source = "my_lab", temperature = (300.0, 400.0))` | Exactly those points | No publication; any criterion that `points` accepts | It is not recorded anywhere, so the same selection has to be repeated in every table, figure and export |
+
+How to choose: with a single article and a single database, `:auto` is enough. If everything in your databases is the article, `true` is the shortest. When some measurements are not in the article, or the article has the data of several databases, a publication is the option that keeps the answer written down and checkable; a selection of points is the quick one for an exploration that will not be repeated.
 
 ### The publication of the article
 
