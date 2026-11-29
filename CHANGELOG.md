@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning].
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-11-29
+
 - Your data as "This work" (issue 39, first part): `Publication(; label = "This work", title, authors, year, journal, doi, note)` describes the article that your data will be published in, and `set_publication!(db, publication)` gives it to the databases of kind `:user` (`database = "name"` to one only, `nothing` to take it away; `publication(db)` returns it). It is kept in the description file of a saved database, and setting it again (with the DOI, once there is one) replaces it
   - `table` of a selection of the database has the new column `work` (the label for the points of the databases of kind `:user`, "Literature" for the others) when the database has a publication; `this_work = false` leaves it out and `this_work = true` or a `Publication` asks for it without setting it. The column `source` keeps its meaning (the database of the reference)
   - The figures draw all the points of the user as one group of their own, the label of the publication in the legend, with the highlight colour and marker of the style (`PlotStyle.highlight`, `highlight_marker`; a star) on top of the others, whatever `marker_by` is; `marker_by = :work` puts the literature together against it
@@ -33,6 +35,11 @@ and this project adheres to [Semantic Versioning].
   - `work_defaults(; this_work, cite, label_style)` sets for the session what the tables, the exports and the figures use when a call does not give it, so that the references table and the legends of an article agree without repeating the arguments (`reset_work_defaults!()` and every call of `database()` return the starting values)
     - An argument of a call wins over it, and it wins over what the database stores (the `cite` of the publication); the first time a setting that is not the starting one decides something, a message says so
     - `label_style` lives only here: it is not an option of `plot_defaults`
+
+- Documentation and repository:
+  - The data that the package reads are called the "ThermoML database" everywhere in the text, the docstrings and the messages; "ThermoML Archive" stays only as the name of the NIST site that hosts it, in the notice, the citation and the credits
+  - The tutorial "Normal use for a researcher" explains the three groups of an output ("This work", "Own data" and "Literature") before the options of `this_work`, with an example of each
+  - The Zenodo badge of the README points to the concept DOI, which always resolves to the latest release
 
 ## [0.1.3] - 2026-11-22
 
@@ -198,7 +205,8 @@ and this project adheres to [Semantic Versioning].
 
 <!-- Versions -->
 
-[unreleased]: https://github.com/Eduardo-BDMAlves/ThermophysicalDB.jl/compare/v0.1.3...HEAD
+[unreleased]: https://github.com/Eduardo-BDMAlves/ThermophysicalDB.jl/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/Eduardo-BDMAlves/ThermophysicalDB.jl/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/Eduardo-BDMAlves/ThermophysicalDB.jl/compare/v0.1.1...v0.1.3
 [0.1.1]: https://github.com/Eduardo-BDMAlves/ThermophysicalDB.jl/releases/tag/v0.1.1
 [0.1.0]: https://github.com/Eduardo-BDMAlves/ThermophysicalDB.jl/releases/tag/v0.1.0
