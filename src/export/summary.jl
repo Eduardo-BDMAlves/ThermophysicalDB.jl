@@ -589,7 +589,7 @@ methods are explained in a note at the end of the table. `columns` is a list tak
 vary, and the purity, its analysis and the purification only when an article states them. `digits` and `uncertainty_digits` are significant digits. The caption may use
 LaTeX; the rest of the text is escaped.
 
-Data from the ThermoML Archive come with a notice (origin, citation of the dataset and
+Data from the ThermoML database come with a notice (origin, citation of the dataset and
 conditions of use) as comments at the top of the text; `notice = false` leaves it out.
 """
 function latex_table(
@@ -740,7 +740,7 @@ end
     csv_table(summary; notice = true) -> String
 
 All the columns of the summary as CSV, with full method names and the units in the
-headers (`T_min [K]`, `p_max [MPa]`, `unc_rel [%]`). For data from the ThermoML Archive the
+headers (`T_min [K]`, `p_max [MPa]`, `unc_rel [%]`). For data from the ThermoML database the
 first line is the notice, a comment starting with `#`; skip it when reading
 (`header = 2`), or pass `notice = false`.
 """

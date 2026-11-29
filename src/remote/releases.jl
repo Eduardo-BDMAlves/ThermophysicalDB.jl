@@ -1,7 +1,7 @@
 """
     Release
 
-One published version of the ThermoML archive.
+One published version of the ThermoML database.
 
 # Fields
 
@@ -22,7 +22,7 @@ end
 """
     NoReleaseError(attempts, reached = false)
 
-Thrown when none of the metadata endpoints yields a ThermoML archive release. `reached` is
+Thrown when none of the metadata endpoints yields a ThermoML database release. `reached` is
 `true` when at least one endpoint answered but its record held no archive link we recognise
 (the record, or the naming of the archive, may have changed), and `false` when nothing
 could be read at all (offline, server down).
@@ -35,7 +35,7 @@ end
 NoReleaseError(attempts::Vector{String}) = NoReleaseError(attempts, false)
 
 function Base.showerror(io::IO, err::NoReleaseError)
-    print(io, "could not determine the latest ThermoML archive release:")
+    print(io, "could not determine the latest ThermoML database release:")
     for attempt in err.attempts
         print(io, "\n  - ", attempt)
     end
@@ -74,7 +74,7 @@ const RELEASE_URL_REGEX =
 """
     parse_releases(text) -> Vector{Release}
 
-Find every ThermoML archive link in `text` (a JSON or HTML response; JSON-escaped slashes
+Find every ThermoML database link in `text` (a JSON or HTML response; JSON-escaped slashes
 are handled) and return one [`Release`](@ref) per version, oldest first. The metadata
 schema is deliberately not parsed: only the archive naming convention is relied upon.
 """
@@ -98,7 +98,7 @@ end
 """
     fetch_latest_release(; urls = METADATA_URLS, timeout = 10) -> Release
 
-Ask NIST which ThermoML archive is the most recent. Every endpoint in `urls` is tried in
+Ask NIST which ThermoML database is the most recent. Every endpoint in `urls` is tried in
 turn; throws [`NoReleaseError`](@ref) listing the failures if none works (its `reached` field
 tells an unreadable endpoint from a record without a recognisable archive link). The short
 `timeout` (seconds) keeps the check from stalling when the machine is offline.

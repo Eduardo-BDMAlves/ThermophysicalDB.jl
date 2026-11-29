@@ -1,7 +1,7 @@
 """
     UnitSpec(native, unitful, si)
 
-One entry of the closed unit catalog used by the ThermoML archive.
+One entry of the closed unit catalog used by the ThermoML database.
 
 - `native`: unit string exactly as written in the property name (`"kPa*kg/mol"`).
 - `unitful`: the same unit as a string that `Unitful.uparse` understands.

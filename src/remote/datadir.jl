@@ -1,6 +1,6 @@
 # Location of the on-disk data: one root directory with a sub-directory per data source.
 #
-#   <root>/thermoml/   cached ThermoML archive and its manifest
+#   <root>/thermoml/   cached ThermoML database and its manifest
 #   <root>/user/       the user's own database (never touched by archive updates)
 
 const DATA_DIR_ENV = "THERMOPHYSICALDB_DATA_DIR"
@@ -60,7 +60,7 @@ end
 """
     thermoml_dir(; create = false) -> String
 
-Directory holding the cached ThermoML archive and its manifest.
+Directory holding the cached ThermoML database and its manifest.
 """
 thermoml_dir(; create::Bool = false) = subdir("thermoml", create)
 

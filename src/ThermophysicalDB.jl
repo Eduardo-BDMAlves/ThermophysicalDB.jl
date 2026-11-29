@@ -2,7 +2,7 @@
     ThermophysicalDB
 
 Download, cache and query experimental thermophysical property data from public
-databases, starting with the ThermoML Archive.
+databases, starting with the ThermoML database.
 """
 module ThermophysicalDB
 

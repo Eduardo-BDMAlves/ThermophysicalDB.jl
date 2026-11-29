@@ -2,7 +2,7 @@
 #
 #   julia --project=docs docs/make.jl
 #
-# The tutorials execute real code against the NIST/TRC ThermoML Archive, so the first
+# The tutorials execute real code against the NIST/TRC ThermoML database, so the first
 # build downloads and parses the archive (a few minutes; it is cached afterwards). To
 # build the pages without running any example, for instance while editing text:
 #
@@ -41,7 +41,7 @@ end
 
 const DRAFT = get(ENV, "THERMOPHYSICALDB_DOCS_DRAFT", "false") == "true"
 
-# The examples need the ThermoML archive. It is made available here, once, so that a failed
+# The examples need the ThermoML database. It is made available here, once, so that a failed
 # download stops the build at once and says why, instead of failing again (for minutes each
 # time) in the first example of every page. In continuous integration an earlier step installs
 # or updates the archive, so nothing is downloaded here.
@@ -181,7 +181,7 @@ DocsTiming.timed(; enabled = TIMING) do
             repo = "github.com/Eduardo-BDMAlves/ThermophysicalDB.jl",
             devbranch = "main",
             devurl = "dev",
-            description = "Experimental thermophysical property data from the NIST/TRC ThermoML Archive, ready to filter, plot and analyse in Julia.",
+            description = "Experimental thermophysical property data from the NIST/TRC ThermoML database, ready to filter, plot and analyse in Julia.",
         ),
         pages = NAVIGATION,
         expandfirst = EXPAND_FIRST,

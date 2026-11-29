@@ -496,10 +496,10 @@ Base.show(io::IO, r::BibtexReport) =
 
 The entries behind a selection, ready to be written or summarised: `ids` are the numbers of
 the references in the dataset (ascending), `entries[k]` is the entry of `ids[k]` with its key
-assigned, `sources` are the entries that credit the ThermoML Archive and its standard,
+assigned, `sources` are the entries that credit the ThermoML database and its standard,
 `package` the entries of this package, and
 `report` tells where each entry came from; `from_archive` tells whether the points come
-from the ThermoML Archive, in which case the file starts with its notice.
+from the ThermoML database, in which case the file starts with its notice.
 """
 struct Bibliography
     ids::Vector{Int}
@@ -660,7 +660,7 @@ example `chirico2003thermoml`. When two entries give the same key, both get the 
 - `cache`: keep the entries delivered by the resolver in `database_dir()/bibtex`, so each
   DOI is requested once.
 - `refresh`: ignore the cache and request every DOI again.
-- `include_source`: add the entries for the ThermoML Archive and for the ThermoML
+- `include_source`: add the entries for the ThermoML database and for the ThermoML
   standard, which credit the origin of the data.
 - `include_package`: add the entry of this package, read from its `CITATION.cff` (the
   version in use, its DOI when the file has one and the article of the package when the

@@ -60,7 +60,7 @@ function install_release(
     final = joinpath(dir, release.archive_name)
     part = final * ".part"
     previous = read_manifest(dir)
-    @info "Downloading ThermoML archive $(release.version) from NIST"
+    @info "Downloading ThermoML database $(release.version) from NIST"
     manifest = try
         download(release.archive_url, part)
         verify_logged(dir, release.version, part, expected)
@@ -119,7 +119,7 @@ function install_or_keep(
         installed === nothing && rethrow()
         err isa Union{DownloadError,ChecksumMismatchError} || rethrow()
         @warn(
-            "Could not install the newer ThermoML archive; the installed one stays in use. " *
+            "Could not install the newer ThermoML database; the installed one stays in use. " *
             "Run `update_database!()` again later.",
             installed_version = installed.version,
             latest_version = release.version,
@@ -162,7 +162,7 @@ function warn_unrecognized(reason::AbstractString)
     UNRECOGNIZED_WARNED[] && return nothing
     UNRECOGNIZED_WARNED[] = true
     @warn(
-        "NIST answered, but its dataset record holds no ThermoML archive link this " *
+        "NIST answered, but its dataset record holds no ThermoML database link this " *
         "version of the package recognises, so newer archives cannot be detected. The " *
         "local (or built-in) archive is used. Check $ARCHIVE_URL for a newer archive and " *
         "install it with `install_archive!(path)`; please report this at $ISSUES_URL.",
@@ -241,7 +241,7 @@ end
 """
     ensure_archive(; update = :notify, dir = thermoml_dir()) -> Manifest
 
-Make sure a verified ThermoML archive is available locally and return its manifest (see
+Make sure a verified ThermoML database is available locally and return its manifest (see
 [`archive_path`](@ref) for the file). If nothing is installed, the latest archive is
 downloaded. Otherwise `update` decides what happens when NIST has a newer one:
 
@@ -272,8 +272,8 @@ function ensure_archive(;
         latest_version = status.latest.version
         message =
             status.republished ?
-            "NIST republished the ThermoML archive $installed_version with different content; run `update_database!()`" :
-            "Newer ThermoML archive available; run `update_database!()`"
+            "NIST republished the ThermoML database $installed_version with different content; run `update_database!()`" :
+            "Newer ThermoML database available; run `update_database!()`"
         @warn(message, installed_version, latest_version)
     elseif status.state === :unknown
         @debug "Could not check for ThermoML updates" reason = status.reason
@@ -284,7 +284,7 @@ end
 """
     update_database!(; dir = thermoml_dir()) -> Manifest
 
-Install the latest ThermoML archive if the local one is missing or outdated; otherwise
+Install the latest ThermoML database if the local one is missing or outdated; otherwise
 leave things as they are. Returns the manifest of the archive in use. If NIST has a newer
 archive but it cannot be downloaded (or does not match its published SHA-256), the installed
 archive stays in use and a warning says so; only when nothing is installed is the error thrown.
@@ -301,7 +301,7 @@ function update_database!(;
         return manifest
     end
     if status.state === :up_to_date
-        @info "ThermoML archive is up to date" version = status.installed.version
+        @info "ThermoML database is up to date" version = status.installed.version
     elseif status.source === :unrecognized
         @info "NIST record not recognised; keeping the local archive" reason = status.reason
     else

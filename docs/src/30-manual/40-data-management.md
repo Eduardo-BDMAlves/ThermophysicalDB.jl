@@ -16,7 +16,7 @@ Everything is stored under one root directory, returned by [`database_dir`](@ref
 | macOS | `~/Library/Application Support/ThermophysicalDB` |
 | Linux | `$XDG_DATA_HOME/ThermophysicalDB` (default `~/.local/share/ThermophysicalDB`) |
 
-Inside it, each data source has its own folder. The ThermoML archive lives in `thermoml/`:
+Inside it, each data source has its own folder. The ThermoML database lives in `thermoml/`:
 
 | File | Content |
 | :-- | :-- |
@@ -63,7 +63,7 @@ The keywords change this behaviour:
 
 ## Several databases that look like one
 
-[`database`](@ref) returns a [`Database`](@ref): a list of independent databases, the *members*. Today it holds the ThermoML archive (`:thermoml`); points you measure (`:user`) or take from the literature (`:literature`) are separate members with the same tables and the same fields, so nothing of the archive is ever changed by what you add. Every member lives in its own file and is read only when a query can find something in it.
+[`database`](@ref) returns a [`Database`](@ref): a list of independent databases, the *members*. Today it holds the ThermoML database (`:thermoml`); points you measure (`:user`) or take from the literature (`:literature`) are separate members with the same tables and the same fields, so nothing of the archive is ever changed by what you add. Every member lives in its own file and is read only when a query can find something in it.
 
 ```julia
 db = database()
@@ -278,7 +278,7 @@ A download that was interrupted, truncated or corrupted never looks like a valid
 
 ## Sharing databases
 
-[`export_database`](@ref) writes one or more of your databases to a single `.tdb` file, and [`import_database!`](@ref) reads it on another computer. Only what was **saved** is exported (you are warned when the copy in memory has more), and the ThermoML archive is never exported.
+[`export_database`](@ref) writes one or more of your databases to a single `.tdb` file, and [`import_database!`](@ref) reads it on another computer. Only what was **saved** is exported (you are warned when the copy in memory has more), and the ThermoML database is never exported.
 
 ```julia
 export_database(db, "my_lab", "hexane.tdb")              # one database

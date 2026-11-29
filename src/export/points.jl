@@ -41,7 +41,7 @@ xlsx_available() = hasmethod(write_xlsx, Tuple{String,Vector{SheetSpec}})
 """
     DataOrigin
 
-The note that travels with exported data from the ThermoML Archive: where the data come
+The note that travels with exported data from the ThermoML database: where the data come
 from, which archive version they were read from, the citation of the dataset and the
 conditions of use (see `notice.jl`, the one place that holds the wording). It is the first
 line of a `.csv` (after `#`), the `origin` sheet of a `.xlsx`, the `origin` group of a
@@ -70,7 +70,7 @@ end
 """
     origin_note(view) -> Union{Nothing,DataOrigin}
 
-The origin note of `view`, or `nothing` when no point comes from the ThermoML Archive.
+The origin note of `view`, or `nothing` when no point comes from the ThermoML database.
 """
 function origin_note(view::DataView)::Union{Nothing,DataOrigin}
     from_archive(view) || return nothing
@@ -114,7 +114,7 @@ end
 
 # The uncertainty terms of the points of `view` (position in the view => records), in the
 # units of the table: the terms of the point after those of its experiment. Empty, and
-# free, for a database built from the ThermoML archive.
+# free, for a database built from ThermoML data.
 function point_uncertainties(ds::Dataset, view::DataView, units::Symbol)
     out = Dict{Int,Vector{Any}}()
     u = ds.uncertainties
@@ -1082,7 +1082,7 @@ what the references table says or what is the same in every row: the `method` an
 `phase` of each point, the `components` when the selection has a single system and the
 `property` when it has a single property. `details = true` writes them all.
 
-Data from the ThermoML Archive carry a notice in every format (the first line of a `.csv`,
+Data from the ThermoML database carry a notice in every format (the first line of a `.csv`,
 a comment in a `.md` and a `.tex`, the `origin` entry of a `.json`, an `origin` sheet in a
 `.xlsx`, the `origin` group of a `.jld2`, and an `@comment` in the `.bib`): where the data
 come from, the citation of the dataset, that they are modified and not endorsed by NIST/TRC,

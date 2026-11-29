@@ -8,7 +8,7 @@ The first three items are linked: the sample data are needed to write valid Ther
 
 ### 1. Sample metadata
 
-The ThermoML Archive describes the sample of every compound: where it came from, how it was purified, its purity and the analytical method used to state it. Many authors consider this among the most important information to report, because the purity and the hydration of a sample change the composition that was actually measured, and a difference of a few tenths of a per cent in composition can move a density or a heat capacity by more than its stated uncertainty. The package does not read it yet.
+The ThermoML database describes the sample of every compound: where it came from, how it was purified, its purity and the analytical method used to state it. Many authors consider this among the most important information to report, because the purity and the hydration of a sample change the composition that was actually measured, and a difference of a few tenths of a per cent in composition can move a density or a heat capacity by more than its stated uncertainty. The package does not read it yet.
 
 Design decision: the sample data live in a table of their own, with one row per sample, and every experiment points to the sample of each of its components by an index. A sample is shared by many measurements of the same article, so this avoids repeating it, keeps filters fast, and gives users one place to look at.
 

@@ -5,7 +5,7 @@
 """
     Database
 
-The databases that a user works with as one: the ThermoML archive (`:thermoml`), literature
+The databases that a user works with as one: the ThermoML database (`:thermoml`), literature
 points (`:literature`) and the user's own measurements (`:user`), each a [`Member`](@ref) with
 its own file. [`database`](@ref) returns it. [`points`](@ref) asks every member that can answer
 and returns a [`DatabaseView`](@ref); [`members`](@ref), [`add_member!`](@ref) and

@@ -79,7 +79,7 @@ println(join(csv[2:min(end, 7)], '\n'))
 
 ## The complete `.bib`
 
-The `.bib` holds the entry of every article of the selection, the entries that credit the ThermoML Archive and the ThermoML standard, the entry of this package after a comment that asks you to cite it, and the notice as a BibTeX comment. This is the whole file:
+The `.bib` holds the entry of every article of the selection, the entries that credit the ThermoML database and the ThermoML standard, the entry of this package after a comment that asks you to cite it, and the notice as a BibTeX comment. This is the whole file:
 
 ```@example export
 print(read(joinpath(dir, "toluene", "toluene.bib"), String))
@@ -109,13 +109,13 @@ Thermal conductivity of liquid toluene~\\cite{$cites}.
 
 ## The notice
 
-The data of this tutorial come from one database, the ThermoML Archive, and the files carry the notice of that database: where the data come from, how to cite the dataset, that the data were reformatted, and that the articles should be credited. It is the first line of the `.csv` and `.tex` (after `#` and `%`), a comment at the top of the `.bib` and of the tables of references, the `origin` entry of a `.json`, the `origin` group of a `.jld2` and the `origin` sheet of a `.xlsx`:
+The data of this tutorial come from one database, the ThermoML database, and the files carry the notice of that database: where the data come from, how to cite the dataset, that the data were reformatted, and that the articles should be credited. It is the first line of the `.csv` and `.tex` (after `#` and `%`), a comment at the top of the `.bib` and of the tables of references, the `origin` entry of a `.json`, the `origin` group of a `.jld2` and the `origin` sheet of a `.xlsx`:
 
 ```@example export
 print(ThermophysicalDB.notice_text())
 ```
 
-The notice belongs to the database, not to the package: it is the one of the ThermoML Archive, the only database supported so far, and the data of another database that comes with its own notice would add its lines here. The table functions take `notice = false` for a table that goes onto a slide, as in the listings above.
+The notice belongs to the database, not to the package: it is the one of the ThermoML database, the only database supported so far, and the data of another database that comes with its own notice would add its lines here. The table functions take `notice = false` for a table that goes onto a slide, as in the listings above.
 
 ## Where to go from here
 

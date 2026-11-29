@@ -267,7 +267,7 @@ in this table, so the common questions need no join.
 - `origin` (pool `origins`): `"Commercial source"`, `"Synthesized by the authors"`, ...
   `status` (pool `statuses`): why a sample may be undescribed (`"notDescribed"`, ...).
 - `supplier` (pool `suppliers`): the name of the supplier when the source states one. The
-  ThermoML archive has no such field, so it is `NO_ID` for every archive sample; samples
+  ThermoML database has no such field, so it is `NO_ID` for every archive sample; samples
   declared by the user can fill it.
 - `purity`: final purity, the last purification step that states a number, as a fraction
   (`NaN` when there is none) and `purity_kind` its basis (index in [`PURITY_KINDS`](@ref)).
@@ -832,7 +832,7 @@ const UNCERTAINTY_ORIGINS = (:given, :derived)
     UncertaintyTable()
 
 Uncertainty terms of the quantities of a point or of an experiment, one row per term. It is
-sparse: the ThermoML archive states only the expanded uncertainty of the property (kept in
+sparse: the ThermoML database states only the expanded uncertainty of the property (kept in
 the `unc` columns of the measurements), so a database built from the archive has no rows;
 they come from the data the user supplies (see [`set_uncertainty!`](@ref)).
 

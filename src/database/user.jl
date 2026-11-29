@@ -176,7 +176,7 @@ function writable_member(db::Database, name::Union{Nothing,AbstractString})
     m = db.members[member_index(db, name)]
     m.kind === :thermoml && throw(
         ArgumentError(
-            "the ThermoML archive is never changed; add the data to a database of your own (add_database!)",
+            "the ThermoML database is never changed; add the data to a database of your own (add_database!)",
         ),
     )
     return m

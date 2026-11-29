@@ -16,7 +16,7 @@ end
 
 The ThermoML database, ready to query with [`points`](@ref).
 
-The first call ever downloads the ThermoML archive, parses it and saves a binary cache
+The first call ever downloads the ThermoML database, parses it and saves a binary cache
 next to it, which takes a few minutes. Later sessions only check whether a newer
 archive (`update` as in [`ensure_archive`](@ref): `:notify` warns, `:install` upgrades and
 keeps the installed archive if the download fails, `:never` stays offline) and then load the
@@ -78,7 +78,7 @@ function database(;
         # The dataset is read from the cache file the first time a query needs it.
         Member("thermoml"; kind = :thermoml, path = cache_data_path(dir))
     else
-        @info "Building the local database from the ThermoML archive (needed once per archive version)"
+        @info "Building the local database from the ThermoML database (needed once per ThermoML version)"
         ds, _ = build_dataset(archive_path(manifest; dir); progress)
         try
             write_cache(dir, ds, manifest)

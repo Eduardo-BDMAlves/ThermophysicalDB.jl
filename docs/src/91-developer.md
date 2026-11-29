@@ -138,7 +138,7 @@ We try to keep a linear history in this repo, so it is important to keep your br
 
 ## Building and viewing the documentation locally
 
-The site is built with [Documenter.jl](https://documenter.juliadocs.org) and [DocumenterVitepress.jl](https://luxdl.github.io/DocumenterVitepress.jl/dev/). The tutorials execute real code against the ThermoML Archive, so building them needs the database.
+The site is built with [Documenter.jl](https://documenter.juliadocs.org) and [DocumenterVitepress.jl](https://luxdl.github.io/DocumenterVitepress.jl/dev/). The tutorials execute real code against the ThermoML database, so building them needs the database.
 
 1. Run `julia --project=docs` to open Julia in the environment of the docs.
 1. If this is the first time building the docs
@@ -184,13 +184,13 @@ Both downloads are written into `public/` of the build directory, so they are no
 - **Page names** follow the template: numbered prefixes (`10-`, `20-`, ...) that set the order, hyphens between words, and numbered folders for sections. A folder needs a title in the `titles` dictionary of `docs/make.jl`.
 - **Units in labels** go in square brackets, never after a slash: `T [K]`, `p [MPa]`, `λ [W m⁻¹ K⁻¹]`. A quantity that is a ratio carries the unit of its scale in brackets, for example `(ρ − ρ_ref)/ρ_ref [%]`. A slash divides quantities; it does not mark a unit.
 - **Pictures** use the shared theme (`Main.DocsSetup.activate!()` in a hidden `@setup` block). Colour continuous data with the default colormap (cold to hot: blue, cyan, white, amber, red; blue is low or negative and red is high or positive) and do not add emoji or icons to the text.
-- **References.** The works the package credits (the ThermoML Archive and standard, the articles about them, the work of the group) are written once, in the `references:` of `CITATION.cff`, and everything else is generated from it: the notice, the `.bib` of every export and `docs/src/refs.bib` (not in git; `docs/make.jl` writes it).
+- **References.** The works the package credits (the ThermoML database and standard, the articles about them, the work of the group) are written once, in the `references:` of `CITATION.cff`, and everything else is generated from it: the notice, the `.bib` of every export and `docs/src/refs.bib` (not in git; `docs/make.jl` writes it).
 Each reference needs an `abbreviation`, its citation key in the pattern of the reference manager (surname of the first author, year and first word of the title, all lower case: `riccardi2022towards`), and `keywords`: `data-source` (credited in every export from that database), `group` (work of the research group) or `background`.
 Run `ThermophysicalDB.check_references()` after editing: it verifies the fields and the keys and compares each article with the record of its DOI.
 Literature that is not about the data goes in `docs/src/refs-literature.bib`.
 Cite from any page with `[key](@cite)`; the entries are listed on the [Bibliography](@ref bibliography) page.
 Check the volume and pages against the publisher.
-- **Data credit.** Every page that shows archive data should make clear that the data come from the NIST/TRC ThermoML Archive and the original articles, not from this package. See [About the data](@ref 40-about-data).
+- **Data credit.** Every page that shows archive data should make clear that the data come from the NIST/TRC ThermoML database and the original articles, not from this package. See [About the data](@ref 40-about-data).
 
 ## Supporting another unit package
 

@@ -104,7 +104,7 @@ Exporting therefore gives, in one call, the raw points in several formats, the s
 
 ## Where the data come from
 
-When some of the points come from the ThermoML Archive, every file carries one notice, the same in all formats because the package writes it from a single place. It gives
+When some of the points come from the ThermoML database, every file carries one notice, the same in all formats because the package writes it from a single place. It gives
 
 - the origin: the archive, its address, the DOI of the dataset and the version of the archive on this computer;
 - the full citation of the dataset (version 1.2);
@@ -150,7 +150,7 @@ The default `.json` has one record per point, so each point can be read on its o
 
 ```json
 {
-  "origin": { "data_origin": "NIST/TRC ThermoML Archive", "...": "..." },
+  "origin": { "data_origin": "NIST/TRC ThermoML database", "...": "..." },
   "metadata": { "format": "ThermophysicalDB points", "version": 1, "points": 2, "...": "..." },
   "units": { "temperature": "K", "pressure": "kPa", "value": "kg/m3", "...": "..." },
   "points": [

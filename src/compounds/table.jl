@@ -1,6 +1,6 @@
 # The compound database: one row per chemical species, with every way of naming it.
 #
-# It is separate from the ThermoML dataset on purpose. The ThermoML archive stays exactly as
+# It is separate from the ThermoML dataset on purpose. The ThermoML database stays exactly as
 # it is published; this table only helps to find, identify and complete compounds, and it is
 # linked to the dataset by the InChIKey (see `link_compounds`). Each row keeps where it came
 # from (`source`, and `retrieved` for data fetched later) and whether the user added or
@@ -110,7 +110,7 @@ function inchi_body(text::AbstractString)::String
     return String(s[(slash+1):end])
 end
 
-# The identifier lists write the InChI without its prefix; the ThermoML archive and PubChem
+# The identifier lists write the InChI without its prefix; the ThermoML database and PubChem
 # write it in full. The database keeps the full form.
 function full_inchi(text::AbstractString)::String
     s = strip(text)
