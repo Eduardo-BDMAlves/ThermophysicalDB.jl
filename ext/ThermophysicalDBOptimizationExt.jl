@@ -29,7 +29,8 @@ const DI = Optimization.OptimizationBase.DifferentiationInterface
 is_second_order(ad) = ad isa DI.SecondOrder
 second_order(ad) = DI.SecondOrder(ad, ad)
 
-function ThermophysicalDB.fit_parameters(
+function ThermophysicalDB.fit_backend(
+    ::Val{:optimization},
     problem::FitProblem;
     optimizer = nothing,
     ad = :auto,

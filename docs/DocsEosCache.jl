@@ -189,12 +189,13 @@ end
 is kept in `cache/fits.jld2` and is current while the code of the page up to the cell (the
 equation, the parameter space with its bounds, the loss, the split and the solver), the values
 of `inputs` (the experimental points: the conditions, the values and the references) and the
-versions of Optimization, OptimizationOptimJL and ForwardDiff are the same. The page keeps the
+versions of Optimization, OptimizationOptimJL and ForwardDiff are the same (`packages` adds the
+ones that the cell loads besides them, Clapeyron for a fit of an equation of state). The page keeps the
 cheap work live: it rebuilds the problem and the model with `build_model(problem, theta)` and
 calculates the losses and the figures again, so only the parameters `theta` of each fit (and
 what else is in `results`) are stored.
 """
-provide_fit!(mod::Module, page::AbstractString; kwargs...) =
-    provide!(mod, page; packages = FIT_PACKAGES, cache = FITS_CACHE, kwargs...)
+provide_fit!(mod::Module, page::AbstractString; packages::Tuple = FIT_PACKAGES, kwargs...) =
+    provide!(mod, page; packages, cache = FITS_CACHE, kwargs...)
 
 end # module

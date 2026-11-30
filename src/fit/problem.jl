@@ -314,13 +314,45 @@ Base.show(io::IO, r::FitResult) =
     print(io, "FitResult(", r.retcode, ", ", r.parameters, ")")
 
 """
-    fit_parameters(problem; optimizer, ad = :auto, subset = :train, bounds = true,
-                   initial = nothing, maxiters = 1000, kwargs...) -> FitResult
+    point_loss(problem) -> Function
 
-Fit the free parameters of `problem` ([`FitProblem`](@ref)) by minimizing [`objective`](@ref) on
-the points of `subset` with `optimizer`, a solver of [Optimization.jl](https://docs.sciml.ai/Optimization/stable/).
-This method is added by the package extension that is loaded with `using Optimization`; the
-solver comes from a package of its own (`using OptimizationOptimJL` for `LBFGS()`, `BFGS()`,
+The loss of one point as a function `(calculated, measured) -> loss` of the values in SI: the
+deviation of [`FitProblem`](@ref)`.deviation`, the loss of the problem, and the `penalty` for a
+value that the model does not give (`NaN`). It is what [`objective`](@ref) adds up point by
+point, in the form that the estimation of other packages (the `EstimationData` of Clapeyron)
+takes, so that a backend that is not ours minimizes the same function.
+"""
+function point_loss(p::FitProblem)
+    spec, loss, penalty = p.deviation, p.loss, p.penalty
+    factor = unit_factor(spec)
+    return function (calculated, measured)
+        r =
+            factor *
+            deviation_value(spec.kind, measured, calculated, spec.alpha, spec.epsilon)
+        spec.absolute_value && (r = abs(r))
+        return loss_value(loss, isnan(r) ? penalty : r)
+    end
+end
+
+"""
+    fit_parameters(problem; backend = :optimization, kwargs...) -> FitResult
+
+Fit the free parameters of `problem` ([`FitProblem`](@ref)) by minimizing [`objective`](@ref).
+`backend` chooses who runs the minimization; the problem, the parameters, the bounds, the split
+of the data and the [`FitResult`](@ref) are the same for all of them, and the other keywords
+are those of the backend:
+
+  - `:optimization` (default): a solver of [Optimization.jl](https://docs.sciml.ai/Optimization/stable/)
+    with automatic differentiation through the whole model; loaded with `using Optimization`.
+    Keywords: `optimizer`, `ad`, `subset`, `bounds`, `initial`, `maxiters` and the ones of
+    `Optimization.solve`.
+  - `:clapeyron`: the estimation of Clapeyron.jl (`EstimationData`, `EstimationProblem`) for a
+    problem of a [`ClapeyronModel`](@ref), with a solver of your choice and no Optimization.jl;
+    loaded with `using Clapeyron`. Keywords: `solver`, `subset`, `bounds`, `initial`.
+
+# The `:optimization` backend
+
+`optimizer` is a solver of Optimization.jl (`using OptimizationOptimJL` for `LBFGS()`, `BFGS()`,
 `IPNewton()`, `Newton()`, `NelderMead()`, ...; `OptimizationBBO` and `OptimizationMetaheuristics`
 for the heuristic ones).
 
@@ -334,5 +366,39 @@ given as `ad` is wrapped the same way when the solver needs the Hessian; a secon
 no differentiation. `bounds = false` leaves the bounds of the [`ParameterSpace`](@ref) out,
 which the derivative-free `NelderMead()` and the plain `Newton()` need. `initial` replaces the
 initial values of the free parameters; other keywords go to `Optimization.solve`.
+
+# The `:clapeyron` backend
+
+`solver(f, x0, lower, upper)` is a function of yours that minimizes `f` (a function of the vector
+of the free parameters that returns a number) from `x0` inside the bounds, and returns the vector
+of the parameters that it found; with any package that you like:
+
+    solver = (f, x0, lower, upper) -> Optim.minimizer(Optim.optimize(f, lower, upper, x0, Optim.Fminbox(Optim.NelderMead())))
+
+The loss is the one of the problem, so the result is comparable with the one of the other
+backend; this one has no automatic differentiation (the loss goes through Clapeyron in
+`Float64`).
 """
-function fit_parameters end
+function fit_parameters(problem::FitProblem; backend::Symbol = :optimization, kwargs...)
+    return fit_backend(Val(backend), problem; kwargs...)
+end
+
+"""
+    fit_backend(Val(name), problem; kwargs...) -> FitResult
+
+The method that a backend of [`fit_parameters`](@ref) adds for its `name` (a package extension).
+"""
+function fit_backend(::Val{B}, ::FitProblem; kwargs...) where {B}
+    hint = if B === :optimization
+        " (load it with `using Optimization`, and a solver package such as `using OptimizationOptimJL`)"
+    elseif B === :clapeyron
+        " (load it with `using Clapeyron`)"
+    else
+        ""
+    end
+    throw(
+        ArgumentError(
+            "the backend $(repr(B)) of the fit is not available$hint; the backends are :optimization and :clapeyron",
+        ),
+    )
+end

@@ -283,6 +283,7 @@ subset_losses
 
 ```@docs
 ClapeyronModel
+ClapeyronRecipe
 PropertySpec
 register_property!
 register_derived!
@@ -322,4 +323,6 @@ Filter = x -> !any(y -> x === y, (ThermophysicalDB.Dataset, ThermophysicalDB.Tem
 ```@docs
 FitResult
 fit_parameters
+fit_backend
+point_loss
 ```

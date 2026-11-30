@@ -230,3 +230,148 @@ end
         split = nothing,
     )
 end
+
+@testitem "ClapeyronModel: fit recipe and both backends" tags = [:clapeyron] begin
+    using ThermophysicalDB, Clapeyron, ForwardDiff
+    hexane = "VLKZTOKYHMAPTN-UHFFFAOYSA-N"
+    truth = PCSAFT(["hexane"])
+    db = ThermophysicalDB.Database(ThermophysicalDB.Member[])
+    add_database!(db, "lit"; kind = :literature, dir = mktempdir())
+    r = add_reference!(
+        db;
+        database = "lit",
+        doi = "10.1/r",
+        authors = ["R, R."],
+        year = 2001,
+        title = "r",
+    )
+    e = add_experiment!(r; components = [hexane])
+    for T = 280.0:10.0:330.0, p in (1.0e5, 2.0e7)
+        add_measurement!(
+            e;
+            property = "Mass density",
+            unit = "kg/m3",
+            value = mass_density(truth, p, T; phase = :liquid),
+            temperature = T,
+            pressure = p / 1000,
+            phase = "Liquid",
+        )
+        add_measurement!(
+            e;
+            property = "Speed of sound",
+            unit = "m/s",
+            value = speed_of_sound(truth, p, T; phase = :liquid),
+            temperature = T,
+            pressure = p / 1000,
+            phase = "Liquid",
+        )
+    end
+    model = ClapeyronModel(PCSAFT, ["hexane"])
+    data = fit_data(points(db), model; split = nothing)
+    seg, sig, eps =
+        truth.params.segment[1], truth.params.sigma[1] / 1.0e-10, truth.params.epsilon[1]
+
+    # P2: the parameters as a `NamedTuple` of (initial, lower, upper); sigma is in angstrom.
+    problem = FitProblem(
+        data,
+        model,
+        (segment = (seg, 1.0, 5.0), sigma = (sig, 2.0, 5.0), epsilon = (eps, 100.0, 500.0)),
+    )
+    @test problem.build isa ClapeyronRecipe
+    @test free_names(problem.space) == (:segment, :sigma, :epsilon)
+    # At the parameters of the data the model is the data: the loss is zero.
+    @test objective(problem, free_initial(problem.space)) < 1.0e-12
+    # The model of the problem keeps the template unchanged (no aliasing between builds).
+    other = build_model(problem, [seg + 0.3, sig, eps])
+    @test other isa ClapeyronModel
+    @test other.model.params.segment[1] ≈ seg + 0.3
+    @test model.model.params.segment[1] == seg
+    @test build_model(problem, free_initial(problem.space)).model.params.segment[1] == seg
+    # The differentiation goes through the equation (dual numbers in the parameters).
+    θ = [seg * 1.05, sig * 0.98, eps * 1.02]
+    g = ForwardDiff.gradient(x -> objective(problem, x), θ)
+    h = 1.0e-6
+    fd = map(1:3) do i
+        up = copy(θ)
+        up[i] *= 1 + h
+        dn = copy(θ)
+        dn[i] *= 1 - h
+        (objective(problem, up) - objective(problem, dn)) / (2 * h * θ[i])
+    end
+    @test g ≈ fd rtol = 1.0e-4
+
+    # P1: the dictionaries of Clapeyron's estimation give the same problem.
+    same = FitProblem(
+        data,
+        model,
+        [
+            Dict(:param => :segment, :guess => seg, :lower => 1.0, :upper => 5.0),
+            Dict(
+                :param => :sigma,
+                :guess => sig,
+                :lower => 2.0,
+                :upper => 5.0,
+                :factor => 1.0e-10,
+            ),
+            Dict(:param => :epsilon, :guess => eps, :lower => 100.0, :upper => 500.0),
+        ],
+    )
+    @test objective(same, θ) ≈ objective(problem, θ)
+    @test free_lower(same.space) == free_lower(problem.space)
+
+    # The backend of Clapeyron's estimation minimizes the very same function.
+    ext = Base.get_extension(ThermophysicalDB, :ThermophysicalDBClapeyronExt)
+    estimation = ext.clapeyron_estimation(problem, problem.build, :train)
+    @test Clapeyron.EstimationUtils.objective_function(estimation)(θ) ≈
+          objective(problem, θ)
+    # A solver of the user (here a coordinate search, with no package) recovers the parameters.
+    function solver(f, x0, lower, upper)
+        x = copy(x0)
+        step = 0.05 .* abs.(x)
+        best = f(x)
+        for _ = 1:200
+            for i in eachindex(x), s in (1, -1)
+                y = copy(x)
+                y[i] = clamp(y[i] + s * step[i], lower[i], upper[i])
+                fy = f(y)
+                if fy < best
+                    x, best = y, fy
+                end
+            end
+            step .*= 0.8
+        end
+        return x
+    end
+    start = fit_parameters(problem; backend = :clapeyron, solver, initial = θ)
+    @test start isa FitResult
+    @test start.losses.train < objective(problem, θ)
+    @test start.retcode === :Success
+    # Fixed parameters stay where they are.
+    fixed = FitProblem(
+        data,
+        model,
+        (segment = (seg, 1.0, 5.0), sigma = (sig, 2.0, 5.0), epsilon = (eps, 100.0, 500.0));
+        fixed = :sigma,
+    )
+    @test free_names(fixed.space) == (:segment, :epsilon)
+    res = fit_parameters(
+        fixed;
+        backend = :clapeyron,
+        solver,
+        initial = [seg * 1.02, eps * 0.99],
+    )
+    @test res.parameters.sigma == sig
+
+    # Errors: no solver, a problem that is not of Clapeyron, an unknown backend, wrong parameters.
+    @test_throws ArgumentError fit_parameters(problem; backend = :clapeyron)
+    @test_throws ArgumentError fit_parameters(problem; backend = :nothing)
+    plain = FitProblem(
+        data,
+        p -> FunctionModel("Mass density" => (p, T) -> p.a),
+        ParameterSpace(a = 1.0),
+    )
+    @test_throws ArgumentError fit_parameters(plain; backend = :clapeyron, solver)
+    @test_throws ArgumentError FitProblem(data, model, (segment = "two",))
+    @test_throws ArgumentError FitProblem(data, model, [Dict(:param => :segment)])
+    @test_throws ArgumentError FitProblem(data, model, 3)
+end

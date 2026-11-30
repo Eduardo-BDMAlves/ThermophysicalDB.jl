@@ -145,3 +145,23 @@ end
 function Base.show(io::IO, m::ClapeyronModel)
     print(io, "ClapeyronModel(", nameof(typeof(m.model)), ", ", m.components, ")")
 end
+
+"""
+    ClapeyronRecipe
+
+The function that a [`FitProblem`](@ref) of a [`ClapeyronModel`](@ref) uses to build the model
+from the parameters: it takes the `template` model, sets the fitted parameters of the equation on
+a copy (with the element type of the parameters, so that it is differentiated with dual numbers)
+and returns a new [`ClapeyronModel`](@ref). `estimation` is the description of the parameters
+that Clapeyron's own estimation uses (`EstimationModel`), and `names` their names in the
+[`ParameterSpace`](@ref). It is made by `FitProblem(data, model, parameters)`; the method that
+calls it is added by the extension of Clapeyron.
+"""
+struct ClapeyronRecipe{T<:ClapeyronModel,E}
+    template::T
+    estimation::E
+    names::Tuple{Vararg{Symbol}}
+end
+
+Base.show(io::IO, r::ClapeyronRecipe) =
+    print(io, "ClapeyronRecipe(", r.template, ", ", r.names, ")")

@@ -51,7 +51,7 @@ The absolute enthalpy, entropy and energies of an equation of state depend on th
 
 ### Primitives and composed properties
 
-Every property is either a primitive of the equation (a function of Clapeyron: `volume`, `isobaric_heat_capacity`, `saturation_pressure`, ...) or composed once from primitives: the volumetric heat capacity, the quantity of a calorimeter of a drilling fluid, is the molar heat capacity times the amount density, and the specific one is the molar one over the molar mass. [`register_derived!`](@ref) writes such a composition for any family of models, and [`register_property!`](@ref) adds a primitive:
+Every property is either a primitive of the equation (a function of Clapeyron: `volume`, `isobaric_heat_capacity`, `saturation_pressure`, ...) or composed once from primitives: the volumetric heat capacity is the molar heat capacity times the amount density, and the specific one is the molar one over the molar mass. [`register_derived!`](@ref) writes such a composition for any family of models, and [`register_property!`](@ref) adds a primitive:
 
 ```julia
 register_derived!(
@@ -76,3 +76,43 @@ data = fit_data(points(db; component = "toluene", pure = true, exact = true), m;
                 property = ["Mass density", "Speed of sound"])
 fit_residuals(data, m)       # percent deviation of each point
 ```
+
+## Fitting the parameters of the equation
+
+The model is also a recipe for a fit: `FitProblem(data, model, parameters)` takes the [`ClapeyronModel`](@ref), the data of [`fit_data`](@ref) and the parameters to fit, and the equation is rebuilt with the parameters of every step of the search. The parameters of the equation are named as Clapeyron names them (`segment`, `sigma`, `epsilon`, `epsilon_assoc`, `bondvol` for PC-SAFT; `lambda_a`, `lambda_r` for SAFT-VR Mie; the critical constants and the acentric factor for the cubic equations).
+
+```julia
+data = fit_data(selection, m; property = ["Mass density", "Speed of sound"])
+
+problem = FitProblem(
+    data, m,
+    (segment = (2.8, 1.0, 5.0), sigma = (3.7, 2.0, 5.0), epsilon = (285.0, 100.0, 500.0));
+    fixed = (),                  # the names that the fit does not change
+    loss = HuberLoss(1.0),
+)
+```
+
+Each parameter is a tuple `(initial, lower, upper)` (a number alone has no bounds). `sigma` is given in angstrom, because Clapeyron stores it in metre: the factor `1e-10` is the default for `sigma`, and `factors = (name = 1e-3,)` gives another one to any parameter. The same parameters can be given as the dictionaries of the estimation of Clapeyron, a vector of `Dict(:param => :segment, :guess => 2.8, :lower => 1.0, :upper => 5.0)` (`:factor` is the scale); the problem is the same, and the package does not duplicate what a user of Clapeyron already has. A parameter that is a vector or a matrix (a pair of components) belongs to the mixtures, which are not supported yet.
+
+The problem is run by [`fit_parameters`](@ref) with either backend, with the same problem, bounds, split of the data and result:
+
+```julia
+using Optimization, OptimizationOptimJL, ForwardDiff
+result = fit_parameters(problem; optimizer = OptimizationOptimJL.LBFGS())        # automatic differentiation
+
+using Optim
+solver(f, x0, lower, upper) = Optim.minimizer(Optim.optimize(f, lower, upper, x0, Optim.Fminbox(Optim.LBFGS())))
+result = fit_parameters(problem; backend = :clapeyron, solver)                  # the estimation of Clapeyron
+
+fitted = build_model(result)     # a ClapeyronModel with the fitted parameters
+result.parameters                # a NamedTuple of the parameters, ready to be saved
+```
+
+| | `backend = :optimization` | `backend = :clapeyron` |
+| --- | --- | --- |
+| minimizer | any solver of Optimization.jl | a function of yours `(f, x0, lower, upper) -> parameters` |
+| derivatives | automatic (forward mode through the equation) or none | none: the solver decides (finite differences, a derivative-free method) |
+| needs | Optimization.jl and a solver package | only Clapeyron.jl and the solver that you call |
+| loss | that of the problem | that of the problem, evaluated by `EstimationData` and `EstimationProblem` of Clapeyron |
+
+The two minimize the same function (a test compares them), so a different result is a difference of the search, not of the objective. [Fitting an equation of state to measurements](@ref tutorial_pcsaft_fit) fits PC-SAFT to the density and the speed of sound of a liquid with both, and compares them with the data in [`plot_comparison`](@ref).
