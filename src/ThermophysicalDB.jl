@@ -122,7 +122,10 @@ include("plots/vle.jl")
 include("plots/extra.jl")
 include("plots/api.jl")
 include("fit/data.jl")
+include("fit/history.jl")
 include("fit/problem.jl")
+include("fit/balance.jl")
+include("plots/history.jl")
 include("precompile.jl")
 
 export AbstractLoss,
@@ -140,6 +143,14 @@ export AbstractLoss,
     registered_properties,
     fit_backend,
     fit_parameters,
+    group_report,
+    group_scales,
+    balance_report,
+    with_balance,
+    FitHistory,
+    component_molar_mass,
+    model_label,
+    bound_report,
     point_loss,
     ParameterSpace,
     HuberLoss,
@@ -231,6 +242,7 @@ export AbstractLoss,
     plot_excess!,
     plot_ternary,
     plot_ternary!,
+    plot_history,
     plot_years,
     plot_years!,
     plot_by_reference!,

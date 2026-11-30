@@ -190,6 +190,7 @@ ThermophysicalDB.BibtexReport
 
 ```@docs
 plotdata
+model_label
 reference_label_texts
 plot_comparison
 plot_isotherms
@@ -206,6 +207,7 @@ plot_saturation
 plot_deviation_map
 plot_excess
 plot_ternary
+plot_history
 plot_years
 EquilibriumPoints
 equilibrium
@@ -283,6 +285,7 @@ subset_losses
 
 ```@docs
 ClapeyronModel
+component_molar_mass
 ClapeyronRecipe
 PropertySpec
 register_property!
@@ -324,5 +327,11 @@ Filter = x -> !any(y -> x === y, (ThermophysicalDB.Dataset, ThermophysicalDB.Tem
 FitResult
 fit_parameters
 fit_backend
+group_report
+bound_report
+balance_report
+group_scales
+with_balance
+FitHistory
 point_loss
 ```

@@ -12,7 +12,7 @@
     @test ext.clapeyron_phase("Crystal 1") === nothing
     @test ext.clapeyron_phase("Liquid crystal of unknown type") === nothing
 
-    m = ClapeyronModel(PCSAFT, ["ethanol"])
+    m = ClapeyronModel(PCSAFT, ["ethanol"]; molar_mass = :clapeyron)
     raw = PCSAFT(["ethanol"])
     p, T = 101325.0, 300.0
     @test sprint(show, m) == "ClapeyronModel(PCSAFT, [\"ethanol\"])"
@@ -55,9 +55,18 @@
     @test evaluate(m, "Mass density (test)", p, T; phase = "Liquid") ≈
           2 * mass_density(raw, p, T; phase = :liquid)
     # A built model, and mixtures that are not supported yet.
-    @test evaluate(ClapeyronModel(raw), "Mass density", p, T; phase = "Liquid") ==
-          evaluate(m, "Mass density", p, T; phase = "Liquid")
-    @test_throws ArgumentError ClapeyronModel(PCSAFT, ["ethanol", "water"])
+    @test evaluate(
+        ClapeyronModel(raw; molar_mass = :clapeyron),
+        "Mass density",
+        p,
+        T;
+        phase = "Liquid",
+    ) == evaluate(m, "Mass density", p, T; phase = "Liquid")
+    @test_throws ArgumentError ClapeyronModel(
+        PCSAFT,
+        ["ethanol", "water"];
+        molar_mass = :clapeyron,
+    )
 end
 
 @testitem "ClapeyronModel in the data of a fit and in the loss" tags = [:clapeyron] begin
@@ -96,7 +105,7 @@ end
             )
         end
     end
-    m = ClapeyronModel(PCSAFT, ["hexane"])
+    m = ClapeyronModel(PCSAFT, ["hexane"]; molar_mass = :clapeyron)
     data = fit_data(points(db), m; split = nothing)
     @test length(data.groups) >= 2
     dens = fit_residuals(data, m)
@@ -112,7 +121,7 @@ end
 @testitem "ClapeyronModel: derived properties and properties without conditions" tags =
     [:clapeyron] begin
     using ThermophysicalDB, Clapeyron
-    m = ClapeyronModel(PCSAFT, ["ethanol"])
+    m = ClapeyronModel(PCSAFT, ["ethanol"]; molar_mass = :clapeyron)
     raw = PCSAFT(["ethanol"])
     p, T = 101325.0, 300.0
     Mw = Clapeyron.molecular_weight(raw)
@@ -178,7 +187,7 @@ end
     e = add_experiment!(r; components = [hexane])
     add_measurement!(e; property = "Critical temperature", unit = "K", value = 507.6)
     add_measurement!(e; property = "Critical temperature", unit = "K", value = 507.4)
-    m = ClapeyronModel(PCSAFT, ["hexane"])
+    m = ClapeyronModel(PCSAFT, ["hexane"]; molar_mass = :clapeyron)
     data = fit_data(points(db), m; split = nothing)
     @test length(data.groups) == 1 && data.groups[1].conditions == ()
     Tc = first(crit_pure(PCSAFT(["hexane"])))
@@ -218,7 +227,7 @@ end
         pressure = 101.325,
         phase = "Liquid",
     )
-    m = ClapeyronModel(PCSAFT, ["hexane"])
+    m = ClapeyronModel(PCSAFT, ["hexane"]; molar_mass = :clapeyron)
     @test supports_property(m, "Mass density") && !supports_property(m, "Viscosity")
     @test supports_property(FunctionModel(identity), "anything")
     data = fit_data(points(db), m; split = nothing)
@@ -266,7 +275,7 @@ end
             phase = "Liquid",
         )
     end
-    model = ClapeyronModel(PCSAFT, ["hexane"])
+    model = ClapeyronModel(PCSAFT, ["hexane"]; molar_mass = :clapeyron)
     data = fit_data(points(db), model; split = nothing)
     seg, sig, eps =
         truth.params.segment[1], truth.params.sigma[1] / 1.0e-10, truth.params.epsilon[1]
@@ -374,4 +383,149 @@ end
     @test_throws ArgumentError FitProblem(data, model, (segment = "two",))
     @test_throws ArgumentError FitProblem(data, model, [Dict(:param => :segment)])
     @test_throws ArgumentError FitProblem(data, model, 3)
+end
+
+@testitem "ClapeyronModel: the molar mass comes from the compound database" tags =
+    [:clapeyron] begin
+    using ThermophysicalDB, Clapeyron
+    db = ThermophysicalDB.CompoundDB()
+    register_compound!(
+        db;
+        names = ["toluene", "methylbenzene"],
+        inchikey = "YXFVVABEGXRONW-UHFFFAOYSA-N",
+        cas = "108-88-3",
+        formula = "C7H8",
+        molar_mass = 92.13842,
+    )
+    register_compound!(
+        db;
+        names = ["twin"],
+        inchikey = "AAAAAAAAAAAAAA-UHFFFAOYSA-N",
+        molar_mass = 10.0,
+    )
+    register_compound!(
+        db;
+        names = ["twin"],
+        inchikey = "BBBBBBBBBBBBBB-UHFFFAOYSA-N",
+        molar_mass = 20.0,
+    )
+    @test component_molar_mass("toluene"; database = db, online = false) ≈ 0.09213842
+    @test component_molar_mass("108-88-3"; database = db, online = false) ≈ 0.09213842
+    @test_throws ArgumentError component_molar_mass(
+        "nothing like it";
+        database = db,
+        online = false,
+    )
+    @test_throws ArgumentError component_molar_mass("twin"; database = db, online = false)
+
+    raw = PCSAFT(["toluene"])
+    default_mass = Clapeyron.molecular_weight(raw)             # the parameter files: 92.14 g/mol
+    m = ClapeyronModel(PCSAFT, ["toluene"]; database = db)
+    @test evaluate(m, "Molar mass") ≈ 0.09213842
+    @test evaluate(m, "Molar mass") != default_mass
+    # Every mass quantity has the molar mass of the database, and the molar ones are untouched.
+    p, T = 101325.0, 300.0
+    rho = evaluate(m, "Mass density", p, T; phase = "Liquid")
+    @test rho ≈ Clapeyron.molar_density(raw, p, T; phase = :liquid) * 0.09213842
+    @test evaluate(m, "Specific volume", p, T; phase = "Liquid") ≈ 1 / rho
+    @test evaluate(m, "Molar volume", p, T; phase = "Liquid") ==
+          Clapeyron.volume(raw, p, T; phase = :liquid)
+    cp = evaluate(m, "Molar heat capacity at constant pressure", p, T; phase = "Liquid")
+    @test evaluate(
+        m,
+        "Specific heat capacity at constant pressure",
+        p,
+        T;
+        phase = "Liquid",
+    ) ≈ cp / 0.09213842
+    # The model that was given is not the one that is changed when it is built from a name, the
+    # other sources of the molar mass, and the errors.
+    @test Clapeyron.molecular_weight(PCSAFT(["toluene"])) == default_mass
+    kept = ClapeyronModel(PCSAFT, ["toluene"]; molar_mass = :clapeyron)
+    @test evaluate(kept, "Molar mass") == default_mass
+    given = ClapeyronModel(PCSAFT, ["toluene"]; molar_mass = 0.1)
+    @test evaluate(given, "Molar mass") ≈ 0.1
+    wrapped = ClapeyronModel(PCSAFT(["toluene"]); database = db)
+    @test evaluate(wrapped, "Molar mass") ≈ 0.09213842
+    @test model_label(m) == "PCSAFT"
+    @test model_label(ClapeyronModel(SAFTVRMie, ["toluene"]; molar_mass = :clapeyron)) ==
+          "SAFTVRMie"
+    @test_throws ArgumentError ClapeyronModel(PCSAFT, ["toluene"]; molar_mass = :wrong)
+    @test_throws ArgumentError ClapeyronModel(PCSAFT, ["toluene"]; molar_mass = -1.0)
+    @test_throws ArgumentError ClapeyronModel(PCSAFT, ["toluene"]; molar_mass = [0.1, 0.2])
+    # The fitted copies keep the molar mass (the recipe copies and promotes the model).
+    pdb = ThermophysicalDB.Database(ThermophysicalDB.Member[])
+    add_database!(pdb, "lit"; kind = :literature, dir = mktempdir())
+    r = add_reference!(
+        pdb;
+        database = "lit",
+        doi = "10.1/m",
+        authors = ["M, M."],
+        year = 2001,
+        title = "m",
+    )
+    e = add_experiment!(r; components = ["YXFVVABEGXRONW-UHFFFAOYSA-N"])
+    for T = 290.0:10.0:330.0
+        add_measurement!(
+            e;
+            property = "Mass density",
+            unit = "kg/m3",
+            value = 870.0 - 0.9 * (T - 290.0),
+            temperature = T,
+            pressure = 101.325,
+            phase = "Liquid",
+        )
+    end
+    data = fit_data(points(pdb), m; split = nothing)
+    prob = FitProblem(data, m, (; segment = (2.8, 1.0, 5.0)))
+    built = build_model(prob, free_initial(prob.space))
+    @test evaluate(built, "Molar mass") ≈ 0.09213842
+end
+
+@testitem "ClapeyronModel: the weights of the points are the same in both backends" tags =
+    [:clapeyron] begin
+    using ThermophysicalDB, Clapeyron
+    hexane = "VLKZTOKYHMAPTN-UHFFFAOYSA-N"
+    truth = PCSAFT(["hexane"])
+    db = ThermophysicalDB.Database(ThermophysicalDB.Member[])
+    add_database!(db, "lit"; kind = :literature, dir = mktempdir())
+    r = add_reference!(
+        db;
+        database = "lit",
+        doi = "10.1/w",
+        authors = ["W, W."],
+        year = 2002,
+        title = "w",
+    )
+    e = add_experiment!(r; components = [hexane])
+    for (k, T) in enumerate(280.0:10.0:330.0)
+        value = mass_density(truth, 1.0e5, T; phase = :liquid)
+        add_measurement!(
+            e;
+            property = "Mass density",
+            unit = "kg/m3",
+            value,
+            temperature = T,
+            pressure = 100.0,
+            phase = "Liquid",
+            unc = k <= 3 ? 0.0005 * value : 0.01 * value,
+            unc_k = 2.0,
+        )
+    end
+    model = ClapeyronModel(PCSAFT, ["hexane"]; molar_mass = :clapeyron)
+    plain = fit_data(points(db), model; split = nothing)
+    data = fit_data(points(db), model; split = nothing, weights = :uncertainty)
+    @test !isempty(only(data.groups).weights)
+    seg, sig, eps =
+        truth.params.segment[1], truth.params.sigma[1] / 1.0e-10, truth.params.epsilon[1]
+    parameters =
+        (segment = (seg, 1.0, 5.0), sigma = (sig, 2.0, 5.0), epsilon = (eps, 100.0, 500.0))
+    problem = FitProblem(data, model, parameters)
+    θ = [seg * 1.03, sig * 0.99, eps * 1.01]
+    ext = Base.get_extension(ThermophysicalDB, :ThermophysicalDBClapeyronExt)
+    estimation = ext.clapeyron_estimation(problem, problem.build, :train)
+    f = Clapeyron.EstimationUtils.objective_function(estimation)
+    @test f(θ) ≈ objective(problem, θ)
+    # The weights make a difference: the weighted loss is not the plain one.
+    @test objective(problem, θ) != objective(FitProblem(plain, model, parameters), θ)
 end

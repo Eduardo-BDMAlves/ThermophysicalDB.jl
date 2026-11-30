@@ -83,6 +83,31 @@ plot_comparison(d; model = kell, marker_by = :year_group)
 
 Other deviations are one keyword away: `deviation = :log`, `:smape`, `:smae`, `:srl` or `:absolute`, `deviation_unit = :ppm`, and `absolute_value = true` for the absolute value of any of them. See [`DeviationSpec`](@ref).
 
+## Several models
+
+`model` can be a vector of models, and the figure compares them all with the points: each one has a line of its own above (its colour and style) and its deviations below, in the same colour, with the markers still telling the references apart. The legend takes the names from `labels = [...]` (one for each model), from `label => model` pairs, or from the keys of a `NamedTuple` or a `Dict`; without any of them a model is named by [`model_label`](@ref) (the name of the equation for a [`ClapeyronModel`](@ref), the type name for another [`AbstractModel`](@ref), `"model"` for a function) and repeated names get a number. A package that has models of its own gives them a name once, with a method of `model_label`.
+
+```@example figures
+kell_high(p, T) = 1.002 * kell(p, T)
+plot_comparison(d; model = [kell, kell_high], labels = ["Kell", "Kell + 0.2 %"], marker_by = :year_group)
+```
+
+The same list goes to [`plot_parity`](@ref) (one colour for each model) and [`plot_residuals`](@ref) (the violins of the models stand side by side in each group):
+
+```@example figures
+plot_residuals(d; model = (; Kell = kell, Shifted = kell_high), by = :year_group)
+```
+
+When the values of the models are calculated somewhere else (a fit that is not run with the documentation, a model of another package), give them to [`plotdata`](@ref) as `calc`, a `NamedTuple`, a `Dict` or a vector of `label => values` with one value for each point of the data, in the unit of the table; the figures use them as the values of a model. [`plotdata`](@ref) of data that are ready adds `calc` to them without preparing the table again.
+
+```@example figures
+values = ThermophysicalDB.model_values(d, kell)       # what a model gives at the points, in the unit of the table
+calculated = plotdata(d; calc = (Kell = values, Shifted = 1.002 .* values))
+plot_comparison(calculated; marker_by = :year_group)
+```
+
+The figures that draw one model (`plot_isotherms`, `plot_isobars`, `plot_deviation_map`) say so when they get several.
+
 ## Parity and the distribution of the deviations
 
 ```@example figures

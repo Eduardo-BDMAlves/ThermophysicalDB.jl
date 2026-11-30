@@ -61,15 +61,52 @@ end
 function ThermophysicalDB.ClapeyronModel(
     constructor,
     components::AbstractVector{<:AbstractString};
+    molar_mass = :pubchem,
+    database = nothing,
     kwargs...,
 )
     names = String.(components)
     model = constructor(names; kwargs...)
+    set_molar_mass!(model, names, molar_mass, database)
     return wrap(model, constructor, names, NamedTuple(kwargs))
 end
 
-function ThermophysicalDB.ClapeyronModel(model::Clapeyron.EoSModel)
-    return wrap(model, typeof(model).name.wrapper, String.(model.components), (;))
+function ThermophysicalDB.ClapeyronModel(
+    model::Clapeyron.EoSModel;
+    molar_mass = :pubchem,
+    database = nothing,
+)
+    names = String.(model.components)
+    set_molar_mass!(model, names, molar_mass, database)
+    return wrap(model, typeof(model).name.wrapper, names, (;))
+end
+
+# The molar mass of the components goes into the parameters of the equation (`Mw`, in g/mol), where
+# Clapeyron reads it for the mass densities, and so every route to a mass quantity uses it.
+function set_molar_mass!(model, names, source, database)
+    source === :clapeyron && return model
+    masses = if source === :pubchem
+        [ThermophysicalDB.component_molar_mass(n; database) for n in names]
+    elseif source isa Real
+        fill(Float64(source), length(names))
+    elseif source isa AbstractVector{<:Real} && length(source) == length(names)
+        Float64.(source)
+    else
+        throw(
+            ArgumentError(
+                "molar_mass is :pubchem, :clapeyron, a number (kg/mol) or one number per component, got $(repr(source))",
+            ),
+        )
+    end
+    all(m -> isfinite(m) && m > 0, masses) ||
+        throw(ArgumentError("the molar mass has to be positive (kg/mol), got $masses"))
+    hasproperty(model, :params) && hasproperty(model.params, :Mw) || throw(
+        ArgumentError(
+            "the equation $(nameof(typeof(model))) has no molar mass parameter to set; use `molar_mass = :clapeyron`",
+        ),
+    )
+    model.params.Mw.values .= 1000 .* masses
+    return model
 end
 
 function wrap(model, constructor, names, options)
@@ -80,6 +117,9 @@ function wrap(model, constructor, names, options)
     )
     return ClapeyronModel(model, constructor, names, options)
 end
+
+# The name of the model in the legend of a figure that compares several: the equation.
+ThermophysicalDB.model_label(m::ClapeyronModel) = string(nameof(typeof(m.model)))
 
 # ---- evaluation -------------------------------------------------------------------------
 ThermophysicalDB.model_args(::ClapeyronModel, property::AbstractString) =
@@ -249,18 +289,18 @@ function estimation_method(spec, phase)
     return (model, c...) -> (spec.f(model, c...),)
 end
 
-function group_estimation_data(g::FitGroup, range, loss, mean::Bool)
+function group_estimation_data(g::FitGroup, range, loss, mean::Bool, balance::Real)
     spec = property_spec(FAMILY, g.property)
     phase = spec.phased ? clapeyron_phase(g.phase) : :stable
     columns = map(c -> collect(view(c, range)), g.conditions)
     table = merge(NamedTuple{g.args}(columns), (; out_value = g.y[range]))
     n = length(range)
-    weight = g.scale * (mean ? 1 / n : 1.0)
+    weight = balance * g.scale * (mean ? 1 / n : 1.0)
     return Clapeyron.EstimationData(
         table,
         estimation_method(spec, phase),
         loss;
-        data_weights = fill(weight, n),
+        data_weights = isempty(g.weights) ? fill(weight, n) : weight .* g.weights[range],
         normalize = false,
     )
 end
@@ -268,10 +308,11 @@ end
 function clapeyron_estimation(problem::FitProblem, recipe::ClapeyronRecipe, subset::Symbol)
     loss = point_loss(problem)
     datas = Clapeyron.EstimationData[]
-    for g in problem.data.groups
+    for (i, g) in enumerate(problem.data.groups)
         range = ThermophysicalDB.subset_range(g, subset)
+        balance = isempty(problem.balance) ? 1.0 : problem.balance[i]
         isempty(range) ||
-            push!(datas, group_estimation_data(g, range, loss, problem.data.mean))
+            push!(datas, group_estimation_data(g, range, loss, problem.data.mean, balance))
     end
     isempty(datas) && throw(
         ArgumentError("there are no points in the subset $(repr(subset)) of the data"),

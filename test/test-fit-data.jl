@@ -368,3 +368,162 @@ end
     @test ThermophysicalDB.unit_si_factor("g/cm3") == 1000.0 &&
           ThermophysicalDB.unit_si_factor("mPa s") ≈ 1.0e-3
 end
+
+@testmodule WeightFixture begin
+    using ThermophysicalDB
+
+    # One article with 30 densities along 1000 - T/2, one of them wrong (a unit mistake), and
+    # uncertainties of 0.1 % for the first half of the points, 1 % for the second half and none
+    # for the last three.
+    function weight_db(; wrong = 14)
+        db = ThermophysicalDB.Database(ThermophysicalDB.Member[])
+        add_database!(db, "lit"; kind = :literature, dir = mktempdir())
+        r = add_reference!(
+            db;
+            database = "lit",
+            doi = "10.1/w",
+            authors = ["W, W."],
+            year = 2010,
+            title = "w",
+        )
+        e = add_experiment!(r; components = ["LFQSCWFLJHTTHZ-UHFFFAOYSA-N"])
+        for k = 1:30
+            T = 280.0 + 2k
+            value = 1000.0 - T / 2 + 0.05 * sin(7k)
+            k == wrong && (value *= 2)
+            u = k <= 15 ? 0.001 * value : k <= 27 ? 0.01 * value : NaN
+            add_measurement!(
+                e;
+                property = "Mass density",
+                unit = "kg/m3",
+                value,
+                temperature = T,
+                pressure = 100.0,
+                phase = "Liquid",
+                unc = u,
+                unc_k = 2.0,
+            )
+        end
+        return db
+    end
+end
+
+@testitem "fit_data: weights by uncertainty" setup = [WeightFixture] tags = [:unit, :fast] begin
+    using ThermophysicalDB
+    model = FunctionModel("Mass density" => ((p, T) -> 1000.0 - T / 2))
+    db = WeightFixture.weight_db()
+    plain = fit_data(points(db), model; split = nothing)
+    @test isempty(only(plain.groups).weights)
+    data = fit_data(
+        points(db),
+        model;
+        split = nothing,
+        weights = :uncertainty,
+        shuffle = false,
+    )
+    g = only(data.groups)
+    w = g.weights
+    @test length(w) == 30
+    # The mean of the weights is 1, so that the scale of the loss of the group does not change.
+    @test sum(w) / 30 ≈ 1
+    # A point with a tenth of the uncertainty counts a hundred times more (within the ratio of
+    # 100 to the median one), and the points without uncertainty have the median weight.
+    precise = findall(g.conditions[2] .< 311)
+    loose = findall(311 .< g.conditions[2] .< 335)
+    @test maximum(w[loose]) < minimum(w[precise])
+    @test w[precise[1]] / w[loose[1]] ≈ 100 rtol = 1.0e-6
+    missing_points = findall(g.conditions[2] .> 335)
+    # (the median of the weights of the points that have an uncertainty, before the mean is set to 1)
+    @test length(unique(round.(w[missing_points]; sigdigits = 10))) == 1
+    # The precise points are the majority here, so the median weight is theirs.
+    @test minimum(w[loose]) < w[missing_points[1]] ≈ maximum(w[precise])
+    # The loss is the weighted one: a point that counts more adds more.
+    biased =
+        FunctionModel("Mass density" => ((p, T) -> 1000.0 - T / 2 + (T < 311 ? 1.0 : 0.0)))
+    equal_loss = fit_loss(plain, biased)
+    weighted_loss = fit_loss(data, biased)
+    @test weighted_loss > equal_loss
+    # `:drop` leaves out the points without uncertainty, a number assumes one.
+    dropped = fit_data(
+        points(db),
+        model;
+        split = nothing,
+        weights = :uncertainty,
+        missing_uncertainty = :drop,
+    )
+    @test length(dropped) == 27
+    assumed = fit_data(
+        points(db),
+        model;
+        split = nothing,
+        weights = :uncertainty,
+        missing_uncertainty = 0.05,
+        shuffle = false,
+    )
+    @test length(assumed) == 30
+    @test only(assumed.groups).weights[findall(
+        only(assumed.groups).conditions[2] .> 335,
+    )[1]] < w[loose[1]]
+    # The floor and the ratio keep the weights from running away.
+    capped = fit_data(
+        points(db),
+        model;
+        split = nothing,
+        weights = :uncertainty,
+        weight_ratio = 2.0,
+        shuffle = false,
+    )
+    cw = only(capped.groups).weights
+    @test maximum(cw) / minimum(cw) <= 4 + 1.0e-9
+    @test_throws ArgumentError fit_data(points(db), model; weights = :nothing)
+    @test_throws ArgumentError fit_data(
+        points(db),
+        model;
+        weights = :uncertainty,
+        missing_uncertainty = :nothing,
+    )
+    @test_throws ArgumentError fit_data(points(db), model; weight_ratio = 0.5)
+end
+
+@testitem "fit_data: outliers left out before the groups" setup = [WeightFixture] tags =
+    [:unit, :fast] begin
+    using ThermophysicalDB
+    model = FunctionModel("Mass density" => ((p, T) -> 1000.0 - T / 2))
+    db = WeightFixture.weight_db(; wrong = 14)
+    all_points = fit_data(points(db), model; split = nothing)
+    @test length(all_points) == 30
+    @test isempty(all_points.screening)
+    clean = fit_data(points(db), model; split = nothing, outliers = true)
+    @test length(clean) == 29
+    @test length(clean.screening) == 1
+    @test length(clean.screening[1].outliers.rows) == 1
+    @test occursin("1 outliers left out", sprint(show, clean))
+    # The fit loss without the point that was wrong is the small one of the noise.
+    @test fit_loss(clean, model) < 1.0e-3 * fit_loss(all_points, model)
+    # The options of `find_outliers` go as a NamedTuple, and the selection keywords still work.
+    again = fit_data(
+        db,
+        model;
+        split = nothing,
+        outliers = (; level = 0.01),
+        component = "LFQSCWFLJHTTHZ-UHFFFAOYSA-N",
+        exact = true,
+    )
+    @test length(again) == 29
+    both = fit_data(
+        points(db),
+        model;
+        split = nothing,
+        outliers = true,
+        weights = :uncertainty,
+    )
+    @test length(only(both.groups).weights) == 29
+    @test_throws ArgumentError fit_data(points(db), model; outliers = 3)
+    @test_throws ArgumentError fit_data(
+        points(db),
+        model;
+        outliers = true,
+        disputed = :nothing,
+    )
+    @test_throws ArgumentError fit_data(table(points(db)), model; outliers = true)
+end

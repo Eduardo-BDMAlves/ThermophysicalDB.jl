@@ -1,9 +1,18 @@
 # Runs a fit with a solver of Optimization.jl. Loaded when the user runs `using Optimization`.
 module ThermophysicalDBOptimizationExt
 
+using LinearAlgebra: norm
 using Optimization: Optimization
 using ThermophysicalDB:
-    ThermophysicalDB, FitProblem, FitResult, free_initial, free_lower, free_upper, objective
+    ThermophysicalDB,
+    FitHistory,
+    FitProblem,
+    FitResult,
+    free_initial,
+    free_lower,
+    free_upper,
+    npoints,
+    objective
 
 const SciMLBase = Optimization.SciMLBase
 
@@ -29,6 +38,103 @@ const DI = Optimization.OptimizationBase.DifferentiationInterface
 is_second_order(ad) = ad isa DI.SecondOrder
 second_order(ad) = DI.SecondOrder(ad, ad)
 
+# The size of each parameter, to search in `θ / s`: the absolute value of the initial value, or
+# the width of the bounds (1 without them) when it is zero.
+function parameter_scale(θ0, lower, upper, scale)
+    scale === :none && return ones(length(θ0))
+    if scale isa AbstractVector
+        length(scale) == length(θ0) && all(s -> isfinite(s) && s > 0, scale) || throw(
+            ArgumentError("`scale` needs one positive number for each free parameter"),
+        )
+        return Vector{Float64}(scale)
+    end
+    scale === :auto ||
+        throw(ArgumentError("scale is :auto, :none or a vector, got $(repr(scale))"))
+    return map(eachindex(θ0)) do i
+        a = abs(θ0[i])
+        span = upper[i] - lower[i]
+        a > 0 ? a : (isfinite(span) && span > 0 ? span : 1.0)
+    end
+end
+
+# What the callback of the solver records and decides during one fit.
+mutable struct Recorder
+    problem::FitProblem
+    history::Union{Nothing,FitHistory}
+    scale::Vector{Float64}
+    level::Symbol
+    has_validation::Bool
+    keep_best::Bool
+    patience::Union{Nothing,Int}
+    window::Int
+    tolerance::Float64
+    user::Any
+    best_validation::Float64
+    best_θ::Union{Nothing,Vector{Float64}}
+    since_best::Int
+    segment_losses::Vector{Float64}
+    segment_iterations::Int
+    segment::Int
+    stop::Symbol
+end
+
+# One iteration of the solver: record it and say whether to stop (the early stop by validation
+# or the stagnation). `state` has the point `u`, the gradient `grad` and, for the solvers of
+# Optim.jl, the state of the solver in `original` (with the step `alpha` of the line search).
+function record!(r::Recorder, state, loss)
+    iteration = state.iter
+    # A new segment starts at the point where the last one ended: it is not recorded twice.
+    r.segment > 1 && iteration == 0 && return false
+    r.segment_iterations = iteration
+    θ = state.u .* r.scale
+    push!(r.segment_losses, loss)
+    h = r.history
+    if h !== nothing
+        push!(h.iteration, isempty(h.iteration) ? 0 : h.iteration[end] + 1)
+        push!(h.round, 0)
+        push!(h.loss, loss)
+        push!(h.parameters, θ)
+        grad = state.grad
+        push!(h.gradient_norm, grad isa AbstractVector ? norm(grad) : NaN)
+        original = state.original
+        push!(
+            h.step,
+            original !== nothing && hasproperty(original, :alpha) ?
+            Float64(original.alpha) : NaN,
+        )
+        if r.level === :full
+            push!(h.group_losses, ThermophysicalDB.group_loss_vector(r.problem, θ, :train))
+            validation =
+                r.has_validation ? objective(r.problem, θ; subset = :validation) : NaN
+            push!(h.validation, validation)
+            if r.has_validation && validation < r.best_validation
+                r.best_validation = validation
+                r.best_θ = copy(θ)
+                r.since_best = 0
+            else
+                r.since_best += 1
+            end
+        else
+            push!(h.group_losses, Float64[])
+            push!(h.validation, NaN)
+        end
+    end
+    stop = r.user !== nothing && r.user(state, loss) === true
+    if r.patience !== nothing && r.has_validation && r.since_best >= r.patience
+        r.stop = :validation
+        stop = true
+    end
+    n = length(r.segment_losses)
+    if r.window > 0 && n > r.window
+        before, now = r.segment_losses[n-r.window], r.segment_losses[n]
+        if before - now <= r.tolerance * max(abs(before), floatmin(Float64))
+            r.stop = :stagnation
+            stop = true
+        end
+    end
+    return stop
+end
+
 function ThermophysicalDB.fit_backend(
     ::Val{:optimization},
     problem::FitProblem;
@@ -38,6 +144,14 @@ function ThermophysicalDB.fit_backend(
     bounds::Bool = true,
     initial = nothing,
     maxiters::Integer = 1000,
+    history::Symbol = :full,
+    scale = :auto,
+    keep_best::Symbol = :final,
+    patience::Union{Nothing,Integer} = nothing,
+    stagnation::Union{Nothing,NamedTuple} = nothing,
+    restarts::Integer = 0,
+    fallback = nothing,
+    callback = nothing,
     kwargs...,
 )
     optimizer === nothing && throw(
@@ -45,26 +159,116 @@ function ThermophysicalDB.fit_backend(
             "give the solver: `optimizer = ...` (for instance `OptimizationOptimJL.LBFGS()` after `using OptimizationOptimJL`)",
         ),
     )
+    history in (:full, :basic, :none) ||
+        throw(ArgumentError("history is :full, :basic or :none, got $(repr(history))"))
+    keep_best in (:final, :validation) ||
+        throw(ArgumentError("keep_best is :final or :validation, got $(repr(keep_best))"))
     θ0 = initial === nothing ? free_initial(problem.space) : Vector{Float64}(initial)
     length(θ0) == length(free_initial(problem.space)) || throw(
         DimensionMismatch(
             "`initial` has $(length(θ0)) values and there are $(length(free_initial(problem.space))) free parameters",
         ),
     )
-    loss(θ, _) = objective(problem, θ; subset)
-    adtype = automatic_ad(optimizer, ad)
-    f =
-        adtype === nothing ? Optimization.OptimizationFunction(loss) :
-        Optimization.OptimizationFunction(loss, adtype)
-    lower, upper = free_lower(problem.space), free_upper(problem.space)
-    use_bounds = bounds && (any(isfinite, lower) || any(isfinite, upper))
-    op = if use_bounds
-        Optimization.OptimizationProblem(f, θ0; lb = lower, ub = upper)
+    has_validation = npoints(problem.data, :validation) > 0
+    needs_validation = keep_best === :validation || patience !== nothing
+    needs_validation &&
+        !(history === :full && has_validation) &&
+        throw(
+            ArgumentError(
+                "`keep_best = :validation` and `patience` need validation points (`fit_data(...; split = ...)`) and `history = :full`",
+            ),
+        )
+    window, tolerance = if stagnation === nothing
+        (restarts > 0 || fallback !== nothing) && throw(
+            ArgumentError(
+                "`restarts` and `fallback` act when the search stagnates: give `stagnation = (window = 25, tolerance = 1e-9)`",
+            ),
+        )
+        0, 0.0
     else
-        Optimization.OptimizationProblem(f, θ0)
+        Int(get(stagnation, :window, 25)), Float64(get(stagnation, :tolerance, 1.0e-9))
     end
-    solution = Optimization.solve(op, optimizer; maxiters, kwargs...)
-    return FitResult(problem, solution.u, Symbol(solution.retcode), solution)
+    lower, upper = free_lower(problem.space), free_upper(problem.space)
+    s = parameter_scale(θ0, lower, upper, scale)
+    loss(z, _) = objective(problem, z .* s; subset)
+    use_bounds = bounds && (any(isfinite, lower) || any(isfinite, upper))
+    function make(solver, u0)
+        f =
+            automatic_ad(solver, ad) === nothing ? Optimization.OptimizationFunction(loss) :
+            Optimization.OptimizationFunction(loss, automatic_ad(solver, ad))
+        return use_bounds ?
+               Optimization.OptimizationProblem(f, u0; lb = lower ./ s, ub = upper ./ s) :
+               Optimization.OptimizationProblem(f, u0)
+    end
+    recorder = Recorder(
+        problem,
+        history === :none ? nothing : FitHistory(problem),
+        s,
+        history,
+        has_validation && history === :full,
+        keep_best === :validation,
+        patience === nothing ? nothing : Int(patience),
+        window,
+        tolerance,
+        callback,
+        Inf,
+        nothing,
+        0,
+        Float64[],
+        0,
+        1,
+        :none,
+    )
+    cb = (state, l) -> record!(recorder, state, l)
+    solver = optimizer
+    u = θ0 ./ s
+    remaining = Int(maxiters)
+    restarts_left = Int(restarts)
+    solution = nothing
+    while true
+        empty!(recorder.segment_losses)
+        recorder.stop = :none
+        recorder.segment_iterations = 0
+        solution = Optimization.solve(
+            make(solver, u),
+            solver;
+            maxiters = remaining,
+            callback = cb,
+            kwargs...,
+        )
+        u = solution.u
+        remaining -= recorder.segment_iterations
+        (recorder.stop === :stagnation && remaining > 0) || break
+        h = recorder.history
+        at = h === nothing || isempty(h.iteration) ? 0 : h.iteration[end]
+        if restarts_left > 0
+            restarts_left -= 1
+            h === nothing || push!(h.events, (; iteration = at, kind = :restart))
+        elseif fallback !== nothing && solver !== fallback
+            solver = fallback
+            h === nothing || push!(h.events, (; iteration = at, kind = :switch))
+        else
+            break
+        end
+        recorder.segment += 1
+    end
+    h = recorder.history
+    if recorder.stop in (:validation, :stagnation) && h !== nothing
+        push!(
+            h.events,
+            (; iteration = isempty(h.iteration) ? 0 : h.iteration[end], kind = :stop),
+        )
+    end
+    θ = u .* s
+    keep_best === :validation && recorder.best_θ !== nothing && (θ = recorder.best_θ)
+    retcode = if recorder.stop === :validation
+        :EarlyStopped
+    elseif recorder.stop === :stagnation
+        :Stagnated
+    else
+        Symbol(solution.retcode)
+    end
+    return FitResult(problem, θ, retcode, solution; history = h)
 end
 
 end

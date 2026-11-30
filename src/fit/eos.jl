@@ -122,8 +122,50 @@ function property_spec(family::Symbol, name::AbstractString)
 end
 
 """
-    ClapeyronModel(constructor, components; kwargs...)
-    ClapeyronModel(model)
+    component_molar_mass(name; database = nothing, online = true) -> Float64
+
+The molar mass in kg/mol (SI) of the compound `name` (a name, a CAS number, an InChIKey, a
+SMILES, ... as [`lookup_compounds`](@ref) takes it), from the compound database of the package
+([`compound_database`](@ref)), which comes from PubChem. With `online = true` a compound that the
+database does not have is asked of PubChem (and kept in the database for the next time). It is
+what [`ClapeyronModel`](@ref) uses as the molar mass of its components, so that the mass
+densities and the specific heat capacities of a fit have the molar mass of the substance of the
+data and not the one that an equation of state carries in its parameter files.
+
+```julia
+component_molar_mass("toluene")        # 0.09214 (kg/mol)
+```
+
+The compounds that PubChem gives for the text are compared: when they have different molar masses
+(an ambiguous name) it is an error that lists them, and the text has to be more specific.
+"""
+function component_molar_mass(
+    name::AbstractString;
+    database::Union{Nothing,CompoundDB} = nothing,
+    online::Bool = true,
+)
+    db = database === nothing ? compound_database() : database
+    found = lookup_compounds(db, name; online, choose = :all)
+    exact = findall(k -> k ∉ (:contains, :similar), found.match)
+    isempty(exact) && throw(
+        ArgumentError(
+            "no compound is called $(repr(name)) in the compound database" *
+            (online ? " or in PubChem" : "") *
+            "; give the molar mass yourself (`molar_mass = 0.09214`, in kg/mol) or use the one of the equation (`molar_mass = :clapeyron`)",
+        ),
+    )
+    masses = unique(round.(found.molar_mass[exact]; sigdigits = 6))
+    length(masses) == 1 || throw(
+        ArgumentError(
+            "$(repr(name)) is more than one compound with different molar masses ($(join(masses, ", ")) g/mol); search by CAS number or InChIKey",
+        ),
+    )
+    return found.molar_mass[exact[1]] / 1000
+end
+
+"""
+    ClapeyronModel(constructor, components; molar_mass = :pubchem, database = nothing, kwargs...)
+    ClapeyronModel(model; molar_mass = :pubchem, database = nothing)
 
 A model of [Clapeyron.jl](https://github.com/ClapeyronThermo/Clapeyron.jl) for the fits and the
 figures. `constructor` is the type of the equation (`PCSAFT`, `SAFTVRMie`, `PR`, `SRK`, `GERG2008`,
@@ -131,6 +173,16 @@ figures. `constructor` is the type of the equation (`PCSAFT`, `SAFTVRMie`, `PR`,
 Clapeyron (`userlocations`, `idealmodel`, `alpha`, ...). `ClapeyronModel(model)` wraps a model
 that was already built. It is an [`AbstractModel`](@ref): it works in SI and gives the properties
 that [`registered_properties`](@ref)`(:clapeyron)` lists, with the phase of the point.
+
+`molar_mass` is where the molar mass of the components comes from, which turns the molar
+quantities of the equation into mass densities, specific volumes and specific heat capacities:
+`:pubchem` (the default) takes it from the compound database of the package with
+[`component_molar_mass`](@ref) (`database` is another [`compound_database`](@ref)), `:clapeyron`
+keeps the one of the parameter files of Clapeyron, and a number (kg/mol) or a vector of numbers
+(one per component) gives it. The value is stored in the parameters of the equation, so that the
+fit, the figures and the backend of Clapeyron all use the same one. The same substance can have
+slightly different molar masses in the files of an equation of state (a rounded atomic mass, for
+instance), which is a systematic offset in a mass density.
 
 The constructors and the methods of this type are added when Clapeyron is loaded
 (`using Clapeyron`).

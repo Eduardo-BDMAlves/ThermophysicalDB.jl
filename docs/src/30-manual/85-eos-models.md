@@ -23,6 +23,20 @@ m = ClapeyronModel(PCSAFT(["toluene"]))                      # a model that is a
 
 One component for now: the mixtures arrive with the composition of the points.
 
+### The molar mass
+
+The molar quantities of an equation of state become mass densities, specific volumes and specific heat capacities with the molar mass of the component, and the parameter files of an equation carry one that may differ from the substance of your data (a rounded atomic mass, another isomer, a mixture of isomers under one name). By default the model takes it from the compound database of the package, which comes from PubChem ([`component_molar_mass`](@ref)); `molar_mass` chooses another source.
+
+```julia
+m = ClapeyronModel(PCSAFT, ["toluene"])                          # PubChem: 0.09213842 kg/mol
+m = ClapeyronModel(PCSAFT, ["toluene"]; molar_mass = :clapeyron) # the one of the parameter files
+m = ClapeyronModel(PCSAFT, ["toluene"]; molar_mass = 0.0921)     # a number, in kg/mol
+m = ClapeyronModel(PCSAFT, ["108-88-3"]; molar_mass = component_molar_mass("108-88-3"))
+component_molar_mass("toluene")                                   # 0.09213842 (kg/mol)
+```
+
+The first lookup of a session reads the compound database (the lists are downloaded once, about 45 MB; a compound that is not in them is asked of PubChem and kept). The value is written in the parameters of the equation, so the mass density, the specific heat capacities, the fits and the backend of Clapeyron all use the same number, and a name that PubChem gives to compounds of different molar masses is an error that asks for a CAS number or an InChIKey. The molar properties (molar volume, molar heat capacities) do not depend on it.
+
 ## The properties
 
 The model works in SI: it takes the pressure in pascal and the temperature in kelvin and gives the value in the coherent SI unit of the property, so a point in `g/cm3` or `MPa` is converted by the package. [`registered_properties`](@ref)`(:clapeyron)` lists them, and the table has the names of the archive.
@@ -116,3 +130,98 @@ result.parameters                # a NamedTuple of the parameters, ready to be s
 | loss | that of the problem | that of the problem, evaluated by `EstimationData` and `EstimationProblem` of Clapeyron |
 
 The two minimize the same function (a test compares them), so a different result is a difference of the search, not of the objective. [Fitting an equation of state to measurements](@ref tutorial_pcsaft_fit) fits PC-SAFT to the density and the speed of sound of a liquid with both, and compares them with the data in [`plot_comparison`](@ref).
+
+### Reading a fit and making it robust
+
+A fit minimizes one number, and the number hides how the error is shared. A fit of the density and the speed of sound can lower the total and leave the density worse than the literature parameters did, because the parameters of an equation of state tuned to the saturation line (vapour pressure and saturated-liquid density) predict the speed of sound, which depends on the compressibility ``(\partial p/\partial \rho)_T`` of the liquid, with a few percent of deviation, and moving the compressibility moves the density along the isobar as well. Look at the result before trusting it:
+
+```julia
+group_report(problem, free_initial(problem.space))   # the literature parameters: where the fit started
+group_report(result)                                  # where it ended
+bound_report(result)                                  # which parameters are at a bound
+```
+
+[`group_report`](@ref) gives, for each property and phase, the number of points, the loss, the signed mean deviation (`bias`), the mean and the largest absolute deviation and the points without a value; `subset = :validation` or `:test` judges the parameters on the points that the fit did not use. [`bound_report`](@ref) says which parameters ended within `1e-3` of the width of their bounds from one of them, and [`fit_parameters`](@ref) warns when it happens: the data ask for more than the bounds allow, or the model is being forced to a compromise that a single parameter cannot give. Widen the bound to see which.
+
+Three keywords of [`fit_data`](@ref) steer the compromise, all of them acting on the loss and not on the search, so they work with both backends:
+
+| keyword | what it does | when |
+| --- | --- | --- |
+| `outliers = true` (or a `NamedTuple` of the keywords of [`find_outliers`](@ref)) | leaves out the points that the outlier detection marks, before the groups are made; `data.screening` keeps the results and `disputed = :drop` also leaves out the points that only one analysis questions | a wrong unit, a typing error, a sample that was not the compound |
+| `weights = :uncertainty` | each point counts as ``1/u^2`` (relative uncertainty at ``k = 2``), limited to a factor `weight_ratio = 100` around the median one and to `uncertainty_floor = 1e-4`; `missing_uncertainty = :median` (default), `:drop` or a number says what a point without uncertainty gets | the articles differ a lot in how well they measured |
+| `group_weights = Dict("Speed of sound" => 0.3)` | multiplies the loss of that property | a property that the equation reproduces badly and that should not decide the parameters |
+
+```julia
+data = fit_data(
+    selection, m;
+    property = ["Mass density", "Speed of sound"],
+    outliers = true,
+    weights = :uncertainty,
+    group_weights = Dict("Speed of sound" => 0.3),
+)
+```
+
+The weights of the points are normalized to a mean of one in each group, so they say which points count more and do not change the scale of the loss of the group. A Huber loss ([`HuberLoss`](@ref)) already makes a large deviation count linearly and not quadratically, but a single wrong point at 30 % still pulls with the force of thirty points at 1 %, which is what the outlier detection is for.
+
+### Balancing the properties automatically
+
+The multipliers of `group_weights` are a decision of yours. `balance = :auto` adds a second layer that the data decide, by reweighting the groups (a property in a phase) between rounds of the fit:
+
+```julia
+result = fit_parameters(problem; optimizer = OptimizationOptimJL.LBFGS(), balance = :auto)
+balance_report(result)          # the weight and the two parts of the scale of each group, round by round
+group_report(result)            # the final `weight` of each group in the first columns
+```
+
+The idea is the one of a fit with uncertainties: a group that is measured with a small uncertainty and that the model reproduces well says more about the parameters than one that is noisy or that the model cannot reach. The scale of a group is ``\sigma^2 = u^2 + s^2``, and its weight ``1/\sigma^2`` (over the geometric mean of the groups):
+
+- ``u`` is the **standard uncertainty of the measurements**: the median relative uncertainty of the group over ``k = 2``. It is relative, so the 3 % of a heat capacity and the 0.05 % of a density are on the same footing, whatever the unit and the order of magnitude of the property.
+- ``s`` is **how far the model is from the data**: ``1.4826`` times the median of ``|\ln(\text{calculated}/\text{measured})|``. The median does not care about a few outliers, the logarithm treats ``+20\%`` and ``-20\%`` alike, and the absolute value (not the spread around the median) keeps an offset of the model, which is what a model that is wrong in a property looks like. A group with fewer than 10 points has no ``s`` (a handful of numbers does not estimate it) and is weighted by its measurement uncertainty alone.
+- The groups that you weight with `group_weights` stay on top: the balance multiplies your weight, it does not replace it.
+
+The risk of this kind of weighting is a feedback: a property that the model fits well gets more weight and is fitted better still, and a bad first guess could make a group look good or bad for no reason. Four safeguards are built in, and each one is a keyword:
+
+| safeguard | what it does | keyword |
+| --- | --- | --- |
+| warm start | round 0 is the fit without the balance; the scales are estimated at parameters that are already reasonable | `balance_rounds = 3` rounds after it |
+| damping | the new weight is mixed with the old one in the logarithm, so that a group does not jump from 1 to its target in one round | `balance_damping = 0.5` (`1` takes the target whole) |
+| a cap on the ratio | the weights of two groups are at most `balance_ratio` apart | `:auto` is ``10^4``; `10` allows the best group to count at most ten times the worst |
+| a floor on the scale | ``\sigma`` is never below 0.01 % | fixed |
+
+The balance has a cost: it is the properties that the model fits best that dominate, and a property that the model describes badly counts less, which can hide a deficiency of the model that the plain sum would show. Compare `group_report` with and without it, and look at `balance_report`: a group whose weight falls at every round is one that the model cannot describe.
+
+### Following a fit: the history, the scale of the parameters and the search
+
+The `:optimization` backend records what the solver does at each iteration, in `result.history` (a [`FitHistory`](@ref)), and [`plot_history`](@ref) draws it:
+
+```julia
+result = fit_parameters(problem; optimizer = OptimizationOptimJL.LBFGS(), balance = :auto)
+plot_history(result)
+```
+
+The figure has the loss of the training points (and of the validation points, when there are), the norm of the gradient, the step of the line search, the loss of each group, the parameters as a fraction of their final value and the weights of the groups in each round. How to read it:
+
+| what you see | what it means | what to do |
+| --- | --- | --- |
+| loss flat, gradient going to zero | a converged minimum | nothing |
+| loss flat, gradient **not** going to zero, step shrinking | the search is stuck (a curved valley, a quasi-Newton memory gone bad) | `stagnation`, `restarts`, `fallback` |
+| validation loss rising while the training loss falls | overfitting | `keep_best = :validation`, `patience` |
+| a parameter that keeps moving while the loss is flat | the data do not determine it | fix it, or give it bounds |
+| the loss of one group rising while the total falls | the fit trades one property for another | `group_report`, `group_weights`, `balance = :auto` |
+
+Three things act on the search itself, and they are keywords of the `:optimization` backend:
+
+- `scale = :auto` (default) searches in ``\theta/s`` with ``s`` the size of each initial value. An equation of state has parameters of very different sizes (a segment number of 2, a dispersion energy of 250 K, a bond volume of ``10^{-2}``), and a quasi-Newton solver takes steps that are sensible for the large ones and ruinous for the small ones when they are not scaled. The same minimum is reached in the original parameters; the history shows the gradient of the scaled ones. For an empirical equation with tens or hundreds of coefficients the scale matters even more.
+- `keep_best = :validation` returns the iterate with the smallest validation loss, and `patience = 50` stops the search after that many iterations without a new best one: the early stopping of machine learning, for a model with many parameters that can learn the noise of the training points. They need validation points (`fit_data(...; split = (0.7, 0.3, 0.0))`).
+- `stagnation = (window = 25, tolerance = 1e-9)` finds a search that stopped progressing without declaring convergence: the loss fell by less than `tolerance` (relative) in the last `window` iterations. The search then **restarts** from where it is (`restarts = 2` times), which erases the memory of the steps that `LBFGS` keeps (the approximation of the inverse Hessian that a curved valley spoils), and then **changes solver** (`fallback = OptimizationOptimJL.NelderMead()`, with `bounds = false`) when the restarts do not help. This is a small polyalgorithm; the restarts and the change are marked in the figure.
+
+```julia
+result = fit_parameters(
+    problem;
+    optimizer = OptimizationOptimJL.LBFGS(),
+    balance = :auto,
+    keep_best = :validation,
+    stagnation = (window = 25, tolerance = 1e-9),
+    restarts = 2,
+)
+```

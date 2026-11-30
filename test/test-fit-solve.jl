@@ -153,3 +153,65 @@ end
         initial = [1.0],
     )
 end
+
+@testitem "group_report and bound_report: where the loss is and where the parameters stand" setup =
+    [TaitFixture] tags = [:unit] begin
+    using ThermophysicalDB, Optimization, OptimizationOptimJL, ForwardDiff
+    db = TaitFixture.tait_db()
+    truth = TaitFixture.TRUTH
+    data = fit_data(points(db), TaitFixture.build(truth); split = (0.7, 0.15, 0.15))
+    prob = FitProblem(data, TaitFixture.build, TaitFixture.space())
+    # At the truth every group has zero deviation.
+    report = group_report(prob, collect(values(truth)))
+    @test length(report) == 1
+    r = only(report)
+    @test r.property == "Mass density" && r.phase == "Liquid"
+    @test r.n == length(only(data.groups).ranges[1])
+    @test r.loss < 1.0e-20 && r.max_abs < 1.0e-9 && r.missing == 0
+    # Away from it the bias is signed and the mean absolute deviation is positive.
+    shifted = collect(values(truth))
+    shifted[1] *= 1.01                  # 1 % more density at the reference temperature
+    s = only(group_report(prob, shifted))
+    @test s.bias < 0 && s.mean_abs > 0 && s.max_abs >= s.mean_abs
+    @test s.loss > r.loss
+    # The validation subset is its own set of points; an empty one gives NaN.
+    v = only(group_report(prob, shifted; subset = :validation))
+    @test v.n == length(only(data.groups).ranges[2])
+    empty_data = fit_data(points(db), TaitFixture.build(truth); split = nothing)
+    empty_prob = FitProblem(empty_data, TaitFixture.build, TaitFixture.space())
+    @test isnan(only(group_report(empty_prob, shifted; subset = :test)).loss)
+    # A fit that ends with a parameter at a bound warns, and the report says which one.
+    tight = ParameterSpace(
+        a0 = (850.0, 700.0, 890.0),         # the truth, 900, is above the upper bound
+        a1 = truth.a1,
+        a2 = truth.a2,
+        b0 = truth.b0,
+        b1 = truth.b1,
+        b2 = truth.b2,
+        c = truth.c;
+        fixed = (:a1, :a2, :b0, :b1, :b2, :c),
+    )
+    tight_prob = FitProblem(data, TaitFixture.build, tight)
+    result = @test_logs (:warn, r"a0 \(upper bound") fit_parameters(
+        tight_prob;
+        optimizer = OptimizationOptimJL.LBFGS(),
+        maxiters = 200,
+    )
+    status = only(bound_report(result))
+    @test status.name == :a0 && status.status === :upper
+    @test group_report(result) isa Vector
+    # No warning when the parameters are inside, or when the bounds are not used.
+    free = fit_parameters(
+        FitProblem(data, TaitFixture.build, TaitFixture.space());
+        optimizer = OptimizationOptimJL.LBFGS(),
+        maxiters = 500,
+    )
+    @test all(r -> r.status === :inside, bound_report(free))
+    @test_logs min_level = Base.CoreLogging.Warn fit_parameters(
+        tight_prob;
+        optimizer = OptimizationOptimJL.NelderMead(),
+        ad = nothing,
+        bounds = false,
+        maxiters = 300,
+    )
+end

@@ -15,6 +15,11 @@ values in SI (`unit` is the unit of the data and `to_si` the factor from it to S
 in SI) and `reference` the number of the reference of each point
 (an index of `FitData.references`). The points are sorted by subset, and `ranges` holds the
 positions of the training, validation and test points. `scale` multiplies the loss of the group.
+`weights` multiplies the loss of each point (their mean in the group is 1: they say which point
+counts more, and the loss of the group stays on the same scale); it is empty when every point
+counts the same, see `weights` in [`fit_data`](@ref). `uncertainty` is the expanded relative
+uncertainty (`k = 2`, as a fraction of the value) of each point, `NaN` where the data give none; the
+automatic balance of the groups reads it (see `balance` in [`fit_parameters`](@ref)).
 """
 struct FitGroup{N}
     property::String
@@ -27,7 +32,54 @@ struct FitGroup{N}
     reference::Vector{Int32}
     ranges::NTuple{3,UnitRange{Int}}
     scale::Float64
+    weights::Vector{Float64}
+    uncertainty::Vector{Float64}
 end
+
+# A group without the weights of the points (every point counts the same) and, then, without
+# their uncertainties.
+FitGroup(property, phase, unit, to_si, args, conditions, y, reference, ranges, scale) =
+    FitGroup(
+        property,
+        phase,
+        unit,
+        to_si,
+        args,
+        conditions,
+        y,
+        reference,
+        ranges,
+        scale,
+        Float64[],
+        Float64[],
+    )
+
+FitGroup(
+    property,
+    phase,
+    unit,
+    to_si,
+    args,
+    conditions,
+    y,
+    reference,
+    ranges,
+    scale,
+    weights,
+) = FitGroup(
+    property,
+    phase,
+    unit,
+    to_si,
+    args,
+    conditions,
+    y,
+    reference,
+    ranges,
+    scale,
+    weights,
+    Float64[],
+)
 
 Base.length(g::FitGroup) = length(g.y)
 
@@ -52,7 +104,9 @@ groups. `references` names the reference of each point (`source|doi|year`); with
 reference, and empty otherwise. With
 `mean = true` the loss of a group is the mean over its points, so that every group counts the same
 whatever its number of points; with `false` it is the sum, and every point counts the same.
-`skipped` is the number of points left out because the value or a condition is missing.
+`skipped` is the number of points left out because the value or a condition is missing, and
+`screening` holds the [`OutlierResult`](@ref) of the outliers that `fit_data(...; outliers = ...)` left
+out (empty without it): `reasons(data.screening[1])` says why each point was excluded.
 """
 struct FitData
     groups::Vector{FitGroup}
@@ -61,7 +115,12 @@ struct FitData
     split_by::Symbol
     mean::Bool
     skipped::Int
+    screening::Vector{OutlierResult}
 end
+
+# Data without a screening of outliers.
+FitData(groups, references, reference_subset, split_by, mean, skipped) =
+    FitData(groups, references, reference_subset, split_by, mean, skipped, OutlierResult[])
 
 Base.length(d::FitData) = sum(length, d.groups; init = 0)
 
@@ -88,9 +147,14 @@ function Base.show(io::IO, d::FitData)
         npoints(d, :test),
         " test; ",
         length(d.references),
-        " references)",
+        " references",
+        isempty(d.screening) ? "" : string("; ", outliers_removed(d), " outliers left out"),
+        ")",
     )
 end
+
+"The number of points that the screening left out as outliers."
+outliers_removed(d::FitData) = sum(r -> length(r.outliers.rows), d.screening; init = 0)
 
 # The order of the references is the order of a hash of the seed and the reference, so that a
 # split is the same in every session and every version of Julia.
@@ -211,6 +275,29 @@ order; `shuffle = false` keeps the order of the selection. `group_weights` is
 `:mean` (the loss of each group is its mean over the points, so that a property with many points
 does not drown one with few), `:sum` (every point counts the same) or a dictionary of property
 names and multipliers of the group (the mean, times that number; 1 for those that are not in it).
+
+# Outliers and weights of the points
+
+A fit takes the points as they are, and a measurement that is far from all the others (a wrong
+unit, a typing error, a sample that was not the compound) pulls it a lot: a deviation of 30 %
+counts thirty times a deviation of 1 % even with [`HuberLoss`](@ref). Two keywords act on the points:
+
+  - `outliers = nothing` (default: every point is used). With `outliers = true`, or a `NamedTuple`
+    of the keywords of [`find_outliers`](@ref) (`outliers = (known_limits = Dict("Mass density" =>
+    (0, 2500)),)`), the outliers of the selection are left out before the groups are made, and
+    the results are kept in `data.screening` (see [`reasons`](@ref)). `disputed = :keep` (default)
+    keeps the points that only one analysis questions, `:drop` leaves them out too. The
+    selection must be one of the package (a database, a `points` result), not a table.
+  - `weights = :equal` (default) makes every point count the same. `weights = :uncertainty`
+    makes a point count as `1 / u^2`, with `u` the relative uncertainty of the point at `k = 2`
+    (`unc_k2 / |value|`): the loss of each point is multiplied by its weight, which is divided by
+    the mean of the group, so that the loss of a group stays on the same scale and only says which
+    points count more. A relative uncertainty below `uncertainty_floor` (default `1e-4`) counts as
+    `uncertainty_floor`, and the weights stay within a factor `weight_ratio` (default `100`) of
+    the median one, so that a single point with a very small uncertainty does not become the
+    fit. `missing_uncertainty` says what to do with a point that has no uncertainty:
+    `:median` (default) gives it the median weight of its group, `:drop` leaves it out, and a
+    number is the relative uncertainty to assume (`0.01` is 1 %).
 """
 function fit_data(
     source,
@@ -221,9 +308,34 @@ function fit_data(
     seed::Integer = 1,
     shuffle::Bool = true,
     group_weights = :mean,
+    outliers = nothing,
+    disputed::Symbol = :keep,
+    weights = :equal,
+    missing_uncertainty = :median,
+    uncertainty_floor::Real = 1.0e-4,
+    weight_ratio::Real = 100.0,
     kwargs...,
 )
-    d = plotdata(source; kwargs...)
+    disputed in (:keep, :drop) ||
+        throw(ArgumentError("disputed is :keep or :drop, got $(repr(disputed))"))
+    weights in (:equal, :uncertainty) ||
+        throw(ArgumentError("weights is :equal or :uncertainty, got $(repr(weights))"))
+    (missing_uncertainty in (:median, :drop) || missing_uncertainty isa Real) || throw(
+        ArgumentError(
+            "missing_uncertainty is :median, :drop or a relative uncertainty, got $(repr(missing_uncertainty))",
+        ),
+    )
+    uncertainty_floor > 0 || throw(ArgumentError("uncertainty_floor must be positive"))
+    weight_ratio >= 1 || throw(ArgumentError("weight_ratio must be at least 1"))
+    screening = OutlierResult[]
+    d = if outliers === nothing
+        plotdata(source; kwargs...)
+    else
+        selection, screening = screen_outliers(source, outliers, disputed; kwargs...)
+        plotdata(selection; (k => v for (k, v) in kwargs if k in PLOTDATA_KEYS)...)
+    end
+    weighted = weights === :uncertainty
+    uncertainty_column = column(d, :unc_k2)
     names = if property === nothing
         known = filter(n -> supports_property(model, n), properties(d))
         isempty(known) && throw(
@@ -276,8 +388,12 @@ function fit_data(
                 "the data have no points of $(repr(name)); they have $(join(repr.(properties(d)), ", "))",
             ),
         )
+        needs_uncertainty = weighted && missing_uncertainty === :drop
         usable = filter(
-            i -> isfinite(value_column[i]) && all(c -> isfinite(c[i]), columns),
+            i ->
+                isfinite(value_column[i]) &&
+                all(c -> isfinite(c[i]), columns) &&
+                (!needs_uncertainty || positive_finite(uncertainty_column[i])),
             in_property,
         )
         skipped += length(in_property) - length(usable)
@@ -350,6 +466,17 @@ function fit_data(
             end
         end
         to_si = unit_si_factor(unit_column[rows[1]])
+        point_weights = if weighted
+            uncertainty_weights(
+                uncertainty_column[rows],
+                value_column[rows],
+                missing_uncertainty,
+                Float64(uncertainty_floor),
+                Float64(weight_ratio),
+            )
+        else
+            Float64[]
+        end
         push!(
             groups,
             FitGroup(
@@ -363,10 +490,105 @@ function fit_data(
                 reference_of[rows],
                 ranges,
                 get(multipliers, name, 1.0),
+                point_weights,
+                relative_uncertainty(uncertainty_column[rows], value_column[rows]),
             ),
         )
     end
-    return FitData(groups, reference_keys, subset_of, split_by, mean, skipped)
+    return FitData(groups, reference_keys, subset_of, split_by, mean, skipped, screening)
+end
+
+positive_finite(x) = isfinite(x) && x > 0
+
+# The keywords of `plotdata` itself (the others select the points).
+const PLOTDATA_KEYS = (:unit, :temperature_unit, :pressure_unit, :sortby, :this_work)
+
+# The selection without the outliers: the points of `source` that `kwargs` select, screened with
+# `find_outliers`. A database has one part for each dataset, and each part is screened by itself.
+function screen_outliers(source, options, disputed::Symbol; kwargs...)
+    opts = if options === true
+        (;)
+    elseif options isa NamedTuple
+        options
+    elseif options isa AbstractDict
+        NamedTuple(Symbol(k) => v for (k, v) in options)
+    else
+        throw(
+            ArgumentError(
+                "outliers is `true` or the keywords of `find_outliers` as a NamedTuple, got $(repr(options))",
+            ),
+        )
+    end
+    source isa Union{PlotData,PointTable} && throw(
+        ArgumentError(
+            "the outliers are found in a selection of the database (`points(...)`), not in a table of points",
+        ),
+    )
+    selectors = (k => v for (k, v) in kwargs if !(k in PLOTDATA_KEYS))
+    selection = if source isa Dataset
+        DataView(source)
+    elseif isempty(selectors)
+        source
+    else
+        points(source; selectors...)
+    end
+    results = OutlierResult[]
+    keep(result) = begin
+        push!(results, result)
+        mask =
+            disputed === :keep ? result.category .!= OUTLIER : result.category .== KEPT
+        DataView(result.input.dataset, result.input.rows[mask])
+    end
+    screened = if selection isa DataView
+        keep(find_outliers(selection; opts...))
+    elseif selection isa DatabaseView
+        parts = [keep(find_outliers(part; opts...)) for part in selection.parts]
+        DatabaseView(selection.database, selection.index, parts, selection.repeats)
+    else
+        throw(
+            ArgumentError(
+                "the outliers are found in a selection of the package, got a $(typeof(selection))",
+            ),
+        )
+    end
+    return screened, results
+end
+
+# The relative uncertainty of each point (the expanded one of the table over the value), `NaN`
+# where the table gives none.
+relative_uncertainty(unc::AbstractVector{Float64}, value::AbstractVector{Float64}) = [
+    positive_finite(unc[i]) && value[i] != 0 ? unc[i] / abs(value[i]) : NaN for
+    i in eachindex(unc)
+]
+
+# The weight of each point, `1 / u^2` with `u` its relative uncertainty (at least `floor`):
+# the points without an uncertainty take the median weight (`:median`) or the weight of the
+# relative uncertainty `missing_uncertainty`; the weights stay within a factor `ratio` of the median
+# and their mean is 1.
+function uncertainty_weights(
+    unc::AbstractVector{Float64},
+    value::AbstractVector{Float64},
+    missing_uncertainty,
+    floor::Float64,
+    ratio::Float64,
+)
+    n = length(unc)
+    relative = relative_uncertainty(unc, value)
+    known = filter(isfinite, relative)
+    isempty(known) && missing_uncertainty isa Symbol && return ones(n)
+    w = [isfinite(u) ? 1 / max(u, floor)^2 : NaN for u in relative]
+    middle = isempty(known) ? NaN : median!(filter(isfinite, w))
+    fill_in = if missing_uncertainty isa Real
+        1 / max(Float64(missing_uncertainty), floor)^2
+    else
+        middle
+    end
+    for i = 1:n
+        isfinite(w[i]) || (w[i] = fill_in)
+    end
+    centre = median!(copy(w))
+    clamp!(w, centre / ratio, centre * ratio)
+    return w ./ (sum(w) / n)
 end
 
 # ----------------------------------------------------------------------------------
@@ -457,6 +679,7 @@ function group_loss(
     penalty::Real,
     mean::Bool,
     ::Type{T},
+    balance::Real = 1.0,
 ) where {T}
     n = length(range)
     n == 0 && return zero(T)
@@ -464,12 +687,15 @@ function group_loss(
     factor = unit_factor(spec)
     kind, alpha, epsilon = spec.kind, spec.alpha, spec.epsilon
     total = zero(T)
+    w = g.weights
+    weighted = !isempty(w)
     @inbounds for i = 1:n
         r = factor * deviation_value(kind, g.y[range[i]], calc[i], alpha, epsilon)
         spec.absolute_value && (r = abs(r))
-        total += loss_value(loss, isnan(r) ? T(penalty) : r)
+        term = loss_value(loss, isnan(r) ? T(penalty) : r)
+        total += weighted ? w[range[i]] * term : term
     end
-    return g.scale * (mean ? total / n : total)
+    return balance * g.scale * (mean ? total / n : total)
 end
 
 """
@@ -477,7 +703,8 @@ end
              penalty = 1e3, T = Float64) -> T
 
 The loss of `model` on the points of `subset` of `data`: the sum over the groups of the loss of
-each group (its mean or its sum, see [`fit_data`](@ref)) times its multiplier. A point where the
+each group (its mean or its sum, see [`fit_data`](@ref)) times its multiplier (and, when `balance`
+has one number for each group, times that: the automatic balance of [`fit_parameters`](@ref)). A point where the
 model gives no value (a `NaN`) counts as a deviation of `penalty`, so that a search is pushed
 away from the parameters where the model is not defined, instead of stopping at a `NaN`. `T` is the
 element type of the values of the model: give the one of the parameters (a dual number) to
@@ -491,12 +718,13 @@ function fit_loss(
     deviation::DeviationSpec = DeviationSpec(),
     penalty::Real = 1.0e3,
     T::Type = Float64,
+    balance::AbstractVector{<:Real} = Float64[],
 )
     npoints(data, subset) > 0 || throw(
         ArgumentError("there are no points in the subset $(repr(subset)) of the data"),
     )
     total = zero(T)
-    for g in data.groups
+    for (i, g) in enumerate(data.groups)
         total += group_loss(
             g,
             model,
@@ -506,6 +734,7 @@ function fit_loss(
             penalty,
             data.mean,
             T,
+            isempty(balance) ? 1.0 : balance[i],
         )
     end
     return total
