@@ -135,6 +135,14 @@ end
         maxiters = 50,
     )
     @test again.losses.train <= result.losses.train + 1.0e-12
+    # A solver that needs the Hessian gets a second-order type by itself (no warning of Optimization).
+    newton = @test_logs min_level = Base.CoreLogging.Warn fit_parameters(
+        prob;
+        optimizer = OptimizationOptimJL.Newton(),
+        bounds = false,
+        maxiters = 200,
+    )
+    @test newton.losses.train < 1.0e-8
     # Errors.
     @test_throws ArgumentError fit_parameters(prob)
     @test_throws DimensionMismatch fit_parameters(

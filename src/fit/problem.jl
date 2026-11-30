@@ -120,14 +120,26 @@ _free(values::NTuple, s::ParameterSpace) =
 
 """
     free_initial(space) -> Vector{Float64}
-    free_lower(space) -> Vector{Float64}
-    free_upper(space) -> Vector{Float64}
 
-The initial values and the bounds of the free parameters, as the vectors that an optimizer takes
-(`-Inf` and `Inf` for a parameter without a bound).
+The initial values of the free parameters, as the vector that an optimizer starts from (the
+order is that of [`free_names`](@ref)).
 """
 free_initial(s::ParameterSpace) = _free(s.initial, s)
+
+"""
+    free_lower(space) -> Vector{Float64}
+
+The lower bounds of the free parameters (`-Inf` for a parameter without a lower bound), in the
+order of [`free_names`](@ref).
+"""
 free_lower(s::ParameterSpace) = _free(s.lower, s)
+
+"""
+    free_upper(space) -> Vector{Float64}
+
+The upper bounds of the free parameters (`Inf` for a parameter without an upper bound), in the
+order of [`free_names`](@ref).
+"""
 free_upper(s::ParameterSpace) = _free(s.upper, s)
 
 """
@@ -302,20 +314,25 @@ Base.show(io::IO, r::FitResult) =
     print(io, "FitResult(", r.retcode, ", ", r.parameters, ")")
 
 """
-    fit_parameters(problem; optimizer, ad = AutoForwardDiff(), subset = :train, bounds = true,
+    fit_parameters(problem; optimizer, ad = :auto, subset = :train, bounds = true,
                    initial = nothing, maxiters = 1000, kwargs...) -> FitResult
 
 Fit the free parameters of `problem` ([`FitProblem`](@ref)) by minimizing [`objective`](@ref) on
 the points of `subset` with `optimizer`, a solver of [Optimization.jl](https://docs.sciml.ai/Optimization/stable/).
 This method is added by the package extension that is loaded with `using Optimization`; the
 solver comes from a package of its own (`using OptimizationOptimJL` for `LBFGS()`, `BFGS()`,
-`NelderMead()`, ...; `OptimizationBBO` and `OptimizationMetaheuristics` for the heuristic ones).
+`IPNewton()`, `Newton()`, `NelderMead()`, ...; `OptimizationBBO` and `OptimizationMetaheuristics`
+for the heuristic ones).
 
-`ad` is the differentiation that gradient-based solvers use through the whole model
-(`AutoForwardDiff()`, which needs `using ForwardDiff`, is the default; with a derivative-free
-solver pass `ad = nothing`). `bounds = false` leaves the bounds of the [`ParameterSpace`](@ref)
-out, which the derivative-free `NelderMead()` needs: it is wrapped by a box method that needs
-gradients when bounds are given. `initial` replaces the initial values of the free parameters;
-other keywords go to `Optimization.solve`.
+`ad` is the automatic differentiation through the whole model. With `ad = :auto` (default) it
+follows from what the solver requires: none for a derivative-free solver, `AutoForwardDiff()`
+(needs `using ForwardDiff`) for a solver of gradient, and for a solver that needs the Hessian
+(`Newton()`, `NewtonTrustRegion()`, `IPNewton()`) a second-order type, forward over forward
+(`DifferentiationInterface.SecondOrder(AutoForwardDiff(), AutoForwardDiff())`). A first-order type
+given as `ad` is wrapped the same way when the solver needs the Hessian; a second-order type
+(for example forward over reverse, for many parameters) is used as it is; `ad = nothing` uses
+no differentiation. `bounds = false` leaves the bounds of the [`ParameterSpace`](@ref) out,
+which the derivative-free `NelderMead()` and the plain `Newton()` need. `initial` replaces the
+initial values of the free parameters; other keywords go to `Optimization.solve`.
 """
 function fit_parameters end
