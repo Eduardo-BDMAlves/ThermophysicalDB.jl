@@ -107,6 +107,7 @@ include("database/remove.jl")
 include("database/conflicts.jl")
 include("database/edit.jl")
 include("database/template.jl")
+include("fit/model.jl")
 include("plots/symbols_table.jl")
 include("plots/labels.jl")
 include("plots/deviation.jl")
@@ -119,9 +120,37 @@ include("plots/builders.jl")
 include("plots/vle.jl")
 include("plots/extra.jl")
 include("plots/api.jl")
+include("fit/data.jl")
+include("fit/problem.jl")
 include("precompile.jl")
 
-export COMPOSITION_SCALES,
+export AbstractLoss,
+    AbstractModel,
+    FitData,
+    FitGroup,
+    FitProblem,
+    FitResult,
+    fit_parameters,
+    ParameterSpace,
+    HuberLoss,
+    SquaredLoss,
+    fit_data,
+    fit_loss,
+    build_model,
+    fit_residuals,
+    free_initial,
+    free_lower,
+    free_names,
+    free_upper,
+    objective,
+    parameter_values,
+    subset_losses,
+    split_by_reference,
+    FunctionModel,
+    evaluate,
+    evaluate!,
+    model_args,
+    COMPOSITION_SCALES,
     Database,
     DatabaseView,
     DuplicateReport,

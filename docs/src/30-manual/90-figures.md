@@ -28,7 +28,7 @@ Every figure of this page is also in the [gallery](@ref figure_gallery), drawn w
 
 ## Data and a model
 
-[`plotdata`](@ref) prepares the points once, with the units that the axes will show, and every figure takes it. The model here is the formula of Kell for the density of water at 1 atm (``t`` in °C), so that nothing else has to be installed; a model is a function of the conditions in SI, `model(p, T)` (`p` in Pa, `T` in K), that returns the value in the unit of the data. Clapeyron.jl models are used the same way.
+[`plotdata`](@ref) prepares the points once, with the units that the axes will show, and every figure takes it. The model here is the formula of Kell for the density of water at 1 atm (``t`` in °C), so that nothing else has to be installed; a model is a function of the conditions in SI, `model(p, T)` (`p` in Pa, `T` in K), that returns the value in SI as well (kg/m³ here; the figure converts it to the unit of the points). Clapeyron.jl models are used the same way.
 
 ```@example figures
 db = database(progress = false)

@@ -240,6 +240,45 @@ deviation
 DeviationSpec
 ```
 
+## Models
+
+```@docs
+AbstractModel
+FunctionModel
+evaluate
+evaluate!
+model_args
+```
+
+### Data and loss of a fit
+
+```@docs
+fit_data
+FitData
+FitGroup
+split_by_reference
+AbstractLoss
+SquaredLoss
+HuberLoss
+fit_loss
+fit_residuals
+```
+
+### Parameters and problem of a fit
+
+```@docs
+ParameterSpace
+free_names
+free_initial
+free_lower
+free_upper
+parameter_values
+FitProblem
+build_model
+objective
+subset_losses
+```
+
 ## Detecting outliers
 
 ```@docs
@@ -265,4 +304,11 @@ These docstrings document the implementation. They are not part of the public in
 Modules = [ThermophysicalDB]
 Public = false
 Filter = x -> !any(y -> x === y, (ThermophysicalDB.Dataset, ThermophysicalDB.TemplateData, ThermophysicalDB.TemplateExperiment, ThermophysicalDB.CompoundMatches, ThermophysicalDB.CompoundLinks, ThermophysicalDB.CompoundRecords, ThermophysicalDB.PubChemError, ThermophysicalDB.ExportReport, ThermophysicalDB.ReferenceSummary, ThermophysicalDB.BibtexReport, ThermophysicalDB.OutlierResult, ThermophysicalDB.Registry, ThermophysicalDB.Catalog, ThermophysicalDB.loaded_tables, ThermophysicalDB.LAZY_FIELDS, Base.union, Base.intersect, Base.setdiff, Base.sort, Base.sort!, Base.sortperm))
+```
+
+### Running a fit
+
+```@docs
+FitResult
+fit_parameters
 ```

@@ -208,24 +208,64 @@ end
 The values that `model` gives at the conditions of the points: `model(args...)` for each point,
 with `:temperature` in kelvin, `:pressure` in pascal and `:x1`, `:x2`, `:x3` as they are in the
 table (`model(p, T)` is the default; `args = (:temperature,)` is `model(T)` for a property on
-the saturation line, `(:temperature, :x1)` is `model(T, x)`). It must return the value in the
-unit of the points. The values are kept in the data: the same model with the same arguments
-runs once. A `DomainError` is a `NaN` (a model that is not defined at a point), any other error
+the saturation line, `(:temperature, :x1)` is `model(T, x)`). It must return the value in SI
+(kg/m3, Pa, ...): the values are converted to the unit of the points here. The values are kept in the data: the same model with the same arguments
+runs once. A model of type [`AbstractModel`](@ref) is evaluated for all the points at once with
+[`evaluate!`](@ref), by phase, and the data must have one property. A `DomainError` is a `NaN` (a model that is not defined at a point), any other error
 goes up.
 """
 function model_values(d::PlotData, model; args::Tuple = (:pressure, :temperature))
     return get!(d.cache, (model, args)) do
         columns = map(a -> conditions_si(d, a), args)
         out = Vector{Float64}(undef, length(d))
-        for i in eachindex(out)
-            out[i] = try
-                Float64(model(map(c -> c[i], columns)...))
-            catch err
-                err isa DomainError ? NaN : rethrow()
+        if model isa AbstractModel
+            evaluate_points!(out, d, model, columns)
+        else
+            for i in eachindex(out)
+                out[i] = try
+                    Float64(model(map(c -> c[i], columns)...))
+                catch err
+                    err isa DomainError ? NaN : rethrow()
+                end
             end
         end
-        out
+        from_si!(out, d)
     end
+end
+
+# The values of a model, which are in SI, in the unit of each point.
+function from_si!(out::Vector{Float64}, d::PlotData)
+    units = column(d, :unit)
+    isempty(units) && return out
+    if allequal(units)
+        factor = unit_si_factor(units[1])
+        factor == 1.0 || (out ./= factor)
+    else
+        factors = Dict{String,Float64}()
+        for i in eachindex(out)
+            out[i] /= get!(() -> unit_si_factor(units[i]), factors, units[i])
+        end
+    end
+    return out
+end
+
+# The values of a model of type `AbstractModel` at the points of the data, which are of one
+# property; the points of each phase are evaluated together, since a model may have a root for
+# each phase.
+function evaluate_points!(out::Vector{Float64}, d::PlotData, model::AbstractModel, columns)
+    property = only_property(d)
+    phases = column(d, :phase)
+    kinds = unique(phases)
+    if length(kinds) == 1
+        return evaluate!(out, model, property, columns; phase = kinds[1])
+    end
+    for phase in kinds
+        rows = findall(==(phase), phases)
+        part = Vector{Float64}(undef, length(rows))
+        evaluate!(part, model, property, map(c -> c[rows], columns); phase)
+        out[rows] .= part
+    end
+    return out
 end
 
 # The calculated values of the figure: those of `model`, or the ones given to `plotdata`.

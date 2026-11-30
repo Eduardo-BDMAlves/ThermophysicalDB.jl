@@ -1,0 +1,162 @@
+# Models that give calculated values at the conditions of the points: the first layer of the
+# fits. The core knows no equation of state; a package that has models (Clapeyron, ...) adds
+# methods of `evaluate` and `evaluate!` in an extension.
+
+"""
+    AbstractModel
+
+A model that calculates properties at given conditions. A model type adds methods of
+[`evaluate`](@ref) (one point), or of [`evaluate!`](@ref) (many points at once, the one that the
+figures and the fits call), for the properties it knows, and says in [`model_args`](@ref) which
+conditions each property takes. **A model works in SI**: conditions in kelvin, pascal and
+(mole fractions), and values in the coherent SI unit of the property (kg/m3, Pa, J/(kg K), ...);
+the figures and the fits convert from and to the units of the data. A plain function is also
+accepted by the figures; wrap it in a [`FunctionModel`](@ref) to give it a name for a property.
+"""
+abstract type AbstractModel end
+
+# The conditions a property takes when nothing says otherwise: `f(p, T)`.
+const DEFAULT_MODEL_ARGS = (:pressure, :temperature)
+
+"""
+    model_args(model, property) -> Tuple{Vararg{Symbol}}
+
+The conditions that `model` takes for `property`, in the order of the arguments of
+[`evaluate`](@ref): `(:pressure, :temperature)` (the default, a property of one phase),
+`(:temperature,)` (a property on the saturation line) or `(:temperature, :x1)` (an equilibrium of a
+mixture). Temperature is in kelvin and pressure in pascal.
+"""
+model_args(::AbstractModel, ::AbstractString) = DEFAULT_MODEL_ARGS
+
+"""
+    evaluate(model, property, args...; phase = "") -> Real
+
+The value of `property` that `model` gives at one point, in SI (see [`model_args`](@ref) for
+the arguments). `phase` is the phase of the point, as the data give
+it, for the models that have a root for each phase (the liquid and the vapour volume of an
+equation of state).
+
+A model type defines this method, or [`evaluate!`](@ref), or both.
+"""
+function evaluate(
+    model::AbstractModel,
+    property::AbstractString,
+    args...;
+    phase::AbstractString = "",
+)
+    throw(
+        ArgumentError(
+            "the model of type $(typeof(model)) gives no value of $(repr(property)): it defines no `evaluate` method for it",
+        ),
+    )
+end
+
+"""
+    evaluate!(out, model, property, args::Tuple; phase = "") -> out
+
+The values of `property` that `model` gives at many points: `args` is a tuple with one vector of
+conditions for each argument (see [`model_args`](@ref)), and the result, in SI, is written in `out`. The
+default calls [`evaluate`](@ref) for each point, and a point where the model is not defined (a
+`DomainError`) is a `NaN`; any other error goes up. A model type that can do better (reuse the
+work of points with the same temperature, or use threads) defines its own method.
+"""
+function evaluate!(
+    out::AbstractVector,
+    model::AbstractModel,
+    property::AbstractString,
+    args::Tuple;
+    phase::AbstractString = "",
+)
+    return apply_pointwise!(out, (c...) -> evaluate(model, property, c...; phase), args)
+end
+
+# The values of `f` at the points; `f` is an argument so that the loop is compiled for it.
+function apply_pointwise!(out::AbstractVector, f::F, args::Tuple) where {F}
+    n = length(out)
+    all(c -> length(c) == n, args) || throw(
+        DimensionMismatch(
+            "the conditions have $(join(map(length, args), ", ")) values and the output has $n",
+        ),
+    )
+    nan = convert(eltype(out), NaN)
+    @inbounds for i in eachindex(out)
+        out[i] = try
+            f(map(c -> c[i], args)...)
+        catch err
+            err isa DomainError ? nan : rethrow()
+        end
+    end
+    return out
+end
+
+"""
+    FunctionModel(f; args = (:pressure, :temperature))
+    FunctionModel("Mass density" => f, "Heat capacity at constant pressure" => (g, (:temperature,)); args)
+
+A model made of functions. With one function `f`, it is the model of every property, called as
+`f(p, T)` (pressure in pascal, temperature in kelvin) or with the conditions that `args` names.
+With pairs, each property has its own function, or a pair `(function, args)` when its conditions
+are not the default ones; this is the way to give a model of several properties to a fit.
+"""
+struct FunctionModel{F} <: AbstractModel
+    default::F
+    default_args::Tuple{Vararg{Symbol}}
+    by_property::Dict{String,Tuple{Any,Tuple{Vararg{Symbol}}}}
+end
+
+FunctionModel(f::Function; args = DEFAULT_MODEL_ARGS) = FunctionModel{typeof(f)}(
+    f,
+    Tuple(Symbol.(args)),
+    Dict{String,Tuple{Any,Tuple{Vararg{Symbol}}}}(),
+)
+
+function FunctionModel(first::Pair, rest::Pair...; args = DEFAULT_MODEL_ARGS)
+    by_property = Dict{String,Tuple{Any,Tuple{Vararg{Symbol}}}}()
+    for (property, spec) in (first, rest...)
+        f, a =
+            spec isa Tuple ? (spec[1], Tuple(Symbol.(spec[2]))) :
+            (spec, Tuple(Symbol.(args)))
+        by_property[String(property)] = (f, a)
+    end
+    return FunctionModel{Nothing}(nothing, Tuple(Symbol.(args)), by_property)
+end
+
+function function_of(m::FunctionModel, property::AbstractString)
+    haskey(m.by_property, property) && return m.by_property[property]
+    m.default === nothing && throw(
+        ArgumentError(
+            "the model has functions for $(join(repr.(sort!(collect(keys(m.by_property)))), ", ")), not for $(repr(property))",
+        ),
+    )
+    return (m.default, m.default_args)
+end
+
+model_args(m::FunctionModel, property::AbstractString) = function_of(m, property)[2]
+
+evaluate(m::FunctionModel, property::AbstractString, args...; phase::AbstractString = "") =
+    function_of(m, property)[1](args...)
+
+evaluate!(
+    out::AbstractVector,
+    m::FunctionModel,
+    property::AbstractString,
+    args::Tuple;
+    phase::AbstractString = "",
+) = apply_pointwise!(out, function_of(m, property)[1], args)
+
+# The factor that takes a value written in `unit` to the coherent SI unit of its dimension
+# (1000 for "kPa" or "g/cm3", 1e-3 for "mPa s").
+function unit_si_factor(unit::AbstractString)
+    isempty(unit) && return 1.0
+    parsed = try
+        parse_exact_unit(unit)
+    catch err
+        err isa ArgumentError || rethrow()
+        throw(
+            ArgumentError(
+                "cannot convert the unit $(repr(unit)) of the data to SI: $(err.msg)",
+            ),
+        )
+    end
+    return exact_float(parsed.scale)
+end
