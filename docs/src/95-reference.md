@@ -279,6 +279,17 @@ objective
 subset_losses
 ```
 
+### Equations of state as models
+
+```@docs
+ClapeyronModel
+PropertySpec
+register_property!
+register_derived!
+registered_properties
+property_spec
+```
+
 ## Detecting outliers
 
 ```@docs

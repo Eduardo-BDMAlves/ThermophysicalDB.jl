@@ -29,6 +29,16 @@ mixture). Temperature is in kelvin and pressure in pascal.
 model_args(::AbstractModel, ::AbstractString) = DEFAULT_MODEL_ARGS
 
 """
+    supports_property(model, property) -> Bool
+
+Whether `model` can give `property`. [`fit_data`](@ref) uses it to keep, when no `property` is
+given, only the properties of the data that the model knows. The default is `true` (a model
+that does not know a property fails when it is asked for it); a model type with a list of
+properties, such as [`ClapeyronModel`](@ref), answers for it.
+"""
+supports_property(::AbstractModel, ::AbstractString) = true
+
+"""
     evaluate(model, property, args...; phase = "") -> Real
 
 The value of `property` that `model` gives at one point, in SI (see [`model_args`](@ref) for

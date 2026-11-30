@@ -108,6 +108,7 @@ include("database/conflicts.jl")
 include("database/edit.jl")
 include("database/template.jl")
 include("fit/model.jl")
+include("fit/eos.jl")
 include("plots/symbols_table.jl")
 include("plots/labels.jl")
 include("plots/deviation.jl")
@@ -129,7 +130,13 @@ export AbstractLoss,
     FitData,
     FitGroup,
     FitProblem,
+    ClapeyronModel,
     FitResult,
+    PropertySpec,
+    property_spec,
+    register_derived!,
+    register_property!,
+    registered_properties,
     fit_parameters,
     ParameterSpace,
     HuberLoss,
@@ -150,6 +157,7 @@ export AbstractLoss,
     evaluate,
     evaluate!,
     model_args,
+    supports_property,
     COMPOSITION_SCALES,
     Database,
     DatabaseView,

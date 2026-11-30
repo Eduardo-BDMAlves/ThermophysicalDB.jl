@@ -1,6 +1,7 @@
 [deps]
 Aqua = "4c88cf16-eb10-579e-8560-4a9242c79595"
 CairoMakie = "13f3f980-e62b-5c42-98c6-ff1f3baf88f0"
+Clapeyron = "7c7805af-46cc-48c9-995b-ed0ed2dc909a"
 JET = "c3a54625-cd67-489e-a8e7-0a5a0ff4e31b"
 CodeComplexity = "6a833b0f-2137-4092-987b-66bce4e6b438"
 CodecZlib = "944b1d66-785c-5afd-91f1-9de20f533193"

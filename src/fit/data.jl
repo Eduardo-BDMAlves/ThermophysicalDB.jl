@@ -225,7 +225,13 @@ function fit_data(
 )
     d = plotdata(source; kwargs...)
     names = if property === nothing
-        properties(d)
+        known = filter(n -> supports_property(model, n), properties(d))
+        isempty(known) && throw(
+            ArgumentError(
+                "the model gives none of the properties of the data: $(join(repr.(properties(d)), ", "))",
+            ),
+        )
+        known
     else
         property isa AbstractString ? [String(property)] : collect(String, property)
     end
