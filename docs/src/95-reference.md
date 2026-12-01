@@ -334,4 +334,14 @@ group_scales
 with_balance
 FitHistory
 point_loss
+critical_constants
+CriticalConstants
+CriticalValue
+weighted_mean
+default_parameters
+fit_families
+compare_fits
+FitComparison
+fitted_models
+fitted_names
 ```

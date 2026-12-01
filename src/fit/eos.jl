@@ -213,7 +213,50 @@ struct ClapeyronRecipe{T<:ClapeyronModel,E}
     template::T
     estimation::E
     names::Tuple{Vararg{Symbol}}
+    # The parameters that sit in a submodel (the acentric factor of the alpha function, the
+    # critical volume of the translation), which Clapeyron's estimation cannot reach: each is
+    # the name of the parameter with its path in the model. They come last in `names`.
+    own::Vector{Pair{Symbol,Tuple{Symbol,Symbol}}}
 end
+
+ClapeyronRecipe(template, estimation, names) =
+    ClapeyronRecipe(template, estimation, names, Pair{Symbol,Tuple{Symbol,Symbol}}[])
 
 Base.show(io::IO, r::ClapeyronRecipe) =
     print(io, "ClapeyronRecipe(", r.template, ", ", r.names, ")")
+
+"""
+    differentiation_hint(build) -> Symbol
+
+The automatic differentiation that the function `build` of a [`FitProblem`](@ref) can go
+through: `:forward` (dual numbers of ForwardDiff, the default) or `:finite` when the model cannot
+carry dual numbers (the parameters of the CPA of Clapeyron have a fixed `Float64` type). The
+`:optimization` backend takes it when `ad = :auto`.
+"""
+differentiation_hint(build) = :forward
+
+"""
+    default_parameters(model; critical = nothing, free_critical = false, spread = 0.5, free = ())
+
+The parameters to fit of an equation of state, as a `NamedTuple` `(; parameters, fixed)` to give
+to `FitProblem(data, model, parameters; fixed)`; the methods are added by the extension of
+Clapeyron for each family of equations:
+
+  - SAFT (PC-SAFT, SAFT-VR Mie, ...): the segment number, the diameter (in angstrom), the energy
+    and, when the substance associates, the association energy and volume; `critical` is not a
+    parameter of these equations, give the critical point to the fit as data instead.
+  - CPA: `a`, `b`, `c1` and the association parameters of the substance; `Tc` of the alpha
+    function is fixed at the critical temperature of `critical`.
+  - Cubic (PR, SRK, ...): `Tc` and `Pc`, fixed at the values of `critical` when it is given (the
+    equation is built on them), and the acentric factor of the alpha function and, when the
+    equation has a Peneloux translation, the critical volume that sets its shift. The last two are
+    set by this package and not by Clapeyron (see `FitProblem`); the optimizer differentiates them
+    by finite differences.
+
+`critical` is a [`CriticalConstants`](@ref) (from [`critical_constants`](@ref)); with
+`free_critical = true` the critical constants start at its values but are fitted. `spread` is the
+width of the bounds around the initial value (`0.5` is from half to one and a half of it).
+`free` names parameters that are fixed by default (`:Tc`, `:Pc`, `:acentricfactor`) and that the
+fit may change.
+"""
+function default_parameters end

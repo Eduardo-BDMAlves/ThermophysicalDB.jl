@@ -334,12 +334,12 @@ The cost of the method is worth knowing: it is the properties that the model fit
 [
     (;
         property = string(g.property, isempty(g.phase) ? "" : string(" (", g.phase, ")")),
-        round,
-        weight = round(trace.weights[round+1][i]; sigdigits = 3),
-        sigma_measurement = round(trace.sigma_measurement[round+1][i]; sigdigits = 3),
-        sigma_model = round(trace.sigma_model[round+1][i]; sigdigits = 3),
+        round = r,
+        weight = round(trace.weights[r+1][i]; sigdigits = 3),
+        sigma_measurement = round(trace.sigma_measurement[r+1][i]; sigdigits = 3),
+        sigma_model = round(trace.sigma_model[r+1][i]; sigdigits = 3),
     )
-    for round in 0:(length(trace.weights)-1) for (i, g) in enumerate(data.groups)
+    for r in 0:(length(trace.weights)-1) for (i, g) in enumerate(data.groups)
 ]
 ```
 

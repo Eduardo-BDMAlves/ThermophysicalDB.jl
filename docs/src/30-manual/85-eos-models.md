@@ -93,7 +93,7 @@ fit_residuals(data, m)       # percent deviation of each point
 
 ## Fitting the parameters of the equation
 
-The model is also a recipe for a fit: `FitProblem(data, model, parameters)` takes the [`ClapeyronModel`](@ref), the data of [`fit_data`](@ref) and the parameters to fit, and the equation is rebuilt with the parameters of every step of the search. The parameters of the equation are named as Clapeyron names them (`segment`, `sigma`, `epsilon`, `epsilon_assoc`, `bondvol` for PC-SAFT; `lambda_a`, `lambda_r` for SAFT-VR Mie; the critical constants and the acentric factor for the cubic equations).
+The model is also a recipe for a fit: `FitProblem(data, model, parameters)` takes the [`ClapeyronModel`](@ref), the data of [`fit_data`](@ref) and the parameters to fit, and the equation is rebuilt with the parameters of every step of the search. The parameters of the equation are named as Clapeyron names them (`segment`, `sigma`, `epsilon`, `epsilon_assoc`, `bondvol` for PC-SAFT; `lambda_a`, `lambda_r` for SAFT-VR Mie; `c1` and `a`, `b` for CPA; `Tc`, `Pc` for the cubic equations, whose `a` and `b` are recomputed; and, set by this package because Clapeyron's estimation cannot reach a submodel, `acentricfactor` (alpha function) and `Vc` (the critical volume of a Peneloux translation), see [`default_parameters`](@ref)).
 
 ```julia
 data = fit_data(selection, m; property = ["Mass density", "Speed of sound"])
@@ -225,3 +225,9 @@ result = fit_parameters(
     restarts = 2,
 )
 ```
+
+### Comparing families of equations
+
+[`fit_families`](@ref) fits several equations to the *same* [`fit_data`](@ref) (the same split, weights and loss) and returns a [`FitComparison`](@ref): a table by model (parameters, root mean square deviation of the training, validation and test points, AIC and BIC, time, retcode) and by property, and the fitted models for [`plot_comparison`](@ref) (`fitted_models`). [`default_parameters`](@ref) gives the parameters of each family, and [`critical_constants`](@ref) the critical point of the substance from the literature, weighted by the uncertainties, which fixes `Tc` and `Pc` of the cubic equations and of CPA.
+
+The CPA of Clapeyron (fixed `Float64` fields) and the parameters of a submodel (`acentricfactor`, `Vc`) cannot carry the dual numbers of the automatic differentiation: `differentiation_hint` says `:finite`, and `fit_families(...; derivative_free = BOBYQA())` (`using OptimizationPRIMA`) fits those models without derivatives, which costs far fewer evaluations than finite differences. The `:clapeyron` backend cannot set `acentricfactor` and `Vc` (upstream limitation) and says so. See the [tutorial](@ref tutorial_eos_families).

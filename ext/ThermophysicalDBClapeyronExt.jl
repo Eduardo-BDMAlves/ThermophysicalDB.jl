@@ -243,6 +243,16 @@ parameter_entries(parameters, factors) = throw(
     ),
 )
 
+# The parameters that sit in a submodel of the equation: where they are, as (submodel, name).
+# Clapeyron's `EstimationModel` cannot set them (v0.6.29, `recursive_getparam` is not defined),
+# so the recipe sets them itself. `acentricfactor` is the one of the alpha function of the
+# cubics; `Vc` is the critical volume of the volume translation, from which Clapeyron computes
+# the shift of the Peneloux translation.
+const OWN_PARAMETERS = Dict{Symbol,Tuple{Symbol,Symbol}}(
+    :acentricfactor => (:alpha, :acentricfactor),
+    :Vc => (:translation, :Vc),
+)
+
 function ThermophysicalDB.FitProblem(
     data::FitData,
     model::ClapeyronModel,
@@ -254,11 +264,158 @@ function ThermophysicalDB.FitProblem(
     penalty::Real = 1.0e3,
 )
     names, specs, dicts = parameter_entries(parameters, factors)
+    is_own = [n in keys(OWN_PARAMETERS) for n in names]
+    order = vcat(findall(!, is_own), findall(is_own))
+    names, specs, dicts = names[order], specs[order], dicts[order]
+    own = Pair{Symbol,Tuple{Symbol,Symbol}}[
+        n => OWN_PARAMETERS[n] for n in names if n in keys(OWN_PARAMETERS)
+    ]
+    for (n, (sub, _)) in own
+        hasproperty(model.model, sub) || throw(
+            ArgumentError(
+                "the parameter $(repr(n)) belongs to the $(sub) of the equation, which $(nameof(typeof(model.model))) does not have",
+            ),
+        )
+    end
     space = ParameterSpace([n => s for (n, s) in zip(names, specs)]; fixed)
-    estimation = Clapeyron.EstimationModel(model.model, dicts)
-    recipe = ClapeyronRecipe(model, estimation, Tuple(names))
+    estimation =
+        count(!, is_own) == 0 ? nothing :
+        Clapeyron.EstimationModel(model.model, dicts[1:count(!, is_own)])
+    recipe = ClapeyronRecipe(model, estimation, Tuple(names), own)
     return FitProblem(data, recipe, space; loss, deviation, penalty)
 end
+
+# ---- the parameters of each family --------------------------------------------------------
+# (initial, lower, upper) around a value, `spread` being the relative width of the bounds.
+around(x, spread; lower = nothing, upper = nothing) = (
+    Float64(x),
+    lower === nothing ? Float64(x) * (1 - spread) : Float64(lower),
+    upper === nothing ? Float64(x) * (1 + spread) : Float64(upper),
+)
+
+has_association(params) =
+    hasproperty(params, :epsilon_assoc) &&
+    !isempty(Clapeyron.raw_values(params.epsilon_assoc))
+
+function family_of(model)
+    names = propertynames(model.params)
+    :segment in names && return :saft
+    (:c1 in names && :epsilon_assoc in names) && return :cpa
+    (:Tc in names && :Pc in names) && return :cubic
+    throw(
+        ArgumentError(
+            "no default parameters for $(nameof(typeof(model))); give the parameters of `FitProblem` yourself",
+        ),
+    )
+end
+
+function ThermophysicalDB.default_parameters(
+    m::ClapeyronModel;
+    critical = nothing,
+    free_critical::Bool = false,
+    spread::Real = 0.5,
+    free = (),
+)
+    length(m.components) == 1 || throw(
+        ArgumentError(
+            "the default parameters are for a pure substance (mixtures come later)",
+        ),
+    )
+    spread > 0 || throw(ArgumentError("spread must be positive"))
+    model = m.model
+    params = model.params
+    parameters = Pair{Symbol,Any}[]
+    fixed = Symbol[]
+    family = family_of(model)
+    free = Symbol.(free isa Symbol ? (free,) : free)
+    if family === :saft
+        push!(parameters, :segment => around(params.segment[1], spread))
+        push!(parameters, :sigma => around(params.sigma[1] / 1.0e-10, spread / 2))
+        push!(parameters, :epsilon => around(params.epsilon[1], spread))
+        if hasproperty(params, :lambda_r)
+            push!(
+                parameters,
+                :lambda_r => around(
+                    params.lambda_r[1],
+                    spread;
+                    lower = 6.5,
+                    upper = 4params.lambda_r[1],
+                ),
+            )
+            push!(parameters, :lambda_a => around(params.lambda_a[1], spread))
+            push!(fixed, :lambda_a)
+        end
+    elseif family === :cpa
+        push!(parameters, :a => around(params.a[1], spread))
+        push!(parameters, :b => around(params.b[1], spread))
+        push!(parameters, :c1 => around(params.c1[1], spread))
+        tc =
+            critical !== nothing && critical.temperature !== nothing ?
+            critical.temperature.value : params.Tc[1]
+        push!(parameters, :Tc => around(tc, 0.1))
+        free_critical || :Tc in free || push!(fixed, :Tc)
+    else
+        tc =
+            critical !== nothing && critical.temperature !== nothing ?
+            critical.temperature.value : params.Tc[1]
+        pc =
+            critical !== nothing && critical.pressure !== nothing ?
+            critical.pressure.value : params.Pc[1]
+        push!(parameters, :Tc => around(tc, 0.1))
+        push!(parameters, :Pc => around(pc, 0.3))
+        for n in (:Tc, :Pc)
+            free_critical || n in free || push!(fixed, n)
+        end
+        if hasproperty(model, :alpha) &&
+           hasproperty(model.alpha, :params) &&
+           hasproperty(model.alpha.params, :acentricfactor)
+            ω = model.alpha.params.acentricfactor[1]
+            push!(parameters, :acentricfactor => (Float64(ω), -0.5, 1.5))
+        end
+        if hasproperty(model, :translation) &&
+           hasproperty(model.translation, :params) &&
+           hasproperty(model.translation.params, :Vc)
+            push!(parameters, :Vc => around(model.translation.params.Vc[1], spread))
+        end
+    end
+    if has_association(params)
+        push!(parameters, :epsilon_assoc => around(params.epsilon_assoc.values[1], spread))
+        # The association volume is dimensionless in PC-SAFT and CPA (between 0 and 1) and in
+        # m3 in SAFT-VR Mie, whose values are tiny: the absolute bounds are for the first.
+        κ = params.bondvol.values[1]
+        push!(
+            parameters,
+            :bondvol =>
+                1.0e-4 < κ < 0.5 ? around(κ, spread; lower = 1.0e-4, upper = 0.5) :
+                around(κ, spread),
+        )
+    end
+    return (; parameters = NamedTuple(parameters), fixed = Tuple(fixed))
+end
+
+# A model can carry dual numbers when all the parameters of Clapeyron have the type that
+# `promote_model` asks for; the CPA keeps `Float64` in the fields of its parameters, and the
+# parameters of the submodels are set by the recipe on `Float64` fields.
+function carries_duals(model)
+    promoted = Clapeyron.promote_model(Float32, model)
+    params = hasproperty(promoted, :params) ? promoted.params : nothing
+    params === nothing && return true
+    for name in propertynames(params)
+        p = getproperty(params, name)
+        T = if p isa Clapeyron.SingleParam || p isa Clapeyron.PairParam
+            eltype(p.values)
+        elseif p isa Clapeyron.AssocParam
+            eltype(Clapeyron.raw_values(p))
+        else
+            continue
+        end
+        T === Float32 || return false
+    end
+    return true
+end
+
+ThermophysicalDB.differentiation_hint(r::ClapeyronRecipe) =
+    isempty(r.own) && carries_duals(r.template.model) ? :forward : :finite
 
 # The model of the parameters `p` (a `NamedTuple` of every parameter, in the order of the
 # recipe): a copy of the template with the element type of the parameters, so that the dual
@@ -268,9 +425,21 @@ function (r::ClapeyronRecipe)(p::NamedTuple)
         throw(ArgumentError("the parameters are $(keys(p)), the recipe is for $(r.names)"))
     θ = collect(values(p))
     template = r.template
-    promoted = Clapeyron.promote_model(eltype(θ), template.model)
-    model = promoted === template.model ? deepcopy(promoted) : promoted
-    Clapeyron._set_eos_parameters!(model, r.estimation, θ)
+    nown = length(r.own)
+    nclapeyron = length(θ) - nown
+    if isempty(r.own)
+        promoted = Clapeyron.promote_model(eltype(θ), template.model)
+        model = promoted === template.model ? deepcopy(promoted) : promoted
+        r.estimation === nothing || Clapeyron._set_eos_parameters!(model, r.estimation, θ)
+    else
+        model = deepcopy(template.model)
+        r.estimation === nothing ||
+            Clapeyron._set_eos_parameters!(model, r.estimation, θ[1:nclapeyron])
+        for (k, (_, (sub, name))) in enumerate(r.own)
+            getproperty(getproperty(model, sub).params, name).values[1] = θ[nclapeyron+k]
+        end
+        Clapeyron.recombine!(model)
+    end
     return ClapeyronModel(
         model,
         template.constructor,
@@ -332,6 +501,11 @@ function ThermophysicalDB.fit_backend(
     recipe isa ClapeyronRecipe || throw(
         ArgumentError(
             "the backend :clapeyron fits a problem of a `ClapeyronModel`: `FitProblem(data, ClapeyronModel(...), parameters)`",
+        ),
+    )
+    isempty(recipe.own) || throw(
+        ArgumentError(
+            "the backend :clapeyron cannot fit $(join(repr.(first.(recipe.own)), ", ")), which sit in a submodel of the equation (an upstream limitation of `EstimationModel`); use the backend :optimization",
         ),
     )
     solver === nothing && throw(

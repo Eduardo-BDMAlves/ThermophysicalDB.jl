@@ -8,6 +8,7 @@ using ThermophysicalDB:
     FitHistory,
     FitProblem,
     FitResult,
+    differentiation_hint,
     free_initial,
     free_lower,
     free_upper,
@@ -19,12 +20,12 @@ const SciMLBase = Optimization.SciMLBase
 # The differentiation that a solver needs, from what the solver says it requires: none for the
 # derivative-free ones, one derivative (gradient) for BFGS and the like, and the Hessian for the
 # Newton ones, which takes a `SecondOrder` type (forward over forward by default).
-function automatic_ad(optimizer, ad)
+function automatic_ad(optimizer, ad, hint::Symbol = :forward)
     needs_hessian = SciMLBase.requireshessian(optimizer)
     needs_gradient = SciMLBase.requiresgradient(optimizer)
     if ad === :auto
         needs_hessian || needs_gradient || return nothing
-        ad = Optimization.AutoForwardDiff()
+        ad = hint === :finite ? finite_difference_ad() : Optimization.AutoForwardDiff()
     end
     ad === nothing && return nothing
     if needs_hessian && !is_second_order(ad)
@@ -34,6 +35,19 @@ function automatic_ad(optimizer, ad)
 end
 
 const DI = Optimization.OptimizationBase.DifferentiationInterface
+
+# Finite differences for the models that cannot carry dual numbers; they need `using FiniteDiff`.
+function finite_difference_ad()
+    try
+        return Optimization.AutoFiniteDiff()
+    catch err
+        throw(
+            ErrorException(
+                "this model cannot carry dual numbers (for example the CPA of Clapeyron), so the fit needs a derivative-free solver (`optimizer = BOBYQA()` of OptimizationPRIMA, the best choice, or `NelderMead()`), or finite differences (`using FiniteDiff`; one evaluation of the model per parameter at every iteration) ($(sprint(showerror, err)))",
+            ),
+        )
+    end
+end
 
 is_second_order(ad) = ad isa DI.SecondOrder
 second_order(ad) = DI.SecondOrder(ad, ad)
@@ -192,10 +206,12 @@ function ThermophysicalDB.fit_backend(
     s = parameter_scale(θ0, lower, upper, scale)
     loss(z, _) = objective(problem, z .* s; subset)
     use_bounds = bounds && (any(isfinite, lower) || any(isfinite, upper))
+    hint = differentiation_hint(problem.build)
     function make(solver, u0)
+        chosen = automatic_ad(solver, ad, hint)
         f =
-            automatic_ad(solver, ad) === nothing ? Optimization.OptimizationFunction(loss) :
-            Optimization.OptimizationFunction(loss, automatic_ad(solver, ad))
+            chosen === nothing ? Optimization.OptimizationFunction(loss) :
+            Optimization.OptimizationFunction(loss, chosen)
         return use_bounds ?
                Optimization.OptimizationProblem(f, u0; lb = lower ./ s, ub = upper ./ s) :
                Optimization.OptimizationProblem(f, u0)

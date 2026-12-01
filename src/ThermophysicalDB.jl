@@ -122,9 +122,11 @@ include("plots/vle.jl")
 include("plots/extra.jl")
 include("plots/api.jl")
 include("fit/data.jl")
+include("fit/critical.jl")
 include("fit/history.jl")
 include("fit/problem.jl")
 include("fit/balance.jl")
+include("fit/compare.jl")
 include("plots/history.jl")
 include("precompile.jl")
 
@@ -135,6 +137,12 @@ export AbstractLoss,
     FitProblem,
     ClapeyronModel,
     ClapeyronRecipe,
+    default_parameters,
+    FitComparison,
+    compare_fits,
+    fit_families,
+    fitted_models,
+    fitted_names,
     FitResult,
     PropertySpec,
     property_spec,
@@ -156,6 +164,10 @@ export AbstractLoss,
     HuberLoss,
     SquaredLoss,
     fit_data,
+    critical_constants,
+    CriticalConstants,
+    CriticalValue,
+    weighted_mean,
     fit_loss,
     build_model,
     fit_residuals,
