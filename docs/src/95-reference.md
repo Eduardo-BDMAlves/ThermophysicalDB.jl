@@ -250,6 +250,7 @@ FunctionModel
 evaluate
 evaluate!
 model_args
+supports_property
 ```
 
 ### Data and loss of a fit
@@ -328,6 +329,9 @@ FitResult
 fit_parameters
 fit_backend
 group_report
+fit_report
+FitReport
+table_string
 bound_report
 balance_report
 group_scales

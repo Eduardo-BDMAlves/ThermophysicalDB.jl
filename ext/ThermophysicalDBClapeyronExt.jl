@@ -172,12 +172,28 @@ function evaluate_loop!(
     phase::Symbol,
     args::Tuple,
 ) where {F}
+    nan = convert(eltype(out), NaN)
     @inbounds for i in eachindex(out)
         point = map(c -> c[i], args)
-        out[i] = phased ? f(model, point...; phase) : f(model, point...)
+        out[i] = try
+            phased ? f(model, point...; phase) : f(model, point...)
+        catch err
+            numerical_failure(err) ? nan : rethrow()
+        end
     end
     return out
 end
+
+# A search tries parameters at which a solver of Clapeyron does not converge (or, in 0.6.29, at which
+# the retry of `saturation_pressure` of the SAFT-VR Mie calls `x0_sat_pure_crit(model)`, a method that
+# does not exist). Those points have no value (`NaN`, which the loss counts as the `penalty`) and the
+# search goes on. A `MethodError` of a function that is not Clapeyron's is a mistake of the call, and
+# it stops the fit.
+numerical_failure(err) =
+    err isa
+    Union{DomainError,ErrorException,BoundsError,InexactError,OverflowError,DivideError} ||
+    nameof(typeof(err)) === :SingularException ||
+    (err isa MethodError && parentmodule(err.f) === Clapeyron)
 
 # ---- the parameters of a fit ----------------------------------------------------------------
 # The factor of a parameter is the number that Clapeyron multiplies it by to have it in SI: the

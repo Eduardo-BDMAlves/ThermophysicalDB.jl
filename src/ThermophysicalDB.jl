@@ -16,6 +16,7 @@ using JSON: JSON
 using LaTeXStrings: LaTeXStrings
 using LinearAlgebra: I, LAPACK, Symmetric, cholesky!, issuccess, lu
 using Preferences: Preferences
+using PrettyTables: PrettyTables
 using SHA: SHA
 using SpecialFunctions: SpecialFunctions
 using TOML: TOML
@@ -127,6 +128,7 @@ include("fit/history.jl")
 include("fit/problem.jl")
 include("fit/balance.jl")
 include("fit/compare.jl")
+include("fit/report.jl")
 include("plots/history.jl")
 include("precompile.jl")
 
@@ -152,6 +154,9 @@ export AbstractLoss,
     fit_backend,
     fit_parameters,
     group_report,
+    fit_report,
+    FitReport,
+    table_string,
     group_scales,
     balance_report,
     with_balance,

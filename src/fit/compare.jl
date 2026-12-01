@@ -7,7 +7,9 @@
 What [`compare_fits`](@ref) and [`fit_families`](@ref) return. `names` are the models,
 `results` their [`FitResult`](@ref) (`nothing` for a model whose fit failed, with the message in
 `errors`), `seconds` the time of each fit, and `summary` a vector of `NamedTuple`s, one for each
-model, with the number of fitted parameters `nparams`, the `retcode`, the `seconds`, the loss of
+model, with the number of fitted parameters `nparams`, the `retcode`, the number of parameters that
+ended at a bound `at_bound` (see [`bound_report`](@ref); the comparison does not warn about them,
+the table has them), the `seconds`, the loss of
 the training, validation and test points (`loss_train`, `loss_validation`, `loss_test`), the
 root mean square deviation of the pooled points of each subset (`rms_train`, ...; in the unit
 of the deviation, percent by default) and the information criteria `aic` and `bic` of the
@@ -49,36 +51,83 @@ The names of the models of [`fitted_models`](@ref).
 """
 fitted_names(c::FitComparison) = [n for (n, r) in zip(c.names, c.results) if r !== nothing]
 
-function Base.show(io::IO, ::MIME"text/plain", c::FitComparison)
-    println(
-        io,
-        "FitComparison of ",
-        length(c.names),
-        " models (deviations in the subset ",
-        c.subset,
-        ")",
-    )
-    width = maximum(length, c.names; init = 5)
-    println(
-        io,
-        rpad("model", width),
-        "  params  retcode           rms_train  rms_validation  rms_test   AIC        BIC      seconds",
-    )
-    for s in c.summary
-        println(
-            io,
-            rpad(s.name, width),
-            lpad(s.nparams, 8),
-            "  ",
-            rpad(string(s.retcode), 16),
-            lpad(fmt(s.rms_train), 10),
-            lpad(fmt(s.rms_validation), 16),
-            lpad(fmt(s.rms_test), 10),
-            lpad(fmt(s.aic), 10),
-            lpad(fmt(s.bic), 11),
-            lpad(fmt(s.seconds), 9),
-        )
+function comparison_matrices(c::FitComparison)
+    rows = map(c.summary) do s
+        [
+            s.name,
+            string(s.nparams),
+            string(s.retcode),
+            fmt_number(s.rms_train),
+            fmt_number(s.rms_validation),
+            fmt_number(s.rms_test),
+            fmt_number(s.aic),
+            fmt_number(s.bic),
+            string(s.at_bound),
+            fmt_number(s.seconds),
+        ]
     end
+    summary = permutedims(reduce(hcat, rows))
+    summary_labels = [
+        "model",
+        "params",
+        "retcode",
+        "RMS train",
+        "RMS validation",
+        "RMS test",
+        "AIC",
+        "BIC",
+        "at bound",
+        "seconds",
+    ]
+    names = unique(String[r.name for r in c.properties])
+    groups = unique((r.property, r.phase) for r in c.properties)
+    by = Matrix{String}(undef, length(groups), 3 + length(names))
+    for (i, (property, phase)) in enumerate(groups)
+        by[i, 1] = property
+        by[i, 2] = phase
+        by[i, 3] = "-"
+        for (j, name) in enumerate(names)
+            k = findfirst(
+                r -> r.name == name && r.property == property && r.phase == phase,
+                c.properties,
+            )
+            by[i, 3] = k === nothing ? by[i, 3] : string(c.properties[k].n)
+            by[i, 3+j] = k === nothing ? "-" : fmt_number(c.properties[k].mean_abs)
+        end
+    end
+    return summary, summary_labels, by, ["property", "phase", "n", names...]
+end
+
+const COMPARISON_NOTES = """
+RMS: root mean square of the pooled deviations of the subset (training, validation, test), in the unit of the deviation. AIC and BIC (lower is better) are those of the training points; a reference (retcode Reference) is not fitted and has none.
+at bound: free parameters that ended at a bound. The second table is the mean absolute deviation (AAD) of each property in the subset of the comparison."""
+
+function Base.show(io::IO, ::MIME"text/plain", c::FitComparison)
+    summary, summary_labels, by, by_labels = comparison_matrices(c)
+    print_table(
+        io,
+        summary,
+        summary_labels;
+        title = "Comparison of $(length(c.names)) models, same points, split and loss",
+    )
+    print_table(
+        io,
+        by,
+        by_labels;
+        title = "Mean absolute deviation, subset $(c.subset)",
+        left = 2,
+    )
+    print(io, COMPARISON_NOTES)
+    return nothing
+end
+
+function table_string(c::FitComparison; backend::Symbol = :text)
+    io = IOBuffer()
+    summary, summary_labels, by, by_labels = comparison_matrices(c)
+    print_table(io, summary, summary_labels; backend)
+    println(io)
+    print_table(io, by, by_labels; backend, left = 2)
+    return String(take!(io))
 end
 
 fmt(x) = x === nothing || (x isa Real && isnan(x)) ? "-" : string(round(x; sigdigits = 4))
@@ -110,6 +159,11 @@ numbers (`differentiation_hint` is `:finite`): it needs no finite differences, w
 evaluation of the model for each parameter at every iteration, and it respects the bounds. A fit that throws is not the end of the
 comparison: its entry has the retcode `:Failed` and the message in `errors`.
 
+`baseline` adds references that are not fitted, on the same points, to the table (retcode
+`:Reference`): a model, a `name => model` pair or a collection of them (as in [`fit_report`](@ref)),
+or `:initial`, the start of each fit (`"PC-SAFT (initial)"`, the parameters of the literature when
+the problems began from them), which shows what fitting gained over the original parameters.
+
 The table is made in `subset` (`:test` if the data have test points, `:train` otherwise).
 Equations that carry no dual number (the CPA, the acentric factor and the translation of the
 cubics) need `derivative_free = BOBYQA()` (`using OptimizationPRIMA`) or `using FiniteDiff`.
@@ -119,6 +173,7 @@ function compare_fits(
     subset::Symbol = :test,
     options = Dict(),
     derivative_free = nothing,
+    baseline = nothing,
     kwargs...,
 )
     entries =
@@ -148,7 +203,7 @@ function compare_fits(
         local result = nothing
         message = ""
         t = @elapsed try
-            result = fit_parameters(problem; kwargs..., extra...)
+            result = fit_parameters(problem; warn_bounds = false, kwargs..., extra...)
         catch err
             message = first(sprint(showerror, err), 400)
         end
@@ -168,6 +223,7 @@ function compare_fits(
                     name,
                     nparams = nfree(problem.space),
                     retcode = :Failed,
+                    at_bound = 0,
                     seconds = seconds[i],
                     loss_train = NaN,
                     loss_validation = NaN,
@@ -193,6 +249,7 @@ function compare_fits(
                 name,
                 nparams = k,
                 retcode = r.retcode,
+                at_bound = count(b -> b.status !== :inside, bound_report(r)),
                 seconds = seconds[i],
                 loss_train = nan_if_none(r.losses.train),
                 loss_validation = nan_if_none(r.losses.validation),
@@ -205,6 +262,55 @@ function compare_fits(
             ),
         )
         for row in group_report(r; subset = used)
+            push!(
+                table,
+                (;
+                    name,
+                    row.property,
+                    row.phase,
+                    row.n,
+                    row.mean_abs,
+                    row.bias,
+                    row.max_abs,
+                ),
+            )
+        end
+    end
+    # the references: models that are not fitted, on the same points
+    first_problem = last(first(entries))
+    references = if baseline === :initial
+        # the start of each fit: the parameters of the literature, when the problem began there
+        [
+            "$(n) (initial)" => build_model(prob, free_initial(prob.space)) for
+            (n, prob) in entries
+        ]
+    else
+        baseline_entries(first_problem, baseline)
+    end
+    for (name, model) in references
+        name in names && throw(
+            ArgumentError("the baseline $(repr(name)) repeats a model of the comparison"),
+        )
+        rms = pooled_rms(data, model, first_problem.deviation)
+        push!(
+            summary,
+            (;
+                name,
+                nparams = 0,
+                retcode = :Reference,
+                at_bound = 0,
+                seconds = NaN,
+                loss_train = NaN,
+                loss_validation = NaN,
+                loss_test = NaN,
+                rms_train = rms[1],
+                rms_validation = rms[2],
+                rms_test = rms[3],
+                aic = NaN,
+                bic = NaN,
+            ),
+        )
+        for row in group_report(first_problem, model; subset = used)
             push!(
                 table,
                 (;
@@ -246,6 +352,7 @@ function fit_families(
     penalty::Real = 1.0e3,
     options = Dict(),
     derivative_free = nothing,
+    baseline = nothing,
     kwargs...,
 )
     entries =
@@ -267,5 +374,5 @@ function fit_families(
         )
         push!(problems, name => problem)
     end
-    return compare_fits(problems; subset, options, derivative_free, kwargs...)
+    return compare_fits(problems; subset, options, derivative_free, baseline, kwargs...)
 end

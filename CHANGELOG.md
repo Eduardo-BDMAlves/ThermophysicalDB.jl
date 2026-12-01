@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning].
 
 ## [Unreleased]
 
+- Reports of a fit (issue 44, eighth part):
+  - `fit_report(result; baseline = ...)` gives the table of a fit: for each property (and phase) the points `n` and the mean absolute deviation `mean_abs` (AAD), the `bias` and the largest deviation `max_abs`, on the test (or training) points, with the pooled RMS of each subset and the AIC and BIC. It is a Tables.jl table (`DataFrame(report)` works) and prints as a formatted table that says what each number is; `table_string(report; backend = :latex)` gives the table of a paper (`:text`, `:markdown`, `:html` too).
+  - `baseline` puts other models on the same points: a model, a `name => model` pair, a collection of them, or `:initial` (the start of the fit). A `FitResult` printed in the REPL shows the table.
+  - `compare_fits(...; baseline = ...)` and `fit_families` add references (retcode `:Reference`) to the table; `baseline = :initial` adds the start of each fit, which shows what fitting gained over the original parameters. The comparison is printed with the same tables and no longer warns about parameters at a bound: the `at_bound` column has them.
+  - `group_report` accepts a model, and has the `rms` of each group. `fit_parameters` has `warn_bounds`.
+  - The tables are printed with PrettyTables.jl (a new dependency).
 - Comparing families of equations of state (issue 44, seventh part):
   - `critical_constants(source)` gives the critical temperature, pressure and density of a substance as the mean of the literature points weighted by `1/u^2`, with the Birge ratio widening the uncertainty when the articles disagree (`weighted_mean`).
   - `default_parameters(model; critical)` gives the parameters to fit of PC-SAFT, SAFT-VR Mie, CPA and the cubic equations (association parameters included; `Tc` and `Pc` fixed at the critical constants for the cubics and CPA).

@@ -150,6 +150,9 @@ comparison = fit_families(
     history = :basic,
 )
 
+# a model whose fit failed has no result: its message is in `errors`
+all(isempty, comparison.errors) || error("a fit failed: ", join(filter(!isempty, comparison.errors), " | "))
+
 # what the page needs: numbers (the models are rebuilt from the parameters)
 summary = (
     nparams = [s.nparams for s in comparison.summary],
@@ -160,6 +163,7 @@ summary = (
     bic = [s.bic for s in comparison.summary],
     seconds = [s.seconds for s in comparison.summary],
     converged = [s.retcode === :Success ? 1.0 : 0.0 for s in comparison.summary],
+    at_bound = [s.at_bound for s in comparison.summary],
 )
 by_property = Tuple(
     (; mean_abs = [r.mean_abs for r in comparison.properties if r.name == name],
@@ -179,6 +183,7 @@ calc = (
 ```
 
 ```@setup families
+family_names = ["PC-SAFT", "SAFT-VR Mie", "CPA", "PR + Peneloux", "SRK + Peneloux"]
 Main.DocsEosCache.provide_fit!(
     @__MODULE__, "20-tutorials/93-eos-families.md";
     key = "families-" * substance, block = 2, needle = "comparison = fit_families(",
@@ -186,7 +191,6 @@ Main.DocsEosCache.provide_fit!(
     inputs = (:rho_input,),
     results = (summary = 1, by_property = 1, fitted_parameters = 1, calc = 1),
 )
-family_names = ["PC-SAFT", "SAFT-VR Mie", "CPA", "PR + Peneloux", "SRK + Peneloux"]
 ```
 
 ## Reading the table
@@ -203,6 +207,7 @@ The root mean square deviation (in percent) of the pooled points of each subset,
         rms_test = round(summary.rms_test[i]; sigdigits = 3),
         AIC = round(summary.aic[i]; digits = 1),
         BIC = round(summary.bic[i]; digits = 1),
+        at_bound = summary.at_bound[i],
         seconds = round(summary.seconds[i]; digits = 1),
     )
     for i in eachindex(family_names)
@@ -230,14 +235,14 @@ The expectation from the thermodynamics is an order: the SAFT equations describe
 [`fitted_models`](@ref) gives the fitted models in the order of the table, and the figure of the package puts all of them with the points and the deviations. The density at 0.1 MPa:
 
 ```@example families
-rho = plotdata(db; component = selector, pure = true, property = "Mass density", phase = "Liquid", pressure = (0.05u"MPa", 0.15u"MPa"), pressure_unit = "MPa", calc = NamedTuple{Tuple(Symbol.(family_names))}(calc.density))
+rho = plotdata(v; property = "Mass density", pressure = (0.05u"MPa", 0.15u"MPa"), pressure_unit = "MPa", calc = NamedTuple{Tuple(Symbol.(family_names))}(calc.density))
 plot_comparison(rho; marker_by = :year_group)
 ```
 
 The speed of sound, which measures the stiffness of the liquid, ``w^2 = (c_p/c_v)(\partial p/\partial\rho)_T``, and is the most demanding test of the repulsion and of the association:
 
 ```@example families
-w = plotdata(db; component = selector, pure = true, property = "Speed of sound", phase = "Liquid", pressure = (0.05u"MPa", 0.15u"MPa"), pressure_unit = "MPa", calc = NamedTuple{Tuple(Symbol.(family_names))}(calc.sound))
+w = plotdata(v; property = "Speed of sound", pressure = (0.05u"MPa", 0.15u"MPa"), pressure_unit = "MPa", calc = NamedTuple{Tuple(Symbol.(family_names))}(calc.sound))
 plot_comparison(w; marker_by = :year_group)
 ```
 

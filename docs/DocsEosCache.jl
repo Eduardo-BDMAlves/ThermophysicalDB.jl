@@ -86,7 +86,7 @@ end
 # did not converge gives a `NaN` without unit.
 pack(x::Unitful.AbstractQuantity, unit) = Float64(ustrip(unit, x))
 pack(x::Real, unit) = Float64(x)
-pack(x::AbstractVector, unit) = Float64[pack(y, unit) for y in x]
+pack(x::AbstractVector, unit) = isempty(x) ? Float64[] : [pack(y, unit) for y in x]
 pack(x::Tuple, unit) = map(v -> pack(v, unit), x)
 pack(x::NamedTuple, unit) = map(v -> pack(v, unit), x)
 pack(x::NamedTuple, unit::NamedTuple) =
@@ -94,6 +94,7 @@ pack(x::NamedTuple, unit::NamedTuple) =
 
 unpack(x::Float64, unit) = x * unit
 unpack(x::Vector{Float64}, unit) = x .* unit
+unpack(x::Vector, unit) = map(v -> unpack(v, unit), x)
 unpack(x::Tuple, unit) = map(v -> unpack(v, unit), x)
 unpack(x::NamedTuple, unit) = map(v -> unpack(v, unit), x)
 unpack(x::NamedTuple, unit::NamedTuple) =

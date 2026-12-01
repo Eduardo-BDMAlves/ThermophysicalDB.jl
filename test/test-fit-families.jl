@@ -142,6 +142,45 @@ end
     ) === :forward
 end
 
+@testitem "ClapeyronModel: a solver that fails at some parameters gives NaN, not an error" tags =
+    [:clapeyron] begin
+    using ThermophysicalDB, Clapeyron
+    ext = Base.get_extension(ThermophysicalDB, :ThermophysicalDBClapeyronExt)
+    model = ClapeyronModel(SAFTVRMie, ["methanol"]; molar_mass = :clapeyron)
+    # above the critical temperature there is no saturation: a value or NaN, never an error
+    out = zeros(2)
+    ThermophysicalDB.evaluate!(
+        out,
+        model,
+        "Vapor or sublimation pressure",
+        ([400.0, 900.0],),
+    )
+    @test isfinite(out[1]) && out[1] > 0
+    # what the loop does with the failures of the solver
+    failing(m, T) = T > 500 ? error("not converged") : 1.0
+    out = zeros(2)
+    ext.evaluate_loop!(out, failing, model.model, false, :stable, ([400.0, 600.0],))
+    @test out[1] == 1.0 && isnan(out[2])
+    # a mistake of the call is not hidden
+    wrong(m, T) = sin(m, T)
+    @test_throws MethodError ext.evaluate_loop!(
+        zeros(1),
+        wrong,
+        model.model,
+        false,
+        :stable,
+        ([400.0],),
+    )
+    # the bug of Clapeyron 0.6.29 (`x0_sat_pure_crit(model)` has no method) is a failure of the solver
+    err = try
+        Clapeyron.x0_sat_pure(model.model, 400.0, Clapeyron.crit_pure(model.model))
+        nothing
+    catch e
+        e
+    end
+    err === nothing || @test ext.numerical_failure(err)
+end
+
 @testitem "compare_fits: the same data, a table by model and by property" setup =
     [HistoryFixture] tags = [:unit] begin
     using ThermophysicalDB, Optimization, OptimizationOptimJL, ForwardDiff
@@ -178,7 +217,7 @@ end
     @test s.bic - s.aic ≈ s.nparams * (log(ThermophysicalDB.npoints(data, :train)) - 2)
     @test length(c.properties) == 4          # two models, two properties
     @test length(fitted_models(c)) == 2 && fitted_names(c) == c.names
-    @test occursin("FitComparison", sprint(show, MIME"text/plain"(), c))
+    @test occursin("Comparison of 2 models", sprint(show, MIME"text/plain"(), c))
     # Different data are not a comparison.
     other = fit_data(
         points(db; component = "LFQSCWFLJHTTHZ-UHFFFAOYSA-N", exact = true),

@@ -36,6 +36,20 @@ end
 
 const DI = Optimization.OptimizationBase.DifferentiationInterface
 
+# The solvers of PRIMA (`BOBYQA`, `LINCOA`, ...) need the first trust-region radius `rhobeg` to be
+# at most half of the narrowest bound interval. The default (1, in the units of the search) is
+# larger than that for bounds around the literature values, and PRIMA prints a warning and
+# corrects it; the radius is given here instead, a quarter of the narrowest interval.
+const PRIMA_SOLVERS = (:BOBYQA, :LINCOA, :COBYLA, :UOBYQA, :NEWUOA)
+
+function prima_radius(solver, lower, upper, use_bounds, kwargs)
+    (use_bounds && nameof(typeof(solver)) in PRIMA_SOLVERS && !haskey(kwargs, :rhobeg)) ||
+        return (;)
+    widths = filter(isfinite, upper .- lower)
+    isempty(widths) && return (;)
+    return (; rhobeg = min(1.0, minimum(widths) / 4))
+end
+
 # Finite differences for the models that cannot carry dual numbers; they need `using FiniteDiff`.
 function finite_difference_ad()
     try
@@ -250,6 +264,7 @@ function ThermophysicalDB.fit_backend(
             solver;
             maxiters = remaining,
             callback = cb,
+            prima_radius(solver, lower ./ s, upper ./ s, use_bounds, kwargs)...,
             kwargs...,
         )
         u = solution.u

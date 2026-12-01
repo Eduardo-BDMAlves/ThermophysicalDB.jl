@@ -318,27 +318,19 @@ The fitted model of a [`FitResult`](@ref).
 """
 build_model(r::FitResult) = build_model(r.problem, r.θ)
 
-function Base.show(io::IO, ::MIME"text/plain", r::FitResult)
-    println(io, "FitResult (", r.retcode, ")")
-    for (name, value) in pairs(r.parameters)
-        println(io, "  ", rpad(name, 14), " = ", value)
-    end
-    print(io, "  loss: ")
-    print(io, join(("$k = $(v)" for (k, v) in pairs(r.losses) if v !== nothing), ", "))
-end
-
 Base.show(io::IO, r::FitResult) =
     print(io, "FitResult(", r.retcode, ", ", r.parameters, ")")
 
 """
     group_report(problem, θ; subset = :train) -> Vector{NamedTuple}
+    group_report(problem, model; subset = :train)
     group_report(result::FitResult; subset = :train)
 
 How the model of the parameters `θ` does in each group (property and phase) of the data: the
 number of points `n`, the `weight` that the balance of the groups gave it (1 without it, see
 `balance` in [`fit_parameters`](@ref)), the `loss` of the group (the term it adds to
 [`objective`](@ref)), the mean
-deviation `bias` (signed: an offset of the model), the mean absolute deviation `mean_abs`, the
+deviation `bias` (signed: an offset of the model), the root mean square `rms`, the mean absolute deviation `mean_abs`, the
 largest one `max_abs` and the number of points where the model gives no value (`missing`), in the
 unit of the deviation of the problem (percent by default). The total loss hides how a fit shares
 the error among the properties: a fit of two properties can lower the total and make one of them
@@ -349,8 +341,7 @@ group_report(problem, free_initial(problem.space))   # where the fit started
 group_report(result)                                  # where it ended
 ```
 """
-function group_report(p::FitProblem, θ::AbstractVector{<:Real}; subset::Symbol = :train)
-    model = build_model(p, θ)
+function group_report(p::FitProblem, model::AbstractModel; subset::Symbol = :train)
     return map(enumerate(p.data.groups)) do (i, g)
         range = subset_range(g, subset)
         n = length(range)
@@ -362,6 +353,7 @@ function group_report(p::FitProblem, θ::AbstractVector{<:Real}; subset::Symbol 
             weight = balance,
             loss = NaN,
             bias = NaN,
+            rms = NaN,
             mean_abs = NaN,
             max_abs = NaN,
             missing = 0,
@@ -387,11 +379,16 @@ function group_report(p::FitProblem, θ::AbstractVector{<:Real}; subset::Symbol 
                 balance,
             ),
             bias = k == 0 ? NaN : sum(finite) / k,
+            rms = k == 0 ? NaN : sqrt(sum(abs2, finite) / k),
             mean_abs = k == 0 ? NaN : sum(abs, finite) / k,
             max_abs = k == 0 ? NaN : maximum(abs, finite),
             missing = n - k,
         )
     end
+end
+
+function group_report(p::FitProblem, θ::AbstractVector{<:Real}; subset::Symbol = :train)
+    return group_report(p, build_model(p, θ); subset)
 end
 
 group_report(r::FitResult; subset::Symbol = :train) = group_report(r.problem, r.θ; subset)
@@ -543,6 +540,9 @@ searches in scaled parameters, with these keywords:
     improve the loss, the `fallback` solver (another `optimizer`, for instance a derivative-free
     one) takes over from the same point. The restarts and the switch are in the `events` of the
     history. This is a small polyalgorithm: a solver after another, each one doing what it is good at.
+
+`warn_bounds = false` turns off the warning about the parameters that ended at a bound
+([`bound_report`](@ref) has them; [`compare_fits`](@ref) uses it and counts them in its table).
 """
 function fit_parameters(
     problem::FitProblem;
@@ -551,6 +551,7 @@ function fit_parameters(
     balance_ratio = :auto,
     balance_rounds::Integer = 3,
     balance_damping::Real = 0.5,
+    warn_bounds::Bool = true,
     kwargs...,
 )
     balance in (:none, :auto) ||
@@ -567,7 +568,7 @@ function fit_parameters(
             kwargs...,
         )
     end
-    get(kwargs, :bounds, true) === false || warn_at_bounds(result)
+    (warn_bounds && get(kwargs, :bounds, true) !== false) && warn_at_bounds(result)
     return result
 end
 
