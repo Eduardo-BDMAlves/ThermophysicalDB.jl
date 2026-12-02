@@ -87,6 +87,8 @@
     g = property_function(reference, "Mass density"; unit = "kg/m3")
     @test g(1.0e5, 300.0) == 850.0
     @test ustrip(u"kg/m^3", g(100u"kPa", 300u"K")) ≈ 850.0
+    # models without presets say so (and the package does not depend on Clapeyron for it)
+    @test_throws ArgumentError ThermophysicalDB.default_parameters(reference)
     h = property_function(reference, "Mass density")
     @test h(1.0e5, 300.0) == 850.0
     @test_throws ArgumentError h(100u"kPa", 300u"K")   # no unit: no quantity

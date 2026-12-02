@@ -593,10 +593,11 @@ function balanced_fit(backend, problem, ratio, rounds, damping; kwargs...)
         current = with_balance(problem, weights)
         options = merge(NamedTuple(kwargs), (; initial = result.θ))
         next = fit_backend(Val(backend), current; options...)
+        next_history = next.history       # read once: a check of `next.history` does not narrow it
         history =
-            history === nothing || next.history === nothing ? nothing :
+            history === nothing || next_history === nothing ? nothing :
             with_round(
-                append_round(history, next.history, round),
+                append_round(history, next_history, round),
                 copy(weights),
                 scales.measurement,
                 scales.model,

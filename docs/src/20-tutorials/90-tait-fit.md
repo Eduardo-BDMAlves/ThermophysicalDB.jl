@@ -4,15 +4,15 @@ CurrentModule = ThermophysicalDB
 
 # [A density correlation for compressed liquid water](@id tutorial_tait_fit)
 
-**Goal.** We want a simple and accurate model of the density of *compressed liquid water*, ``\rho(T, p)``, over the whole range of the archive, from the atmosphere up to the highest pressures, that we can write in a few lines and use anywhere, without an equation of state and without a solver at run time. This page builds it from the experimental points of the database and then checks it against the IAPWS-95 reference formulation [Wagner2002](@cite), which is the best description of water that exists.
+**Goal**: We want a simple and accurate model of the density of *compressed liquid water*, ``\rho(T, p)``, over the whole range of the archive, from the atmosphere up to the highest pressures, that we can write in a few lines and use anywhere, without an equation of state and without a solver at run time. This page builds it from the experimental points of the database and then checks it against the IAPWS-95 reference formulation [Wagner2002](@cite), which is the best description of water that exists.
 
-**Why this model.** The Tammann–Tait equation describes how a liquid compresses from a reference isobar ``p_0``,
+**Why this model?** The Tammann–Tait equation describes how a liquid compresses from a reference isobar ``p_0``,
 
 ```math
 \rho(T, p) = \frac{\rho_0(T)}{1 - C \ln\dfrac{B(T) + p}{B(T) + p_0}} ,
 ```
 
-with only liquid data: it needs no vapour, no saturation line and no critical point, which is why it is the simplest choice for this goal. Two pieces of the equation have a physical meaning. ``\rho_0(T)`` is the density along the isobar ``p_0``. Differentiating the equation at ``p_0`` gives the isothermal compressibility, ``\kappa_T = C/(B(T) + p_0)``, so ``B(T)`` is the stiffness of the liquid: since the compressibility of water has a minimum near 46 °C, ``B(T)`` has a maximum there, and a polynomial in ``T`` needs a few terms to follow it. That is the modelling question of this page: *how many terms does ``B(T)`` deserve?*
+with only liquid data: it needs no vapour, no saturation line and no critical point, which is why it is the simplest choice for this goal. Two pieces of the equation have a physical meaning. ``\rho_0(T)`` is the density along the isobar ``p_0``. Differentiating the equation at ``p_0`` gives the isothermal compressibility, ``\kappa_T = C/(B(T) + p_0)``, so ``B(T)`` is the stiffness of the liquid, and a polynomial in ``T`` needs a few terms to follow it. That is the modelling question of this page: *how many terms does ``B(T)`` deserve?*
 
 **Plan.**
 

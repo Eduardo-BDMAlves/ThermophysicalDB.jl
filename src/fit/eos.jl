@@ -258,5 +258,16 @@ Clapeyron for each family of equations:
 width of the bounds around the initial value (`0.5` is from half to one and a half of it).
 `free` names parameters that are fixed by default (`:Tc`, `:Pc`, `:acentricfactor`) and that the
 fit may change.
+
+A model that is not an equation of state of Clapeyron has no presets: the call raises an
+`ArgumentError`, and the parameters of each model are given to [`compare_fits`](@ref) instead.
 """
-function default_parameters end
+function default_parameters(model; kwargs...)
+    throw(
+        ArgumentError(
+            "there are no default parameters for a model of type $(typeof(model)); " *
+            "they exist for the equations of state of Clapeyron (load Clapeyron.jl and wrap " *
+            "the model with `ClapeyronModel`), otherwise give `parameters` to the comparison",
+        ),
+    )
+end
