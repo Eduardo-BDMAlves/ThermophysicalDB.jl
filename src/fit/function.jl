@@ -24,14 +24,42 @@ The fields are `model`, `property`, `phase` (the phase of the points, which the 
 root for each phase need), `args`, `unit` (the unit of the data, `""` when it is not known) and
 `to_si` (the factor from that unit to SI).
 """
-struct FittedFunction{M<:AbstractModel,N}
+struct FittedFunction{M<:AbstractModel,N,E}
     model::M
     property::String
     phase::String
     args::NTuple{N,Symbol}
     unit::String
     to_si::Float64
+    direct::E
 end
+
+function FittedFunction(
+    model::AbstractModel,
+    property::AbstractString,
+    phase::AbstractString,
+    args::NTuple{N,Symbol},
+    unit::AbstractString,
+    to_si::Real,
+) where {N}
+    return FittedFunction(
+        model,
+        String(property),
+        String(phase),
+        args,
+        String(unit),
+        Float64(to_si),
+        direct_function(model, String(property), String(phase)),
+    )
+end
+
+# What a call runs. For a model made of functions it is the function itself, found once here, so
+# a call does not look the property up (a call of `f` costs what the function of the user costs);
+# any other model goes through `evaluate`.
+direct_function(m::FunctionModel, property::String, phase::String) =
+    function_of(m, property)[1]
+direct_function(m::AbstractModel, property::String, phase::String) =
+    (conditions...) -> evaluate(m, property, conditions...; phase)
 
 function Base.show(io::IO, f::FittedFunction)
     print(io, "FittedFunction(", repr(f.property))
@@ -151,7 +179,7 @@ call_result(::Nothing, result, conditions) = property_function(result)
 
 # plain numbers: SI, no conversion and no allocation of its own
 function (f::FittedFunction{M,N})(conditions::Vararg{Real,N}) where {M,N}
-    return evaluate(f.model, f.property, conditions...; phase = f.phase)
+    return f.direct(conditions...)
 end
 
 # the composition, as Clapeyron takes it, for a fit of one component
@@ -191,7 +219,7 @@ function (f::FittedFunction{M,N})(conditions::Vararg{Any,N}) where {M,N}
         ),
     )
     si = map(si_condition, f.args, conditions)
-    y = evaluate(f.model, f.property, si...; phase = f.phase) / f.to_si
+    y = f.direct(si...) / f.to_si
     backend = backend_of(first(conditions))
     unit = parse_unit(backend, backend_unit_text(f.unit, :native))
     return attach_unit(backend, [Float64(y)], unit)[1]

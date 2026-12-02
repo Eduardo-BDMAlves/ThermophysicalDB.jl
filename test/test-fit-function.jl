@@ -77,6 +77,10 @@
     )
     @test one(1.0e5, 300.0) ≈ property_function(one)(1.0e5, 300.0)
     @test one(1.0e5, 300.0) ≈ one.parameters.a - one.parameters.b * 300.0
+    # the function is made with the result, not at each call
+    @test property_function(one) === one.callable
+    @test build_model(one) === one.model
+    @test_throws ArgumentError result(1.0e5, 300.0)   # two properties: which one?
 
     # a model that is not a fit (a reference) has the same interface; the unit is the one given
     reference = FunctionModel("Mass density" => ((P, T) -> 1000.0 - T / 2))

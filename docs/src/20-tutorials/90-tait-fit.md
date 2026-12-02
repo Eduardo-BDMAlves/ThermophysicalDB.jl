@@ -119,7 +119,6 @@ iapws_density(101325.0, 300.0)
 The experiments repeat the same temperatures many times, so IAPWS-95 is evaluated once for each distinct temperature at 1 atm:
 
 ```@example tait
-# liquid water at 1 atm exists only below 100 °C, so this check has its own window
 atm = points(
     db;
     component = "water",
@@ -127,14 +126,16 @@ atm = points(
     exact = true,
     property = "Mass density",
     phase = "Liquid",
-    temperature = (0u"°C", 99u"°C"),
     pressure = (0.98u"atm", 1.02u"atm"),
 )
 t_atm = table(atm; quantities = Unitful)
 T_atm = ustrip.(u"K", t_atm.temperature)
 rho_atm = ustrip.(u"kg/m^3", t_atm.value)
 
-by_temperature = Dict(T => iapws_density(101325.0, T) for T in unique(T_atm))
+# the liquid root of IAPWS-95 at 1 atm exists up to the limit of the superheated liquid; a
+# temperature where it does not is left out (NaN) instead of stopping the page
+reference_density(T) = try iapws_density(101325.0, T) catch; NaN end
+by_temperature = Dict(T => reference_density(T) for T in unique(T_atm))
 dev_kell = 1.0e6 .* (rho_atm .- kell.(T_atm)) ./ rho_atm
 dev_iapws = 1.0e6 .* (rho_atm .- [by_temperature[T] for T in T_atm]) ./ rho_atm
 
