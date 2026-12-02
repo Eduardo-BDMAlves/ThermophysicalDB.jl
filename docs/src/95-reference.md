@@ -331,6 +331,8 @@ fit_backend
 group_report
 fit_report
 FitReport
+property_function
+FittedFunction
 table_string
 bound_report
 balance_report

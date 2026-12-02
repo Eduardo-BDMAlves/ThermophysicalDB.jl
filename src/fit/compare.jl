@@ -21,9 +21,11 @@ training points.
 
 The information criteria are those of a Gaussian error, `AIC = n ln(SSE/n) + 2k` and
 `BIC = n ln(SSE/n) + k ln n`, with the sum `SSE` of the squared deviations of the training
-points and `k` the free parameters: the lowest value is the model that explains the points
-best for the parameters that it spends. They are a guide when the models have the same points,
-not a test (the points of one reference are not independent).
+points and `k` the free parameters. The error alone always favours the model with more
+parameters; these add a price for each one, so the lowest value is the model that explains the
+points best for the parameters that it spends (see [`FitReport`](@ref) for what each number of the
+tables is for). They are a guide when the models have the same points, not a test (the points of
+one reference are not independent).
 """
 struct FitComparison
     names::Vector{String}

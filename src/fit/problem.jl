@@ -195,9 +195,6 @@ struct FitProblem{B,L<:AbstractLoss,S<:ParameterSpace}
     loss::L
     deviation::DeviationSpec
     penalty::Float64
-    # The balance of the groups (one number for each; empty is 1), set by `fit_parameters` with
-    # `balance = :auto`, see `with_balance`.
-    balance::Vector{Float64}
 end
 
 FitProblem(
@@ -207,10 +204,7 @@ FitProblem(
     loss::AbstractLoss = SquaredLoss(),
     deviation::DeviationSpec = DeviationSpec(),
     penalty::Real = 1.0e3,
-) = FitProblem(data, build, space, loss, deviation, Float64(penalty), Float64[])
-
-FitProblem(data, build, space, loss, deviation, penalty::Float64) =
-    FitProblem(data, build, space, loss, deviation, penalty, Float64[])
+) = FitProblem(data, build, space, loss, deviation, Float64(penalty))
 
 function Base.show(io::IO, p::FitProblem)
     print(io, "FitProblem(", p.data, "; ", p.space, ")")
@@ -252,7 +246,6 @@ function objective(
         deviation = p.deviation,
         penalty = p.penalty,
         T,
-        balance = p.balance,
     )
 end
 
@@ -278,9 +271,7 @@ What [`fit_parameters`](@ref) returns: the `problem`, the vector `θ` of the fre
 `parameters` as a `NamedTuple` (the fixed ones included), the `losses` of the training,
 validation and test points (`nothing` for a subset without points), the `retcode` of the
 optimizer (a `Symbol`, `:Success` when it converged) and the `solution` that the optimizer
-returned. [`build_model`](@ref) of the problem and `θ` gives the fitted model. `history` is the
-[`FitHistory`](@ref) that the fit recorded (`nothing` when the backend does not record one); with
-`balance = :auto` the `problem` is the one with the final balance of the groups.
+returned. [`build_model`](@ref) of the problem and `θ` gives the fitted model.
 """
 struct FitResult{P<:FitProblem,N<:NamedTuple,L<:NamedTuple}
     problem::P
@@ -289,16 +280,9 @@ struct FitResult{P<:FitProblem,N<:NamedTuple,L<:NamedTuple}
     losses::L
     retcode::Symbol
     solution::Any
-    history::Union{Nothing,FitHistory}
 end
 
-function FitResult(
-    problem::FitProblem,
-    θ::AbstractVector,
-    retcode::Symbol,
-    solution;
-    history::Union{Nothing,FitHistory} = nothing,
-)
+function FitResult(problem::FitProblem, θ::AbstractVector, retcode::Symbol, solution)
     θ = Vector{Float64}(θ)
     return FitResult(
         problem,
@@ -307,7 +291,6 @@ function FitResult(
         subset_losses(problem, θ),
         retcode,
         solution,
-        history,
     )
 end
 
@@ -318,189 +301,26 @@ The fitted model of a [`FitResult`](@ref).
 """
 build_model(r::FitResult) = build_model(r.problem, r.θ)
 
+function Base.show(io::IO, ::MIME"text/plain", r::FitResult)
+    println(io, "FitResult (", r.retcode, ")")
+    for (name, value) in pairs(r.parameters)
+        println(io, "  ", rpad(name, 14), " = ", value)
+    end
+    print(io, "  loss: ")
+    print(io, join(("$k = $(v)" for (k, v) in pairs(r.losses) if v !== nothing), ", "))
+end
+
 Base.show(io::IO, r::FitResult) =
     print(io, "FitResult(", r.retcode, ", ", r.parameters, ")")
 
 """
-    group_report(problem, θ; subset = :train) -> Vector{NamedTuple}
-    group_report(problem, model; subset = :train)
-    group_report(result::FitResult; subset = :train)
+    fit_parameters(problem; optimizer, ad = :auto, subset = :train, bounds = true,
+                   initial = nothing, maxiters = 1000, kwargs...) -> FitResult
 
-How the model of the parameters `θ` does in each group (property and phase) of the data: the
-number of points `n`, the `weight` that the balance of the groups gave it (1 without it, see
-`balance` in [`fit_parameters`](@ref)), the `loss` of the group (the term it adds to
-[`objective`](@ref)), the mean
-deviation `bias` (signed: an offset of the model), the root mean square `rms`, the mean absolute deviation `mean_abs`, the
-largest one `max_abs` and the number of points where the model gives no value (`missing`), in the
-unit of the deviation of the problem (percent by default). The total loss hides how a fit shares
-the error among the properties: a fit of two properties can lower the total and make one of them
-worse, and this is where it shows. Compare the parameters of the literature with the fitted ones:
-
-```julia
-group_report(problem, free_initial(problem.space))   # where the fit started
-group_report(result)                                  # where it ended
-```
-"""
-function group_report(p::FitProblem, model::AbstractModel; subset::Symbol = :train)
-    return map(enumerate(p.data.groups)) do (i, g)
-        range = subset_range(g, subset)
-        n = length(range)
-        balance = isempty(p.balance) ? 1.0 : p.balance[i]
-        n == 0 && return (;
-            property = g.property,
-            phase = g.phase,
-            n,
-            weight = balance,
-            loss = NaN,
-            bias = NaN,
-            rms = NaN,
-            mean_abs = NaN,
-            max_abs = NaN,
-            missing = 0,
-        )
-        calc = group_calculated(g, model, range, Float64)
-        dev = deviation!(Vector{Float64}(undef, n), view(g.y, range), calc, p.deviation)
-        finite = filter(isfinite, dev)
-        k = length(finite)
-        (;
-            property = g.property,
-            phase = g.phase,
-            n,
-            weight = balance,
-            loss = group_loss(
-                g,
-                model,
-                p.loss,
-                range,
-                p.deviation,
-                p.penalty,
-                p.data.mean,
-                Float64,
-                balance,
-            ),
-            bias = k == 0 ? NaN : sum(finite) / k,
-            rms = k == 0 ? NaN : sqrt(sum(abs2, finite) / k),
-            mean_abs = k == 0 ? NaN : sum(abs, finite) / k,
-            max_abs = k == 0 ? NaN : maximum(abs, finite),
-            missing = n - k,
-        )
-    end
-end
-
-function group_report(p::FitProblem, θ::AbstractVector{<:Real}; subset::Symbol = :train)
-    return group_report(p, build_model(p, θ); subset)
-end
-
-group_report(r::FitResult; subset::Symbol = :train) = group_report(r.problem, r.θ; subset)
-
-"""
-    bound_report(problem, θ) -> Vector{NamedTuple}
-    bound_report(result::FitResult)
-
-Where each free parameter is in its bounds: `name`, `value`, `lower`, `upper` and `status`, which
-is `:lower` or `:upper` when the value is within `1e-3` of the width of the bounds from that
-bound, and `:inside` otherwise (also without finite bounds). A parameter at a bound is a sign
-that the data want more than the bounds allow, or that the model is being forced to a compromise
-that the parameter alone cannot give. [`fit_parameters`](@ref) warns when it happens.
-"""
-function bound_report(p::FitProblem, θ::AbstractVector{<:Real})
-    names, lo, hi = free_names(p.space), free_lower(p.space), free_upper(p.space)
-    return map(eachindex(θ)) do i
-        span = hi[i] - lo[i]
-        tol = isfinite(span) ? 1.0e-3 * span : NaN
-        status = if !isfinite(tol)
-            :inside
-        elseif θ[i] - lo[i] <= tol
-            :lower
-        elseif hi[i] - θ[i] <= tol
-            :upper
-        else
-            :inside
-        end
-        (; name = names[i], value = Float64(θ[i]), lower = lo[i], upper = hi[i], status)
-    end
-end
-
-bound_report(r::FitResult) = bound_report(r.problem, r.θ)
-
-"""
-    point_loss(problem) -> Function
-
-The loss of one point as a function `(calculated, measured) -> loss` of the values in SI: the
-deviation of [`FitProblem`](@ref)`.deviation`, the loss of the problem, and the `penalty` for a
-value that the model does not give (`NaN`). It is what [`objective`](@ref) adds up point by
-point, in the form that the estimation of other packages (the `EstimationData` of Clapeyron)
-takes, so that a backend that is not ours minimizes the same function.
-"""
-function point_loss(p::FitProblem)
-    spec, loss, penalty = p.deviation, p.loss, p.penalty
-    factor = unit_factor(spec)
-    return function (calculated, measured)
-        r =
-            factor *
-            deviation_value(spec.kind, measured, calculated, spec.alpha, spec.epsilon)
-        spec.absolute_value && (r = abs(r))
-        return loss_value(loss, isnan(r) ? penalty : r)
-    end
-end
-
-"""
-    fit_parameters(problem; backend = :optimization, balance = :none, kwargs...) -> FitResult
-
-Fit the free parameters of `problem` ([`FitProblem`](@ref)) by minimizing [`objective`](@ref).
-The fit warns when a parameter ends at a bound of the [`ParameterSpace`](@ref) (see
-[`bound_report`](@ref)); [`group_report`](@ref) shows how the result is shared among the properties.
-`backend` chooses who runs the minimization; the problem, the parameters, the bounds, the split
-of the data and the [`FitResult`](@ref) are the same for all of them, and the other keywords
-are those of the backend:
-
-  - `:optimization` (default): a solver of [Optimization.jl](https://docs.sciml.ai/Optimization/stable/)
-    with automatic differentiation through the whole model; loaded with `using Optimization`.
-    Keywords: `optimizer`, `ad`, `subset`, `bounds`, `initial`, `maxiters`, the ones of the
-    history and of the search (below) and the ones of `Optimization.solve`.
-  - `:clapeyron`: the estimation of Clapeyron.jl (`EstimationData`, `EstimationProblem`) for a
-    problem of a [`ClapeyronModel`](@ref), with a solver of your choice and no Optimization.jl;
-    loaded with `using Clapeyron`. Keywords: `solver`, `subset`, `bounds`, `initial`.
-
-# The balance of the groups
-
-A fit of several properties adds one loss for each group (a property in a phase), and the sum
-only says something useful if the groups count in a way that makes sense: a property that the
-model describes to 0.1 % and one that it describes to 5 % do not carry the same information, and a
-fit that adds them with the same weight is led by whichever has the larger deviations. With
-`balance = :auto` the weights of the groups are made from the data and from the fit itself, by
-reweighting (the iteratively reweighted least squares of statistics):
-
- 1. The fit runs without balance (round 0). This is the warm start: the balance is only
-    estimated at parameters that are already reasonable, so that a bad initial guess cannot make a
-    group take the fit by being badly described at first.
- 2. The scale of each group is `σ² = u² + s²` ([`group_scales`](@ref)): `u` is the standard
-    uncertainty of its measurements (the median relative uncertainty over `k = 2`, so that the
-    uncertainties of different properties become comparable as fractions of their values: 3 % of a
-    heat capacity and 0.05 % of a density are on the same footing), and `s` is how far the model is
-    from the data (`1.4826` times the median of `|log(calculated / measured)|`, robust to
-    outliers). A group with fewer than $BALANCE_MIN_POINTS points has no `s`: it is weighted by the uncertainty of its
-    measurements alone. `σ` is never smaller than $(BALANCE_SIGMA_FLOOR * 100) % (the floor).
- 3. The weight of a group is `1 / σ²` over the geometric mean of all of them, so that the groups
-    that the model describes best, and measured with the smallest uncertainty, count more. The
-    ratio of the weights of two groups is kept below `balance_ratio` (`:auto` is $(BALANCE_AUTOMATIC_RATIO), a
-    safety limit that rarely acts; give a number to bound it, `10` lets the best group count at
-    most ten times the worst).
- 4. The new weight is mixed with the old one in the logarithm (`balance_damping`, `0.5` by default,
-    `1` takes the new one whole) and the fit runs again from the last parameters. There are
-    `balance_rounds` rounds (`3` by default).
-
-The weights that you give to the properties (`group_weights` of [`fit_data`](@ref)) stay on top:
-they multiply the balance, so a property that you ask to count more always counts more than the
-balance alone would give. [`balance_report`](@ref) lists the weights and the scales of each round,
-and `group_report(result)` has the final `weight` of each group. The balance has a cost that is worth
-knowing: the properties that the model fits best dominate, and a bad model of one property makes
-it count less, which is what a fit with uncertainties does, but it can hide a deficiency of the
-model that the plain sum would show; compare the `group_report` with and without it.
-
-# The `:optimization` backend
-
-`optimizer` is a solver of Optimization.jl (`using OptimizationOptimJL` for `LBFGS()`, `BFGS()`,
+Fit the free parameters of `problem` ([`FitProblem`](@ref)) by minimizing [`objective`](@ref) on
+the points of `subset` with `optimizer`, a solver of [Optimization.jl](https://docs.sciml.ai/Optimization/stable/).
+This method is added by the package extension that is loaded with `using Optimization`; the
+solver comes from a package of its own (`using OptimizationOptimJL` for `LBFGS()`, `BFGS()`,
 `IPNewton()`, `Newton()`, `NelderMead()`, ...; `OptimizationBBO` and `OptimizationMetaheuristics`
 for the heuristic ones).
 
@@ -514,118 +334,5 @@ given as `ad` is wrapped the same way when the solver needs the Hessian; a secon
 no differentiation. `bounds = false` leaves the bounds of the [`ParameterSpace`](@ref) out,
 which the derivative-free `NelderMead()` and the plain `Newton()` need. `initial` replaces the
 initial values of the free parameters; other keywords go to `Optimization.solve`.
-
-The fit records a [`FitHistory`](@ref) (`result.history`, drawn by [`plot_history`](@ref)) and
-searches in scaled parameters, with these keywords:
-
-  - `history = :full` (default) records the loss, the gradient, the step, the parameters, the
-    loss of each group and the validation loss at each iteration (the last two cost one more
-    evaluation of the model per iteration); `:basic` leaves those two out and `:none` records
-    nothing.
-  - `scale = :auto` (default) searches in `θ / s` with `s` the size of each initial value (its
-    absolute value, or the width of its bounds when it is zero), so that parameters that differ by
-    orders of magnitude (a segment number of 2 and a dispersion energy of 250 K) take steps of the
-    same relative size, which is what the quasi-Newton solvers need to work well. `:none` searches in
-    the parameters themselves and a vector gives `s`.
-  - `keep_best = :final` (default) returns the last iterate; `:validation` returns the one with
-    the smallest validation loss, which is the cure for a fit that overfits the training points
-    while it keeps lowering their loss. `patience = 50` stops the search after that many iterations
-    without a new best validation loss (early stopping; it needs validation points and `history
-    != :none`).
-  - `stagnation = (window = 25, tolerance = 1e-9)` finds a search that is stuck: the loss has
-    fallen by less than `tolerance` (relative) in the last `window` iterations without the solver
-    declaring convergence. The search is then restarted from where it is (`restarts` times, `0` by
-    default: it only ends), which erases the memory of the steps that a quasi-Newton solver
-    (`LBFGS`) keeps and that goes bad on a curved valley; when the restarts do not
-    improve the loss, the `fallback` solver (another `optimizer`, for instance a derivative-free
-    one) takes over from the same point. The restarts and the switch are in the `events` of the
-    history. This is a small polyalgorithm: a solver after another, each one doing what it is good at.
-
-`warn_bounds = false` turns off the warning about the parameters that ended at a bound
-([`bound_report`](@ref) has them; [`compare_fits`](@ref) uses it and counts them in its table).
 """
-function fit_parameters(
-    problem::FitProblem;
-    backend::Symbol = :optimization,
-    balance::Symbol = :none,
-    balance_ratio = :auto,
-    balance_rounds::Integer = 3,
-    balance_damping::Real = 0.5,
-    warn_bounds::Bool = true,
-    kwargs...,
-)
-    balance in (:none, :auto) ||
-        throw(ArgumentError("balance is :none or :auto, got $(repr(balance))"))
-    result = if balance === :none
-        fit_backend(Val(backend), problem; kwargs...)
-    else
-        balanced_fit(
-            backend,
-            problem,
-            balance_ratio_of(balance_ratio),
-            Int(balance_rounds),
-            Float64(balance_damping);
-            kwargs...,
-        )
-    end
-    (warn_bounds && get(kwargs, :bounds, true) !== false) && warn_at_bounds(result)
-    return result
-end
-
-# The fit with the balance of the groups: the fit without it, then rounds that reweight the
-# groups from the scales at the last parameters and fit again from there.
-function balanced_fit(backend, problem, ratio, rounds, damping; kwargs...)
-    rounds >= 1 || throw(ArgumentError("balance_rounds must be at least 1, got $rounds"))
-    0 < damping <= 1 || throw(ArgumentError("balance_damping is in (0, 1], got $damping"))
-    result = fit_backend(Val(backend), problem; kwargs...)
-    history = result.history
-    weights = ones(length(problem.data.groups))
-    current = problem
-    for round = 1:rounds
-        scales = group_scales(current, result.θ)
-        target = balance_target(scales, ratio)
-        weights = exp.((1 - damping) .* log.(weights) .+ damping .* log.(target))
-        current = with_balance(problem, weights)
-        options = merge(NamedTuple(kwargs), (; initial = result.θ))
-        next = fit_backend(Val(backend), current; options...)
-        history =
-            history === nothing || next.history === nothing ? nothing :
-            with_round(
-                append_round(history, next.history, round),
-                copy(weights),
-                scales.measurement,
-                scales.model,
-            )
-        result = FitResult(current, next.θ, next.retcode, next.solution; history)
-    end
-    return result
-end
-
-# A warning for the parameters that the search left at a bound.
-function warn_at_bounds(result::FitResult)
-    stuck = filter(r -> r.status !== :inside, bound_report(result))
-    isempty(stuck) && return nothing
-    list = join(("$(r.name) ($(r.status) bound, $(r.value))" for r in stuck), ", ")
-    @warn "the fit ended at a bound of the parameters: $list. The data ask for more than the bounds allow, or a compromise that the parameter cannot give alone; widen the bound to see which, and `group_report(result)` shows how the loss is shared among the properties"
-    return nothing
-end
-
-"""
-    fit_backend(Val(name), problem; kwargs...) -> FitResult
-
-The method that a backend of [`fit_parameters`](@ref) adds for its `name` (a package extension).
-"""
-function fit_backend(::Val{B}, ::FitProblem; kwargs...) where {B}
-    hint = if B === :optimization
-        " (load it with `using Optimization`, and a solver package such as `using OptimizationOptimJL`)"
-    elseif B === :clapeyron
-        " (load it with `using Clapeyron`)"
-    else
-        ""
-    end
-    throw(
-        ArgumentError(
-            "the backend $(repr(B)) of the fit is not available$hint; the backends are :optimization and :clapeyron",
-        ),
-    )
-end
+function fit_parameters end

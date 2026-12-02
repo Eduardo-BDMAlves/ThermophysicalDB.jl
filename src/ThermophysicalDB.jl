@@ -129,6 +129,7 @@ include("fit/problem.jl")
 include("fit/balance.jl")
 include("fit/compare.jl")
 include("fit/report.jl")
+include("fit/function.jl")
 include("plots/history.jl")
 include("precompile.jl")
 
@@ -156,6 +157,8 @@ export AbstractLoss,
     group_report,
     fit_report,
     FitReport,
+    property_function,
+    FittedFunction,
     table_string,
     group_scales,
     balance_report,

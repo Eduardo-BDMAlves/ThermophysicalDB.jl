@@ -15,6 +15,27 @@ model and each baseline the columns `mean_abs_<label>`, `bias_<label>` and `max_
 fitted model) and `report.title` the sentence that heads the printed table. Printed, it shows
 both tables and says what each number is. [`table_string`](@ref) gives them as text, Markdown,
 HTML or LaTeX.
+
+# What each number is for
+
+- **AAD** (mean absolute deviation): the typical size of the error, in the unit of the deviation
+  (percent by default). It is the first number to read.
+- **bias**: the mean *signed* deviation. A scatter averages to zero; a bias that does not is an
+  offset of the model (or of a reference of the data), which a better correlation can remove.
+- **max**: the worst point. A correlation is used up to the edges of its data, so the largest
+  deviation tells how far to trust it.
+- **RMS** (root mean square of the pooled points): like the AAD, but a large deviation weighs
+  more. Least squares minimizes it, and comparing the RMS of the training, validation and test
+  points is the check for overfitting: a validation RMS far above the training one means that the
+  model learned the noise of the points it saw.
+- **AIC** and **BIC**: a model with more parameters always fits the training points better, so
+  the error alone cannot say how many parameters are worth having. For Gaussian errors,
+  ``\\mathrm{AIC} = n\\ln(\\mathrm{SSE}/n) + 2k`` and ``\\mathrm{BIC} = n\\ln(\\mathrm{SSE}/n) + k\\ln n``,
+  with ``n`` points, ``k`` free parameters and ``\\mathrm{SSE}`` the sum of the squared deviations
+  of the training points. The first term is the fit and the second a price for each parameter
+  (BIC's is larger when ``n > 7``). The lower value is the better trade; only differences between
+  models fitted to the same points mean something (a difference below 2 is a tie), and the
+  points of one article are not independent, so they are a guide and not a test.
 """
 struct FitReport
     name::String

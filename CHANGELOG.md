@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning].
 
 ## [Unreleased]
 
+- The function of a fit (issue 44, ninth part):
+  - `property_function(result)` (or `property_function(result, "Mass density")`) returns a `FittedFunction`: the fitted property as `f(p, T)`, in SI (pascal and kelvin), with `f(p, T, z)` as Clapeyron takes the composition (ignored for one component), `f.(p, T)` for many points and `f(1u"MPa", 300u"K")` with Unitful, DynamicQuantities or FlexUnits quantities, which returns a quantity in the unit of the data. `result(p, T)` is the short form.
+  - `property_function(model, property; unit = "kg/m3")` gives a reference model (`IAPWS95()` of Clapeyron, a `FunctionModel`) the same interface, to compare it with the fitted one.
+  - The docstrings of `FitReport` and `FitComparison` say what AAD, bias, max, RMS, AIC and BIC are for.
 - Reports of a fit (issue 44, eighth part):
   - `fit_report(result; baseline = ...)` gives the table of a fit: for each property (and phase) the points `n` and the mean absolute deviation `mean_abs` (AAD), the `bias` and the largest deviation `max_abs`, on the test (or training) points, with the pooled RMS of each subset and the AIC and BIC. It is a Tables.jl table (`DataFrame(report)` works) and prints as a formatted table that says what each number is; `table_string(report; backend = :latex)` gives the table of a paper (`:text`, `:markdown`, `:html` too).
   - `baseline` puts other models on the same points: a model, a `name => model` pair, a collection of them, or `:initial` (the start of the fit). A `FitResult` printed in the REPL shows the table.
