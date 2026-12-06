@@ -38,6 +38,32 @@ Base.show(io::IO, c::LinearConstraints) = print(
     " coefficients)",
 )
 
+"""
+    constraint_violation(n, equalities, inequalities) -> Float64
+
+The largest violation of the linear constraints by the coefficients `n`, relative to the size of each condition
+(its row times the coefficients, and its right-hand side): `|rows n - rhs|` for an equality and `max(rhs - rows n, 0)`
+for an inequality (`rows n >= rhs`). Zero means feasible. `nothing` stands for no constraints.
+"""
+function constraint_violation(
+    n::AbstractVector{<:Real},
+    equalities::Union{Nothing,LinearConstraints},
+    inequalities::Union{Nothing,LinearConstraints},
+)
+    worst = 0.0
+    for (cons, equality) in ((equalities, true), (inequalities, false))
+        cons === nothing && continue
+        for i = 1:length(cons)
+            row = view(cons.rows, i, :)
+            value = sum(row[j] * n[j] for j in eachindex(n))
+            scale = sum(abs(row[j] * n[j]) for j in eachindex(n)) + abs(cons.rhs[i]) + eps()
+            gap = equality ? abs(value - cons.rhs[i]) : max(cons.rhs[i] - value, 0.0)
+            worst = max(worst, gap / scale)
+        end
+    end
+    return worst
+end
+
 # states where a term is not defined (the non-analytic terms at the critical point itself) give no row
 function drop_nonfinite(c::LinearConstraints)
     keep = Bool[all(isfinite, view(c.rows, i, :)) && isfinite(c.rhs[i]) for i = 1:length(c)]

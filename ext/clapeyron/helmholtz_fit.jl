@@ -776,10 +776,21 @@ function ThermophysicalDB.fit_helmholtz(
 )
     # the options of the call: the struct, with the keywords that were given flat (`ridge = 1e-9`) on top
     opts = isempty(changes) ? options : ThermophysicalDB.update_options(options; changes...)
-    opts.selection.structure === :none ||
-        return select_structure(data, terms, template, opts, robust_weights)
-    fit = helmholtz_fit_once(data, terms, template, opts, robust_weights)
-    return perturbed_restarts(fit, data, template, opts, robust_weights)
+    fit = if opts.selection.structure === :none
+        perturbed_restarts(
+            helmholtz_fit_once(data, terms, template, opts, robust_weights),
+            data,
+            template,
+            opts,
+            robust_weights,
+        )
+    else
+        select_structure(data, terms, template, opts, robust_weights)
+    end
+    ref = opts.refinement
+    (ref.bank || ref.polish) &&
+        (fit = refine_terms(fit, data, template, opts, robust_weights))
+    return fit
 end
 
 # Score to compare two fits of the same data: converged first, then the validation cost (the training one without
@@ -928,6 +939,7 @@ function select_structure(data, terms, template, opts, robust_weights)
         f.covariance,
         f.s2,
         f.critical_origin,
+        f.optimality,
     )
 end
 
@@ -1047,6 +1059,7 @@ function helmholtz_fit_once(data, terms, template, opts, robust_weights)
     gl = opts.globalization
     rejections = 0
     stable_count = 0
+    restored = false          # whether the start was checked against the constraints
     stop = :budget
     # the saturation rows come in after the others have converged and take their own iterations
     budget = saturation_on ? iterations : iterations + opts.saturation.extra_iterations
@@ -1088,6 +1101,38 @@ function helmholtz_fit_once(data, terms, template, opts, robust_weights)
         end
         w = sys.w .* sqrt.(view(omega, sys.keep))
         J, r, wd = sys.J, sys.r, w
+        # A start that violates the constraints (a warm start from an equation fitted without them) is first moved to the
+        # feasible set with the least change of what the equation gives at the points (the Gauss-Newton step for zero
+        # residuals). The constraints are linear in the coefficients, so every later step keeps them satisfied and the line
+        # search can compare iterates by the cost of the data alone; without this the step that restores feasibility
+        # raises that cost and is rejected at every iteration.
+        if !restored &&
+           !only_pressure &&
+           (equalities !== nothing || inequalities !== nothing)
+            restored = true
+            nvec = vcat(current.n, m)
+            if ThermophysicalDB.constraint_violation(nvec, equalities, inequalities) >
+               1.0e-9
+                fstep = ThermophysicalDB.helmholtz_step(
+                    J,
+                    zero(r),
+                    wd,
+                    nvec;
+                    ridge = ridge0,
+                    free = free_all,
+                    equalities,
+                    inequalities,
+                    equality_method,
+                )
+                current = ThermophysicalDB.with_coefficients(
+                    current,
+                    current.n .+ fstep.delta_n[1:length(current)],
+                )
+                m .+= fstep.delta_n[(length(current)+1):end]
+                sse_previous = Inf
+                continue
+            end
+        end
         step = ThermophysicalDB.helmholtz_step(
             J,
             r,
@@ -1283,6 +1328,13 @@ function helmholtz_fit_once(data, terms, template, opts, robust_weights)
         free = free_all,
         equalities,
     )
+    optimality = ThermophysicalDB.helmholtz_optimality(
+        sys.J,
+        sys.r,
+        wfinal;
+        free = free_all,
+        equalities,
+    )
     # deviation of each group in units of the standard uncertainty
     summary = NamedTuple{
         (:property, :phase, :n, :rms, :bias, :outliers),
@@ -1325,6 +1377,7 @@ function helmholtz_fit_once(data, terms, template, opts, robust_weights)
         cov.covariance,
         cov.s2,
         (T = :fitted, p = :fitted, rho = :fitted),
+        optimality,
     )
 end
 
@@ -1537,6 +1590,7 @@ function ThermophysicalDB.fit_helmholtz(
         fit.covariance,
         fit.s2,
         origin,
+        fit.optimality,
     )
     rep = report ? ThermophysicalDB.fit_report(fit, fitdata; name) : nothing
     return (; fit, data = fitdata, report = rep)

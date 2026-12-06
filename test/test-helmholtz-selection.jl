@@ -151,6 +151,76 @@
         freeze_after = 0,
     ).converged
 
+    # optimality of the converged fit: a small normalized gradient
+    @test isfinite(fit.optimality.gradient) && fit.optimality.gradient < 0.05
+
+    # refinement of the exponents (bank) and of the continuous parameters (derivative-free polish): never worse. Only
+    # one family is free in each case, started from the reference coefficients, to keep the trial fits few and well posed.
+    best_validation(f) = minimum(f.validation)
+    bank = fit_helmholtz(
+        data,
+        ref,
+        water;
+        ridge = 1.0e-8,
+        robust = :none,
+        keep_best = :validation,
+        fixed = [:exponential, :gaussian, :nonanalytic],
+    )
+    banked = fit_helmholtz(
+        data,
+        ref,
+        water;
+        ridge = 1.0e-8,
+        robust = :none,
+        keep_best = :validation,
+        fixed = [:exponential, :gaussian, :nonanalytic],
+        bank = true,
+        candidates = 2,
+        sweeps = 1,
+    )
+    @test best_validation(banked) <= best_validation(bank) * (1 + 1.0e-9)
+    gauss = fit_helmholtz(
+        data,
+        ref,
+        water;
+        ridge = 1.0e-8,
+        robust = :none,
+        keep_best = :validation,
+        fixed = [:polynomial, :exponential, :nonanalytic],
+    )
+    polished = refine_helmholtz(
+        gauss,
+        data;
+        options = update_options(
+            gauss.options;
+            polish = true,
+            polish_parameters = :gaussian,
+            polish_iterations = 2,
+        ),
+    )
+    @test best_validation(polished) <= best_validation(gauss) * (1 + 1.0e-9)
+
+    # a start that violates the constraints: the critical point and the stability imposed on a fit made without them. The
+    # first step moves the equation to the feasible set, and the line search then compares feasible iterates.
+    crit = (T = 647.096, p = 22.064e6, rho_mass = 322.0)
+    warm = fit_helmholtz(
+        data,
+        fit.terms,
+        water;
+        ridge = 1.0e-8,
+        robust = :none,
+        critical = crit,
+        critical_point = true,
+        stability = true,
+    )
+    @test maximum(abs.(warm.terms.n .- fit.terms.n)) > 0
+    Mw = Clapeyron.molecular_weight(warm.fluid)
+    pressure_at(rho) = Clapeyron.pressure(warm.fluid, Mw / rho, 647.096)
+    h = 1.0e-3
+    @test abs(pressure_at(322.0) - 22.064e6) < 1.0e-4 * 22.064e6                       # p(Tc, rhoc) = pc
+    @test abs((pressure_at(322.0 * (1 + h)) - pressure_at(322.0 * (1 - h))) / (2h)) <
+          1.0e-4 * 22.064e6   # (dp/drho)_T = 0
+
     # the selection needs validation points
     nodata = FitData(
         [
@@ -183,6 +253,14 @@
         ridge = 1.0e-8,
         robust = :none,
         structure = :backward,
+    )
+    @test_throws ArgumentError fit_helmholtz(
+        nodata,
+        start,
+        water;
+        ridge = 1.0e-8,
+        robust = :none,
+        bank = true,
     )
 end
 
@@ -232,4 +310,62 @@ end
     path = tempname() * ".toml"
     write_options(path, o)
     @test read_options(HelmholtzOptions, path) == o
+end
+
+@testitem "RefinementOptions: validation, flat keywords and TOML" begin
+    using ThermophysicalDB
+    r = RefinementOptions()
+    @test !r.bank && !r.polish && r.polish_parameters === :both
+    @test_throws ArgumentError RefinementOptions(candidates = 0)
+    @test_throws ArgumentError RefinementOptions(poly_t = Float64[])
+    @test_throws ArgumentError RefinementOptions(polish_parameters = :x)
+    o = update_options(
+        HelmholtzOptions();
+        bank = true,
+        polish = true,
+        exp_l = [2.0, 1.0, 1.0],
+    )
+    @test o.refinement.bank && o.refinement.polish && o.refinement.exp_l == [1.0, 2.0]
+    path = tempname() * ".toml"
+    write_options(path, o)
+    @test read_options(HelmholtzOptions, path) == o
+end
+
+@testitem "helmholtz_optimality: gradient and multipliers of a linear least squares" begin
+    using ThermophysicalDB, Random, LinearAlgebra
+    rng = Random.MersenneTwister(4)
+    m, N = 120, 5
+    J = randn(rng, m, N)
+    w = fill(10.0, m)
+    y = J * [1.0, -1.0, 0.5, 2.0, 0.0] .+ 0.05 .* randn(rng, m)
+    n = J \ y
+    r = y .- J * n
+    o = helmholtz_optimality(J, r, w)
+    @test o.gradient < 1.0e-10 && isempty(o.multipliers)          # the least-squares solution: gradient zero
+    # one equality that the unconstrained minimum does not satisfy: the projected gradient is zero, the multiplier is not
+    cons = ThermophysicalDB.LinearConstraints([1.0 0.0 0.0 0.0 0.0], [0.0])
+    nc = copy(n)
+    d = Symbol[]
+    # the constrained minimum: set n1 = 0 and solve for the rest
+    nr = J[:, 2:end] \ y
+    nc = [0.0; nr]
+    rc = y .- J * nc
+    oc = helmholtz_optimality(J, rc, w; equalities = cons)
+    @test oc.gradient < 1.0e-10 &&
+          length(oc.multipliers) == 1 &&
+          abs(oc.multipliers[1]) > 1.0e-6
+    # a point that is not a minimum has a gradient
+    @test helmholtz_optimality(J, y .- J * (n .+ 0.3), w).gradient > 1.0e-3
+end
+
+@testitem "constraint_violation: equalities, inequalities and no constraints" begin
+    using ThermophysicalDB
+    using ThermophysicalDB: LinearConstraints, constraint_violation
+    eq = LinearConstraints([1.0 1.0 0.0], [2.0])
+    ineq = LinearConstraints([0.0 1.0 1.0], [1.0])
+    @test constraint_violation([1.0, 1.0, 5.0], eq, ineq) == 0                 # both satisfied
+    @test constraint_violation([1.0, 1.5, 5.0], eq, ineq) > 0.1                # the equality is violated
+    @test constraint_violation([1.0, 1.0, -5.0], eq, ineq) > 0.5               # the inequality is violated
+    @test constraint_violation([1.0, 1.0, 0.0], eq, ineq) == 0                 # on the boundary
+    @test constraint_violation([1.0, 1.0, 5.0], nothing, nothing) == 0
 end

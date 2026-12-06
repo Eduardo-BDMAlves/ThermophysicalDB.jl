@@ -362,6 +362,7 @@ unit_derivatives
 unit_third_derivative
 LinearConstraints
 critical_point_constraints
+constraint_violation
 stability_constraints
 heat_capacity_constraints
 maxwell_row!
@@ -395,6 +396,7 @@ IdealOptions
 ConstraintOptions
 SelectionOptions
 GlobalizationOptions
+RefinementOptions
 update_options
 to_dict
 from_dict

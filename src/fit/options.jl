@@ -750,10 +750,117 @@ Base.@kwdef struct GlobalizationOptions <: AbstractFitOptions
 end
 
 """
-    HelmholtzOptions(; solver, robust, saturation, ideal, constraints, selection, globalization)
+    RefinementOptions(; bank, polish, sweeps, candidates, screening_iterations, improvement, seed, poly_t, poly_d,
+                        exp_t, exp_d, exp_l, polish_parameters, polish_iterations, polish_step, polish_tolerance)
+
+Refinement of the nonlinear parameters (exponents and shape parameters) of the terms of [`fit_helmholtz`](@ref),
+which the linear fit does not estimate. It needs validation points: a candidate is kept only if the validation cost
+falls.
+
+  - `bank = true` searches a **bank of terms**: for each term, from the least important one, the exponents are replaced
+    by candidates of the bank (the `candidates` of them: the neighbours of the current values in the bank plus a random
+    sample), the coefficients are refitted quickly (`screening_iterations` iterations, no saturation rows and no
+    robust weights) and the best candidate is kept if it lowers the validation cost by the relative `improvement`;
+    `sweeps` passes at most. The bank follows the usual practice for these equations: exponents of `tau` in
+    multiples of `1/8` (or `1/4`) and integer exponents of `delta` and of the exponential factor:
+    `poly_t`, `poly_d` (polynomial terms), `exp_t`, `exp_d`, `exp_l` (exponential terms). The defaults are a
+    starting point to adjust to the fluid, not values taken from a particular equation.
+  - `polish = true` then adjusts the continuous parameters (`polish_parameters`: `:gaussian` for `eta`, `beta`, `gamma`, `epsilon`
+    of the Gaussian terms, `:t` for the exponents of `tau`, or `:both`) with a derivative-free
+    **compass (pattern) search**: each parameter is moved by `polish_step` (relative) up and down, an improvement is
+    kept, and the steps are halved when none helps, up to `polish_iterations` rounds or a relative step below
+    `polish_tolerance`. The coefficients are refitted at each trial (separable problem: only the nonlinear parameters
+    are searched).
+
+At the end the equation is refitted with the full options, and the refined one is returned only if its validation
+cost is not worse than the one before.
+"""
+Base.@kwdef struct RefinementOptions <: AbstractFitOptions
+    bank::Bool = false
+    polish::Bool = false
+    sweeps::Int = 1
+    candidates::Int = 40
+    screening_iterations::Int = 4
+    improvement::Float64 = 1.0e-3
+    seed::Int = 1
+    poly_t::Vector{Float64} = collect(0.0:0.125:2.0)
+    poly_d::Vector{Float64} = collect(1.0:7.0)
+    exp_t::Vector{Float64} = collect(0.0:0.25:8.0)
+    exp_d::Vector{Float64} = collect(1.0:10.0)
+    exp_l::Vector{Float64} = collect(1.0:6.0)
+    polish_parameters::Symbol = :both
+    polish_iterations::Int = 40
+    polish_step::Float64 = 0.05
+    polish_tolerance::Float64 = 1.0e-3
+    function RefinementOptions(
+        bank,
+        polish,
+        sweeps,
+        candidates,
+        screening_iterations,
+        improvement,
+        seed,
+        poly_t,
+        poly_d,
+        exp_t,
+        exp_d,
+        exp_l,
+        polish_parameters,
+        polish_iterations,
+        polish_step,
+        polish_tolerance,
+    )
+        check_positive(:RefinementOptions, :sweeps, sweeps)
+        check_positive(:RefinementOptions, :candidates, candidates)
+        check_positive(:RefinementOptions, :screening_iterations, screening_iterations)
+        check_positive(:RefinementOptions, :improvement, improvement; strict = false)
+        for (name, bank_values) in (
+            (:poly_t, poly_t),
+            (:poly_d, poly_d),
+            (:exp_t, exp_t),
+            (:exp_d, exp_d),
+            (:exp_l, exp_l),
+        )
+            isempty(bank_values) &&
+                throw(ArgumentError("`$name` of RefinementOptions is empty"))
+            all(isfinite, bank_values) ||
+                throw(ArgumentError("`$name` of RefinementOptions must be finite"))
+        end
+        check_choice(
+            :RefinementOptions,
+            :polish_parameters,
+            polish_parameters,
+            (:gaussian, :t, :both),
+        )
+        check_positive(:RefinementOptions, :polish_iterations, polish_iterations)
+        check_positive(:RefinementOptions, :polish_step, polish_step)
+        check_positive(:RefinementOptions, :polish_tolerance, polish_tolerance)
+        return new(
+            bank,
+            polish,
+            sweeps,
+            candidates,
+            screening_iterations,
+            improvement,
+            seed,
+            sort(unique(poly_t)),
+            sort(unique(poly_d)),
+            sort(unique(exp_t)),
+            sort(unique(exp_d)),
+            sort(unique(exp_l)),
+            polish_parameters,
+            polish_iterations,
+            polish_step,
+            polish_tolerance,
+        )
+    end
+end
+
+"""
+    HelmholtzOptions(; solver, robust, saturation, ideal, constraints, selection, globalization, refinement)
 
 All the options of [`fit_helmholtz`](@ref), in groups: [`SolverOptions`](@ref), [`RobustOptions`](@ref),
-[`SaturationOptions`](@ref), [`IdealOptions`](@ref), [`ConstraintOptions`](@ref), [`SelectionOptions`](@ref) and [`GlobalizationOptions`](@ref). The function also takes
+[`SaturationOptions`](@ref), [`IdealOptions`](@ref), [`ConstraintOptions`](@ref), [`SelectionOptions`](@ref), [`GlobalizationOptions`](@ref) and [`RefinementOptions`](@ref). The function also takes
 every option as a flat keyword (`ridge = 1e-9`, `robust = :cauchy`, `stability = true`), which goes to its
 group; `fit_helmholtz(...; options = opts, ridge = 1e-9)` is `opts` with that change.
 
@@ -771,6 +878,7 @@ Base.@kwdef struct HelmholtzOptions <: AbstractFitOptions
     constraints::ConstraintOptions = ConstraintOptions()
     selection::SelectionOptions = SelectionOptions()
     globalization::GlobalizationOptions = GlobalizationOptions()
+    refinement::RefinementOptions = RefinementOptions()
 end
 
 # The flat names of every group of `HelmholtzOptions`, and the names that the old keywords had for a field
@@ -817,6 +925,24 @@ const HELMHOLTZ_FLAT = (
         :perturbation_scale,
         :perturbation_seed,
     ),
+    refinement = (
+        :bank,
+        :polish,
+        :sweeps,
+        :candidates,
+        :screening_iterations,
+        :improvement,
+        :seed,
+        :poly_t,
+        :poly_d,
+        :exp_t,
+        :exp_d,
+        :exp_l,
+        :polish_parameters,
+        :polish_iterations,
+        :polish_step,
+        :polish_tolerance,
+    ),
 )
 
 # A flat name to the field of its group.
@@ -843,6 +969,7 @@ function update_options(o::HelmholtzOptions; changes...)
         :constraints => o.constraints,
         :selection => o.selection,
         :globalization => o.globalization,
+        :refinement => o.refinement,
     )
     flat = Dict{Symbol,Dict{Symbol,Any}}(g => Dict{Symbol,Any}() for g in keys(groups))
     valid = Set{Symbol}(keys(groups))
@@ -889,6 +1016,7 @@ function update_options(o::HelmholtzOptions; changes...)
                 :constraints,
                 :selection,
                 :globalization,
+                :refinement,
             )
         )...,
     )

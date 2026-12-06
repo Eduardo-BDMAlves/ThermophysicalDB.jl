@@ -49,6 +49,49 @@ function helmholtz_covariance(
 end
 
 """
+    helmholtz_optimality(J, r, w; free = nothing, equalities = nothing)
+
+First-order optimality (KKT) of a weighted least-squares fit with the Jacobian `J`, residuals `r` and weights `w`, in
+the variables scaled to unit column norm. The gradient of the cost is `g = A' (w r)` with `A = W J`; the
+equality constraints `C n = c` (`equalities`) take the part `C' lambda` of it (the Lagrange multipliers `lambda`),
+and what is left, the gradient projected on the null space of `C`, is zero at a constrained minimum.
+Returns `(; gradient, kkt, multipliers)`: `kkt` is the norm of the projected gradient (the KKT residual),
+`gradient` is `kkt / (norm(A) norm(w r))` (norm of `A` in the Frobenius sense), a dimensionless measure that is
+about `1e-6` or less at a well converged fit, and `multipliers` are the multipliers of the equalities in the
+scaled variables (a large one marks a constraint that costs the fit much). The ridge, the robust weights frozen
+in `w` and the inequality constraints are not part of it. See Nocedal and Wright, *Numerical Optimization*, 2nd ed.
+(Springer, 2006), chapter 12.
+"""
+function helmholtz_optimality(
+    J::AbstractMatrix{Float64},
+    r::AbstractVector{Float64},
+    w::AbstractVector{Float64};
+    free::Union{Nothing,AbstractVector{Bool}} = nothing,
+    equalities::Union{Nothing,LinearConstraints} = nothing,
+    rank_tolerance::Real = 1.0e-10,
+)
+    A = J .* w
+    s = [norm(view(A, :, j)) for j in axes(A, 2)]
+    live = [j for j in axes(A, 2) if s[j] > 0 && (free === nothing || free[j])]
+    isempty(live) && return (; gradient = 0.0, kkt = 0.0, multipliers = Float64[])
+    As = A[:, live] ./ s[live]'
+    b = w .* r
+    g = As' * b
+    multipliers = Float64[]
+    projected = g
+    if equalities !== nothing && !isempty(equalities)
+        C = equalities.rows[:, live] ./ s[live]'
+        F = svd(C; full = true)
+        k = count(>(rank_tolerance * max(F.S[1], eps())), F.S)
+        # C' lambda = g in the least-squares sense: lambda = U S^-1 V' g
+        multipliers = F.U[:, 1:k] * ((F.V[:, 1:k]' * g) ./ F.S[1:k])
+        projected = F.V[:, (k+1):end]' * g
+    end
+    kkt = norm(projected)
+    return (; gradient = kkt / max(norm(As) * norm(b), eps()), kkt, multipliers)
+end
+
+"""
     helmholtz_gradients(fit, group, T, p)
 
 The gradient of the property of `group` with respect to the coefficients of the equation of `fit`, at the

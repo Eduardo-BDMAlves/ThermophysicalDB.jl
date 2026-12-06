@@ -34,6 +34,7 @@ const FAMILY = :clapeyron
 
 include("clapeyron/helmholtz.jl")
 include("clapeyron/helmholtz_fit.jl")
+include("clapeyron/helmholtz_refine.jl")
 include("clapeyron/helmholtz_saturation.jl")
 
 # ---- phase ------------------------------------------------------------------------------

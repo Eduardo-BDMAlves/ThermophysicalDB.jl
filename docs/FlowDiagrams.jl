@@ -6,7 +6,16 @@
 
 module FlowDiagrams
 
-export FlowFigure, box, arrow, flowchart, objective_evaluation, fit_algorithm
+export FlowFigure,
+    box,
+    arrow,
+    flowchart,
+    objective_evaluation,
+    fit_algorithm,
+    helmholtz_overview,
+    helmholtz_iteration,
+    helmholtz_phases,
+    helmholtz_critical_rule
 
 struct FlowFigure
     svg::String
@@ -502,6 +511,395 @@ function fit_algorithm()
         width = 900,
         height = 960,
         title = "How fit_parameters works",
+    )
+end
+
+# ----------------------------------------------------------------------------------
+# The charts of the tutorial of the fit of an empirical Helmholtz equation
+# ----------------------------------------------------------------------------------
+
+# Boxes of a column: each spec is `(id, lines, kind)` or `(id, lines, kind, shape)`; the boxes are
+# stacked from `top` with `gap` between them, each as high as its lines need (a diamond needs more).
+function stack(specs; x = 450.0, width = 640.0, top = 20.0, gap = 38.0)
+    boxes = []
+    y = top
+    for spec in specs
+        id, lines, kind = spec[1], spec[2], spec[3]
+        shape = length(spec) >= 4 ? spec[4] : :box
+        w = length(spec) >= 5 ? spec[5] : width
+        h = shape === :diamond ? 96.0 : 24.0 + 17.0 * length(lines)
+        push!(boxes, box(id, x, y + h / 2, w, h, lines; kind, shape))
+        y += h + gap
+    end
+    return boxes, y - gap
+end
+
+# The arrows between consecutive boxes of a column.
+chain(boxes) = [arrow(boxes[i].id, boxes[i+1].id) for i = 1:(length(boxes)-1)]
+
+"""
+    helmholtz_overview() -> FlowFigure
+
+What `fit_helmholtz(view, fluid)` does, from the points of the database to the report.
+"""
+function helmholtz_overview()
+    boxes, bottom = stack(
+        [
+            (
+                :view,
+                [
+                    "the points of the database (a view)",
+                    "`points(db; ...)`: ρ(p, T), c_p, w, p_sat of one substance",
+                ],
+                :data,
+            ),
+            (
+                :split,
+                [
+                    "`fit_data`: groups, weights and split",
+                    "groups by property and phase · weight 1/u² · train, validation, test",
+                ],
+                :data,
+            ),
+            (
+                :critical,
+                [
+                    "critical constants Tc, pc, ρc",
+                    "given → fixed · points agree → fixed · otherwise fitted",
+                ],
+                :decision,
+            ),
+            (
+                :start,
+                [
+                    "structure and starting point",
+                    "the terms (exponents) of `fluid`; every coefficient nᵢ = 0",
+                ],
+                :model,
+            ),
+            (
+                :solver,
+                [
+                    "the solver: damped Gauss–Newton",
+                    "repeats the next figure until the cost stops changing",
+                ],
+                :solver,
+            ),
+            (
+                :after,
+                [
+                    "covariance and optimality of the result",
+                    "Cov(n) = s²(JᵀWJ)⁻¹ · gradient projected on the constraints",
+                ],
+                :result,
+            ),
+            (
+                :fit,
+                [
+                    "`HelmholtzFit`",
+                    "coefficients, Clapeyron `SingleFluid`, rows, validation history",
+                ],
+                :result,
+            ),
+            (
+                :report,
+                [
+                    "`fit_report(fit, data)`",
+                    "deviation by subset, property, region · uncertainty",
+                ],
+                :result,
+            ),
+        ];
+        x = 370.0,
+        width = 600.0,
+    )
+    constraints = box(
+        :constraints,
+        790,
+        boxes[5].y,
+        200,
+        96,
+        ["constraints", "critical point as", "equalities in the", "null space of J"];
+        kind = :balance,
+    )
+    arrows = vcat(
+        chain(boxes),
+        [arrow(:constraints, :solver; from_side = :l, to_side = :r, dashed = true)],
+    )
+    return flowchart(
+        vcat(boxes, [constraints]),
+        arrows;
+        width = 900,
+        height = bottom + 25,
+        title = "How fit_helmholtz works",
+    )
+end
+
+"""
+    helmholtz_iteration() -> FlowFigure
+
+One iteration of the solver: from the coefficients to the next ones.
+"""
+function helmholtz_iteration()
+    boxes, bottom = stack([
+        (:n, ["coefficients n and damping λ", "the equation of this iteration"], :data),
+        (
+            :build,
+            [
+                "build the equation",
+                "αʳ(δ, τ) = Σ nᵢ δ^dᵢ τ^tᵢ exp(−δ^lᵢ) + ... as a Clapeyron `SingleFluid`",
+            ],
+            :model,
+        ),
+        (
+            :rows,
+            [
+                "evaluate every row: J (derivatives), r (deviations), w (weights)",
+                "density: the pressure at the measured ρ · other properties: at the volume root V(p, T)",
+                "vapor pressure: the saturation state of the equation (phase 3 only)",
+            ],
+            :model,
+        ),
+        (
+            :robust,
+            [
+                "robust weights ωᵢ",
+                "Tukey biweight of the studentized residuals: a point far from the equation weighs less",
+            ],
+            :loss,
+        ),
+        (
+            :step,
+            [
+                "the step Δn",
+                "minimize ‖W(r − JΔn)‖² + λ‖Δn‖² with the equalities exactly satisfied (SVD in the null space)",
+            ],
+            :solver,
+        ),
+        (
+            :search,
+            ["cost lower at n + αΔn ?", "α = 1, ½, ¼, ... (9 trials)"],
+            :decision,
+            :diamond,
+            420.0,
+        ),
+        (
+            :update,
+            [
+                "accept: n ← n + αΔn",
+                "λ decreases · the validation cost of the new equation is recorded",
+            ],
+            :data,
+        ),
+        (:stop, ["stop?", "cost, step, patience, budget"], :decision, :diamond, 420.0),
+        (
+            :end,
+            [
+                "converged equation",
+                "the best validation iterate if `keep_best = :validation`",
+            ],
+            :result,
+        ),
+    ])
+    index = Dict(b.id => b for b in boxes)
+    arrows = vcat(
+        chain(boxes[1:6]),
+        [
+            arrow(:search, :update; label = "yes", label_at = (460, index[:search].y + 78)),
+            arrow(:update, :stop),
+            arrow(:stop, :end; label = "yes", label_at = (460, index[:stop].y + 78)),
+            arrow(
+                :search,
+                :step;
+                from_side = :r,
+                to_side = :r,
+                via = [(790, index[:search].y), (790, index[:step].y)],
+                label = "no: raise λ",
+                label_at = (800, (index[:search].y + index[:step].y) / 2),
+            ),
+            arrow(
+                :stop,
+                :build;
+                from_side = :l,
+                to_side = :l,
+                via = [(40, index[:stop].y), (40, index[:build].y)],
+                label = "no",
+                label_at = (48, (index[:stop].y + index[:build].y) / 2),
+            ),
+        ],
+    )
+    return flowchart(
+        boxes,
+        arrows;
+        width = 900,
+        height = bottom + 25,
+        title = "One iteration of fit_helmholtz",
+    )
+end
+
+"""
+    helmholtz_phases() -> FlowFigure
+
+The three phases of the solver: the pressure rows, all the rows, and the saturation rows.
+"""
+function helmholtz_phases()
+    boxes, bottom = stack(
+        [
+            (
+                :one,
+                [
+                    "phase 1: the pressure rows only",
+                    "p(ρ, T) is linear in nᵢ: one least-squares step gives a first equation",
+                ],
+                :solver,
+            ),
+            (
+                :two,
+                [
+                    "phase 2: every row except the vapor pressure",
+                    "c_p, w², ... need the volume root: Gauss–Newton until no step helps",
+                ],
+                :solver,
+            ),
+            (
+                :three,
+                [
+                    "phase 3: the saturation rows come in",
+                    "weight 10⁻³, ×10 per iteration up to 1 (the line of a free equation can be far)",
+                ],
+                :solver,
+            ),
+            (
+                :done,
+                [
+                    "converged or stalled",
+                    "`fit.stop` says which one · `fit.converged` is the data's uncertainty",
+                ],
+                :result,
+            ),
+        ];
+        width = 700.0,
+    )
+    return flowchart(
+        boxes,
+        chain(boxes);
+        width = 900,
+        height = bottom + 25,
+        title = "The phases of the solver",
+    )
+end
+
+"""
+    helmholtz_critical_rule() -> FlowFigure
+
+How `fit_helmholtz` decides whether a critical constant is fixed or fitted.
+"""
+function helmholtz_critical_rule()
+    boxes = [
+        box(
+            :given,
+            250,
+            80,
+            300,
+            96,
+            ["given by the user?", "`critical = (T =, p =, ...)`"];
+            kind = :decision,
+            shape = :diamond,
+        ),
+        box(
+            :fixed_user,
+            700,
+            80,
+            240,
+            62,
+            ["fixed", "the value of the user"];
+            kind = :result,
+        ),
+        box(
+            :points,
+            250,
+            230,
+            300,
+            96,
+            ["points in the view?", "Tc, pc, ρc of the archive"];
+            kind = :decision,
+            shape = :diamond,
+        ),
+        box(
+            :birge,
+            250,
+            380,
+            300,
+            96,
+            ["references agree?", "Birge ratio ≤ 3"];
+            kind = :decision,
+            shape = :diamond,
+        ),
+        box(
+            :fixed_data,
+            700,
+            380,
+            240,
+            62,
+            ["fixed", "weighted mean of the points"];
+            kind = :result,
+        ),
+        box(:fitted, 250, 520, 240, 62, ["fitted", "the data determine it"]; kind = :loss),
+        box(
+            :impose,
+            700,
+            520,
+            300,
+            62,
+            ["all three fixed?", "the critical point is imposed"];
+            kind = :balance,
+        ),
+    ]
+    arrows = [
+        arrow(
+            :given,
+            :fixed_user;
+            from_side = :r,
+            to_side = :l,
+            label = "yes",
+            label_at = (420, 70),
+        ),
+        arrow(:given, :points; label = "no", label_at = (260, 165)),
+        arrow(:points, :birge; label = "yes", label_at = (260, 315)),
+        arrow(
+            :birge,
+            :fixed_data;
+            from_side = :r,
+            to_side = :l,
+            label = "yes",
+            label_at = (420, 370),
+        ),
+        arrow(:birge, :fitted; label = "no", label_at = (260, 465)),
+        arrow(
+            :points,
+            :fitted;
+            from_side = :l,
+            to_side = :l,
+            via = [(40, 230), (40, 520)],
+            label = "no",
+            label_at = (48, 380),
+        ),
+        arrow(:fixed_data, :impose),
+        arrow(
+            :fixed_user,
+            :impose;
+            from_side = :r,
+            to_side = :r,
+            via = [(870, 80), (870, 520)],
+            dashed = true,
+        ),
+    ]
+    return flowchart(
+        boxes,
+        arrows;
+        width = 900,
+        height = 580,
+        title = "The rule of the critical constants",
     )
 end
 

@@ -178,7 +178,7 @@ Base.@kwdef struct ReportOptions <: AbstractFitOptions
             ArgumentError("`coverage` of ReportOptions must be positive, got $coverage"),
         )
         return new(
-            subsets,
+            collect(Symbol, subsets),
             deviation,
             deviation_unit,
             regions,

@@ -69,3 +69,11 @@
           back.min_points == 5
     rm(path)
 end
+
+@testitem "ReportOptions: subsets as a tuple or a vector" begin
+    using ThermophysicalDB
+    @test ReportOptions(subsets = (:validation, :test)).subsets == [:validation, :test]
+    @test ReportOptions(subsets = [:test]).subsets == [:test]
+    @test_throws ArgumentError ReportOptions(subsets = (:other,))
+    @test_throws ArgumentError ReportOptions(subsets = ())
+end

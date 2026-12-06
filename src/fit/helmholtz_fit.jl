@@ -467,7 +467,9 @@ the structure selection ranks by); `validation` is the reduced chi-square of the
 iterations ended (`:converged`, `:stalled`, `:patience` or `:budget`); `covariance` is the covariance of the coefficients
 (see [`helmholtz_covariance`](@ref)) and `s2` the reduced chi-square of the fit. `critical_origin` says where
 each critical constant came from: `:given` (by the user, kept fixed), `:data` (the consensus of the points of the view,
-kept fixed) or `:fitted` (free: it is what the equation gives).
+kept fixed) or `:fitted` (free: it is what the equation gives). `optimality` is the first-order optimality of the
+final iterate ([`helmholtz_optimality`](@ref)): the relative projected `gradient` (about 1e-6 or less at a converged
+fit), the KKT residual `kkt` and the `multipliers` of the equality constraints.
 """
 struct HelmholtzFit{F}
     terms::HelmholtzTerms{Float64}
@@ -497,6 +499,10 @@ struct HelmholtzFit{F}
     covariance::Matrix{Float64}
     s2::Float64
     critical_origin::NamedTuple{(:T, :p, :rho),Tuple{Symbol,Symbol,Symbol}}
+    optimality::NamedTuple{
+        (:gradient, :kkt, :multipliers),
+        Tuple{Float64,Float64,Vector{Float64}},
+    }
 end
 
 """
@@ -689,6 +695,8 @@ function Base.show(io::IO, fit::HelmholtzFit)
         fit.rank,
         ", cond ",
         round(conditioning(fit); sigdigits = 3),
+        ", gradient ",
+        round(fit.optimality.gradient; sigdigits = 2),
         ")",
     )
     for g in fit.groups
@@ -706,6 +714,16 @@ function Base.show(io::IO, fit::HelmholtzFit)
         )
     end
 end
+
+"""
+    refine_helmholtz(fit::HelmholtzFit, data; options = fit.options) -> HelmholtzFit
+
+Refine the nonlinear parameters (exponents and shape parameters) of the terms of `fit` against the validation
+points of `data` with the [`RefinementOptions`](@ref) of `options.refinement` (a search of a bank of terms
+with `bank = true` and a derivative-free polish of the continuous parameters with `polish = true`), and refit the
+coefficients. The fit that it returns is never worse in validation than `fit`. The method is in the Clapeyron extension.
+"""
+function refine_helmholtz end
 
 """
     fit_helmholtz(data, terms, template; kwargs...) -> HelmholtzFit
