@@ -8,6 +8,7 @@
 module ThermophysicalDBClapeyronExt
 
 using Clapeyron: Clapeyron
+using LinearAlgebra: norm, svd
 using ThermophysicalDB:
     ThermophysicalDB,
     ClapeyronModel,
@@ -30,6 +31,10 @@ using ThermophysicalDB:
     registered_properties
 
 const FAMILY = :clapeyron
+
+include("clapeyron/helmholtz.jl")
+include("clapeyron/helmholtz_fit.jl")
+include("clapeyron/helmholtz_saturation.jl")
 
 # ---- phase ------------------------------------------------------------------------------
 """
@@ -79,6 +84,24 @@ function ThermophysicalDB.ClapeyronModel(
     names = String.(model.components)
     set_molar_mass!(model, names, molar_mass, database)
     return wrap(model, typeof(model).name.wrapper, names, (;))
+end
+
+# The critical point and the saturation pressure of the model, for the regions of the statistics of a fit.
+function ThermophysicalDB.region_context(m::ClapeyronModel)
+    try
+        Tc, pc, _ = Clapeyron.crit_pure(m.model)
+        saturation = function (T)
+            try
+                return Float64(first(Clapeyron.saturation_pressure(m.model, T)))
+            catch
+                return NaN
+            end
+        end
+        (isfinite(Tc) && isfinite(pc)) || return nothing
+        return (; Tc = Float64(Tc), pc = Float64(pc), saturation)
+    catch
+        return nothing
+    end
 end
 
 # The molar mass of the components goes into the parameters of the equation (`Mw`, in g/mol), where

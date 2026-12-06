@@ -14,7 +14,21 @@ using FileWatching: FileWatching
 using JLD2: JLD2
 using JSON: JSON
 using LaTeXStrings: LaTeXStrings
-using LinearAlgebra: I, LAPACK, Symmetric, cholesky!, issuccess, lu
+using LinearAlgebra:
+    Diagonal,
+    I,
+    LAPACK,
+    dot,
+    Symmetric,
+    ColumnNorm,
+    UpperTriangular,
+    cholesky!,
+    issuccess,
+    lu,
+    norm,
+    qr,
+    svd,
+    svdvals
 using Preferences: Preferences
 using PrettyTables: PrettyTables
 using SHA: SHA
@@ -130,6 +144,12 @@ include("fit/balance.jl")
 include("fit/compare.jl")
 include("fit/report.jl")
 include("fit/function.jl")
+include("fit/options.jl")
+include("fit/statistics.jl")
+include("fit/helmholtz.jl")
+include("fit/helmholtz_constraints.jl")
+include("fit/uncertainty.jl")
+include("fit/helmholtz_fit.jl")
 include("plots/history.jl")
 include("precompile.jl")
 
@@ -159,6 +179,55 @@ export AbstractLoss,
     FitReport,
     property_function,
     FittedFunction,
+    HelmholtzTerms,
+    term_counts,
+    with_coefficients,
+    unit_derivatives,
+    unit_third_derivative,
+    helmholtz_ideal_row!,
+    residual_derivatives,
+    helmholtz_fluid,
+    LinearConstraints,
+    critical_point_constraints,
+    stability_constraints,
+    heat_capacity_constraints,
+    maxwell_row!,
+    unit_matrix!,
+    helmholtz_row!,
+    helmholtz_step,
+    solve_helmholtz_qp,
+    HelmholtzStep,
+    HelmholtzFit,
+    conditioning,
+    fit_helmholtz,
+    AbstractFitOptions,
+    RegionOptions,
+    ReportOptions,
+    FitUncertainty,
+    fit_uncertainty,
+    helmholtz_covariance,
+    FitStatistics,
+    fit_statistics,
+    auto_deviation,
+    positive_property,
+    classify_region,
+    region_context,
+    HelmholtzReport,
+    DataOptions,
+    ParametersOptions,
+    SolverOptions,
+    RobustOptions,
+    SaturationOptions,
+    IdealOptions,
+    ConstraintOptions,
+    SelectionOptions,
+    GlobalizationOptions,
+    HelmholtzOptions,
+    update_options,
+    to_dict,
+    from_dict,
+    write_options,
+    read_options,
     table_string,
     group_scales,
     balance_report,

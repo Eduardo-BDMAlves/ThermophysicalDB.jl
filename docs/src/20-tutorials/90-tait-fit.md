@@ -4,7 +4,7 @@ CurrentModule = ThermophysicalDB
 
 # [A density correlation for compressed liquid water](@id tutorial_tait_fit)
 
-**Goal**: We want a simple and accurate model of the density of *compressed liquid water*, ``\rho(T, p)``, over the whole range of the archive, from the atmosphere up to the highest pressures, that we can write in a few lines and use anywhere, without an equation of state and without a solver at run time. This page builds it from the experimental points of the database and then checks it against the IAPWS-95 reference formulation [Wagner2002](@cite), which is the best description of water that exists.
+**Goal**: We want a simple and accurate model of the density of *compressed liquid water*, ``\rho(T, p)``, over the whole range of the archive, from the atmosphere up to the highest pressures, that we can write in a few lines and use anywhere, without an equation of state and without a solver at run time. This page builds it from the experimental points of the database and then checks it against the IAPWS-95 reference formulation [Wagner2002](@cite).
 
 **Why this model?** The Tammann–Tait equation describes how a liquid compresses from a reference isobar ``p_0``,
 
@@ -12,16 +12,18 @@ CurrentModule = ThermophysicalDB
 \rho(T, p) = \frac{\rho_0(T)}{1 - C \ln\dfrac{B(T) + p}{B(T) + p_0}} ,
 ```
 
-with only liquid data: it needs no vapour, no saturation line and no critical point, which is why it is the simplest choice for this goal. Two pieces of the equation have a physical meaning. ``\rho_0(T)`` is the density along the isobar ``p_0``. Differentiating the equation at ``p_0`` gives the isothermal compressibility, ``\kappa_T = C/(B(T) + p_0)``, so ``B(T)`` is the stiffness of the liquid, and a polynomial in ``T`` needs a few terms to follow it. That is the modelling question of this page: *how many terms does ``B(T)`` deserve?*
+with only liquid data: it needs no vapour, no saturation line and no critical point, which is why it is the simplest choice for this goal, it also accounts for empirical observations of the compressed liquid compressibility [Dymond1998](@cite). Two pieces of the equation have a physical meaning. ``\rho_0(T)`` is the density along the isobar ``p_0``, for this case ``p_0 = P_{atm}``, and it is adopted the equation by Kell... for this term, to reduce the amount of required parameters for the fitting. Differentiating the equation at ``p_0`` gives the isothermal compressibility, ``\kappa_T = C/(B(T) + p_0)``, where ``B(T)`` is the stiffness of the liquid, it is typically a polynomial with respect to ``T`` with few terms. ``C`` is a simple constant related to the substance.
+
+From that, this is the modelling question of this page: *how many terms does ``B(T)`` require to accurately represent the density of liquid water? And how to fit the equation to the data?*
 
 **Plan.**
 
-1. Select the liquid water points and split them by pressure (the database searches by phase).
-2. Fix ``\rho_0(T)`` with an independent equation for the density of water at 1 atm, so that only ``C`` and ``B(T)`` have to be fitted.
-3. Write the model as a Julia function and say how it enters the fit.
-4. Fit several degrees of ``B(T)`` and choose one with the validation points and the information criteria.
-5. Compare the result with the data and with IAPWS-95, curve against curve and point against point.
-6. Use the fitted function.
+1. From the entire db, filter only water points in the liquid phase and separate the points near the atmospheric condition.
+2. Write the [Kell](@cite) equation and prepare it to be used in the fitting procedure inside the Tammann-Tait equation.
+3. Write the model as a Julia function and provide it to the fitting procedure.
+4. Fit multiple polynomials with varying degrees of ``B(T)`` and choose one with the validation points and the information criteria.
+5. Compare the result with the experimental data and with IAPWS-95, curve against curve and point against point.
+6. Use the fitted function in your research.
 
 ```@setup tait
 Main.DocsSetup.activate!()
@@ -33,7 +35,7 @@ using ThermophysicalDB, CairoMakie, Unitful, Statistics, DataFrames
 
 ## 1. The data: search by phase, then split by pressure
 
-The archive records the phase of each measurement, so the only filter is the phase and not a window of conditions: all the points of the *liquid* density of pure water. This also catches the cases that a window would cut, such as water below 0 °C at high pressure or above 150 °C. (The equation that we use for ``\rho_0(T)`` in step 2 is documented for 0 to 150 °C; the check after the selection says whether the points leave that range.)
+The archive records the phase of each measurement, so, as the objective it to fit a density model only to the liquid phase, one can just filter all points to look for those of the water `component` and of the liquid `phase`. This also catches the cases that a window would cut, such as water below 0 °C at high pressure or above 150 °C.
 
 The liquid points at pressures below 1 MPa (including the atmosphere) are the large majority, but they say almost nothing about compression: at ``p_0`` the equation returns ``\rho_0(T)`` whatever ``B`` and ``C`` are. So we search them separately and take them out of the fit with `setdiff`, which leaves the compressed points, and keep the low-pressure ones to test ``\rho_0(T)``.
 
