@@ -10,7 +10,8 @@ CurrentModule = ThermophysicalDB
 
 ```@setup helmholtz
 Main.DocsSetup.activate!()
-using ThermophysicalDB, DataFrames
+using ThermophysicalDB, CairoMakie, Unitful, DataFrames
+plot_defaults(backend = :makie, style = :neon)
 ```
 
 ```@example helmholtz
@@ -38,7 +39,7 @@ For carbon dioxide there is no heat capacity at all, and the speed of sound, fro
 7. Going further, and using the result.
 
 !!! note "The fits are shown, not run"
-    Each fit takes minutes after compiling Clapeyron.jl and the solver, so the cells that fit (the plain code blocks) are not executed when the documentation is built, and the figures and the printed outputs below are those of the script `dev/helmholtz_tutorial.jl`, that runs everything on this page from the archive of 2020-09-30 and writes the files of the figures (`dev/helmholtz_tutorial_figures.py` draws them). The outputs are therefore *reproducible*, not live.
+    Each fit takes minutes after compiling Clapeyron.jl and the solver, so the cells that fit (the plain code blocks) are not executed when the documentation is built. As in the other pages of the equations of state, a hidden cell after them puts their results in the page from a cache (`docs/cache/fits.jld2`) that is made again when the code of the page, the data, Clapeyron.jl or the points change, and the figures are drawn from those results. The summaries of the fits and the tables of numbers printed in the text are those of one run of the script `dev/helmholtz_tutorial.jl`, which does everything that this page does from the archive of 2020-09-30; they are copied, not live.
 
 ## 1. The physics: one potential, all properties
 
@@ -117,28 +118,37 @@ An equation that is not told about it will have a critical point of its own, whe
 
 ## 2. The data
 
-The selection is the water points of the four properties that the equation gives, the liquid and the compressed region up to 573 K and 100 MPa, plus the vapor pressures of the same range of temperature. The lower limit is the triple point, 273.16 K.
+The selection is the water points of the four properties that the equation gives, in the liquid and the compressed region up to 573 K and 100 MPa, plus the vapor pressures of the same range of temperature. The lower limit is the triple point, 273.16 K. The vapor pressure has no pressure to filter on (it is a function of the temperature only), so it is selected apart and joined with `∪`.
 
-```julia
-using ThermophysicalDB, Clapeyron, Unitful
-
-db = database()
-properties = ["Mass density", "Specific volume", "Molar heat capacity at constant pressure", "Speed of sound"]
+```@example helmholtz
 window = (temperature = (273.16u"K", 573.0u"K"), pressure = (0.0001u"MPa", 100.0u"MPa"))
-single = points(db; component = "water", pure = true, property = properties, window...)
-saturation = points(db; component = "water", pure = true, property = "Vapor or sublimation pressure", temperature = window.temperature)
+single = points(db; component = "water", pure = true, property = properties[1:4], window...)
+saturation = points(
+    db; component = "water", pure = true, property = "Vapor or sublimation pressure", temperature = window.temperature,
+)
 view = single ∪ saturation
+length(view)
 ```
 
-```text
-view: 3578 points
+[`plot_xpt`](@ref) draws where these points are in the plane of temperature and pressure; the colour counts the points of each cell, and the empty cells are the conditions that nobody measured.
+
+```@example helmholtz
+plot_xpt(plotdata(single; temperature_unit = "K", pressure_unit = "MPa"); color = :count, yscale = :log10, marker_by = nothing)
 ```
 
-The vapor pressure has no pressure to filter on (it is a function of the temperature only), so it is selected apart and joined with `∪`. The figure shows where these points are.
+Two facts of the figure decide the rest of the page. First, the data stop at 573 K: the critical point (647 K) and everything above it, and all the gas below the saturation line, are *outside the data*, except a handful of single-phase gas points. Second, the saturation line enters only through the vapor pressures, with no saturated densities at all: the equation knows the pressure at which the liquid and vapor coexist, but nothing about how dense the vapor is.
 
-![The points of the selection in the (T, p) plane, by property](../assets/helmholtz-fit/helmholtz-data-coverage.png)
+The conditions and the values of the points go to the cache as the *inputs* of the fits (a new archive refreshes them), and the points of each property are prepared once for the figures, with the units that the axes show.
 
-Two facts of the figure decide the rest of the page. First, the data stop at 573 K: the critical point (647 K) and everything above it, and all the gas below the saturation line, are *outside the data*, except the single-phase gas points that the heat capacity and the density contribute (a handful). Second, the saturation line enters only through the vapor pressures, with no saturated densities at all: the equation knows the pressure at which the liquid and vapor coexist, but nothing about how dense the vapor is.
+```@example helmholtz
+table_si = table(view; units = :si)
+T_data, p_data, value_data = table_si.temperature, table_si.pressure, table_si.value
+plot_units = (temperature_unit = "K", pressure_unit = "MPa")
+d_rho = plotdata(single; property = "Mass density", plot_units...)
+d_w = plotdata(single; property = "Speed of sound", plot_units...)
+d_cp = plotdata(single; property = "Molar heat capacity at constant pressure", plot_units...)
+(density = length(d_rho), speed_of_sound = length(d_w), heat_capacity = length(d_cp))
+```
 
 ## 3. The algorithm: what each function does
 
@@ -188,6 +198,8 @@ The elements of the iteration, one by one:
 ### Fit A: the critical point free
 
 ```julia
+using Clapeyron
+
 water = SingleFluid("water")          # IAPWS-95 in Clapeyron: its terms are the structure of the fit
 options = (; data = DataOptions(weights = :uncertainty), iterations = 150)
 fit_a = fit_helmholtz(view, water; options...)
@@ -225,6 +237,34 @@ optimality: gradient 0.00119   KKT 0.0159   multipliers [-0.0444, 0.00386, 0.209
 ```
 
 The three multipliers belong to the three equalities of the critical point (``p = p_c`` and the two derivatives); the report lists no multiplier for the inequalities (stability, ``c_v``). The gradient projected on the feasible directions is 1.2e-3 against 0.15 of fit A: B is much closer to a constrained optimum than A is to a free one.
+
+### The values of the figures
+
+The equations and IAPWS-95 are evaluated at the points of each property (the values that the figures compare with the measurements), so that the cheap part, the figures, stays in the page.
+
+```julia
+models = (
+    A = ThermophysicalDB.helmholtz_model(fit_a.fit),
+    B = ThermophysicalDB.helmholtz_model(fit_b.fit),
+    IAPWS95 = ClapeyronModel(water; molar_mass = :clapeyron),
+)
+values_of(d, model) = ThermophysicalDB.model_values(d, model)
+calc = (
+    density = map(model -> values_of(d_rho, model), models),
+    sound = map(model -> values_of(d_w, model), models),
+    heat_capacity = map(model -> values_of(d_cp, model), models),
+)
+```
+
+```@setup helmholtz
+Main.DocsEosCache.provide_fit!(
+    @__MODULE__, "20-tutorials/94-helmholtz-fit.md";
+    key = "helmholtz-water", block = 3, needle = "models = (",
+    packages = ("Clapeyron",),
+    inputs = (:T_data, :p_data, :value_data),
+    results = (calc = 1,),
+)
+```
 
 ## 5. How to read the report
 
@@ -268,11 +308,89 @@ Specific volume (liquid)              0.0144   0.0144    0.0147
 
 On the points that the data cover, the equations estimated from the archive are statistically *indistinguishable from IAPWS-95*: the liquid density, speed of sound and vapor pressure agree to the third digit. This is expected, and it must be read correctly: IAPWS-95 was itself fitted to most of these experiments, so the test points are not independent of it, and the common floor (0.095 % for the liquid density, 1.9 % for the vapor pressure) is the *scatter of the experimental data* and not the error of any equation. The only difference of some size is the heat capacity (0.71 % against 0.67 %), where the fits are slightly worse: that property depends also on the ideal part, which we borrowed, and on second derivatives of ``\alpha^r``, which the density data constrain the least.
 
+The same comparison as figures, for the density of all the points (training, validation and test). [`plot_parity`](@ref) puts the density of each equation against the measured one, with bands of deviation; the three equations fall on the same line within the bands (the points of the three overlap, and only the last one drawn is seen), which is the result of the table.
+
+```@example helmholtz
+plot_parity(plotdata(d_rho; calc = calc.density); bands = [0.01, 0.1, 1], marker_by = nothing)
+```
+
+[`plot_deviation_map`](@ref) says *where* in the plane of temperature and pressure an equation deviates from the points, with a colour map centred on zero: here fit B, the one that has the critical point of IAPWS-95 imposed.
+
+```@example helmholtz
+plot_deviation_map(plotdata(d_rho; calc = calc.density.B); marker_by = nothing)
+```
+
 ### 6.2 Over the whole (T, p) plane
 
 The test points say how the equations behave where the data are. The next figure compares each fit with IAPWS-95 over a grid of 1763 states (43 temperatures, 41 pressures between 0.01 and 100 MPa, both equations in the same phase, that of IAPWS-95), as the absolute relative difference of the density, ``c_p`` and ``w``. The dashed box is the region of the data.
 
-![The difference between the fits and IAPWS-95 over the plane](../assets/helmholtz-fit/helmholtz-grid-difference.png)
+```julia
+M = Clapeyron.molecular_weight(water)
+Tgrid = collect(range(280.0, 700.0; length = 43))
+pgrid = 10 .^ range(4, 8; length = 41)                   # Pa
+phase_of(T, p) = T >= critical.T ? :stable : (p > Clapeyron.saturation_pressure(water, T)[1] ? :liquid : :vapour)
+
+function state_values(fluid, p, T)
+    phase = phase_of(T, p)                                # the phase of IAPWS-95 for both equations
+    v = try Clapeyron.volume(fluid, p, T; phase) catch; NaN end
+    isfinite(v) || return (NaN, NaN, NaN)
+    cp = try Clapeyron.isobaric_heat_capacity(fluid, p, T; phase) catch; NaN end
+    w = try Clapeyron.speed_of_sound(fluid, p, T; phase) catch; NaN end
+    return (M / v, cp, w)
+end
+
+reference = [state_values(water, p, T) for T in Tgrid, p in pgrid]
+function percent_difference(fluid, k)
+    a = [state_values(fluid, p, T)[k] for T in Tgrid, p in pgrid]
+    return [collect(col) for col in eachcol(100 .* (a .- getindex.(reference, k)) ./ getindex.(reference, k))]
+end
+grid = map(fit -> ntuple(k -> percent_difference(fit.fit.fluid, k), 3), (A = fit_a, B = fit_b))
+
+Tsat = collect(range(275.0, 646.0; length = 75))
+function saturation_line(fluid)
+    s = [try Clapeyron.saturation_pressure(fluid, T) catch; (NaN, NaN, NaN) end for T in Tsat]
+    return (p = [x[1] for x in s], rho_liquid = [M / x[2] for x in s], rho_vapor = [M / x[3] for x in s])
+end
+saturation_lines = (IAPWS95 = saturation_line(water), A = saturation_line(fit_a.fit.fluid), B = saturation_line(fit_b.fit.fluid))
+```
+
+```@setup helmholtz
+Main.DocsEosCache.provide_fit!(
+    @__MODULE__, "20-tutorials/94-helmholtz-fit.md";
+    key = "helmholtz-water-grid", block = 5, needle = "Tgrid = collect",
+    packages = ("Clapeyron",),
+    inputs = (:T_data, :p_data, :value_data),
+    results = (Tgrid = 1, pgrid = 1, grid = 1, Tsat = 1, saturation_lines = 1),
+)
+```
+
+The cell returns the difference of each equation to IAPWS-95, in percent, at each state of the grid; the figure draws it with the colour map of the package, centred on zero (white: no difference), on a symmetric logarithmic scale, so that 0.01 % and 100 % can be told apart. The dashed box is the region of the data, and the dark cells are the states where one of the equations has no density root.
+
+```@example helmholtz
+function grid_figure(grid, Tgrid, pgrid, window)
+    names = ("density", "heat capacity", "speed of sound")
+    fig = Figure(size = (760, 860))
+    heat = nothing
+    for (col, key) in enumerate((:A, :B)), k = 1:3
+        ax = Axis(
+            fig[k, col];
+            xlabel = k == 3 ? "temperature, K" : "", ylabel = col == 1 ? "$(names[k])\npressure, MPa" : "",
+            yscale = log10, title = k == 1 ? "fit $key" : "", limits = ((280, 700), (0.01, 100)),
+        )
+        z = reduce(hcat, grid[key][k])
+        heat = heatmap!(
+            ax, Tgrid, pgrid ./ 1e6, z;
+            colorscale = Makie.Symlog10(0.1), colorrange = (-100, 100), nan_color = :transparent,
+        )
+        t0, t1 = ustrip.(u"K", window.temperature)
+        p0, p1 = ustrip.(u"MPa", window.pressure)
+        lines!(ax, [t0, t1, t1, t0, t0], [p0, p0, p1, p1, p0]; color = Main.DocsSetup.COLORS.krypton, linestyle = :dash)
+    end
+    Colorbar(fig[1:3, 3], heat; label = "difference to IAPWS-95, %")
+    return fig
+end
+grid_figure(grid, Tgrid, pgrid, window)
+```
 
 The medians and the 90th percentiles of the absolute difference of the grid, by region, are:
 
@@ -294,7 +412,25 @@ Fit B is *worse* than fit A on this grid, not better. The constraints (the criti
 
 ### 6.3 The saturation line and the critical point
 
-![The saturation line of the fits against IAPWS-95](../assets/helmholtz-fit/helmholtz-saturation-line.png)
+```@example helmholtz
+function saturation_figure(saturation_lines, Tsat)
+    fig = Figure(size = (820, 300))
+    panels = ((:p, "vapor pressure"), (:rho_liquid, "saturated liquid density"), (:rho_vapor, "saturated vapor density"))
+    for (i, (key, title)) in enumerate(panels)
+        ax = Axis(
+            fig[1, i]; title, xlabel = "temperature, K", ylabel = i == 1 ? "difference to IAPWS-95, %" : "",
+            limits = (nothing, (-30, 30)),
+        )
+        vlines!(ax, ustrip(u"K", window.temperature[2]); color = Main.DocsSetup.NEUTRAL, linestyle = :dash)
+        for fit in (:A, :B)
+            lines!(ax, Tsat, 100 .* (getfield(saturation_lines[fit], key) ./ getfield(saturation_lines.IAPWS95, key) .- 1); label = "fit $fit")
+        end
+        i == 1 && axislegend(ax; position = :lt)
+    end
+    return fig
+end
+saturation_figure(saturation_lines, Tsat)
+```
 
 The vapor pressure agrees with IAPWS-95 within 0.5 % up to 450 K for both fits; the saturated liquid density within 0.01 % up to 450 K for both fits, and up to 550 K for fit A (fit B is 0.6 % off at 550 K). At 550 K, close to the end of the data (548 K for the vapor pressure), fit A has ``p_s`` 3.6 % below the standard and fit B 3.6 % above; at 600 K, beyond the data, the differences are of 14 % and 17 % with opposite sign. The *saturated vapor density* is wrong by 3–19 % at every temperature of the table of the script (300 to 600 K), *for both fits*. The explanation is in the data of Section 2: the view has the vapor pressure, but not one saturated vapor density. The equation reproduces the pressure at which the phases coexist, but not how dense the vapor is at that pressure, a quantity that depends on the *derivative* of the pressure of the gas (its second virial coefficient), about which the data of the view have almost nothing.
 

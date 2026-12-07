@@ -12,14 +12,14 @@ CurrentModule = ThermophysicalDB
 \rho(T, p) = \frac{\rho_0(T)}{1 - C \ln\dfrac{B(T) + p}{B(T) + p_0}} ,
 ```
 
-with only liquid data: it needs no vapour, no saturation line and no critical point, which is why it is the simplest choice for this goal, it also accounts for empirical observations of the compressed liquid compressibility [Dymond1998](@cite). Two pieces of the equation have a physical meaning. ``\rho_0(T)`` is the density along the isobar ``p_0``, for this case ``p_0 = P_{atm}``, and it is adopted the equation by Kell... for this term, to reduce the amount of required parameters for the fitting. Differentiating the equation at ``p_0`` gives the isothermal compressibility, ``\kappa_T = C/(B(T) + p_0)``, where ``B(T)`` is the stiffness of the liquid, it is typically a polynomial with respect to ``T`` with few terms. ``C`` is a simple constant related to the substance.
+with only liquid data: it needs no vapour, no saturation line and no critical point, which is why it is the simplest choice for this goal, it also accounts for empirical observations of the compressed liquid compressibility [Dymond1988](@cite). Two pieces of the equation have a physical meaning. ``\rho_0(T)`` is the density along the isobar ``p_0``, for this case ``p_0 = P_{atm}``, and it is adopted the equation by Kell [Kell1975](@cite) for this term, to reduce the amount of required parameters for the fitting. Differentiating the equation at ``p_0`` gives the isothermal compressibility, ``\kappa_T = C/(B(T) + p_0)``, where ``B(T)`` is the stiffness of the liquid, it is typically a polynomial with respect to ``T`` with few terms. ``C`` is a simple constant related to the substance.
 
 From that, this is the modelling question of this page: *how many terms does ``B(T)`` require to accurately represent the density of liquid water? And how to fit the equation to the data?*
 
 **Plan.**
 
 1. From the entire db, filter only water points in the liquid phase and separate the points near the atmospheric condition.
-2. Write the [Kell](@cite) equation and prepare it to be used in the fitting procedure inside the Tammann-Tait equation.
+2. Write the equation of Kell [Kell1975](@cite) and prepare it to be used in the fitting procedure inside the Tammann-Tait equation.
 3. Write the model as a Julia function and provide it to the fitting procedure.
 4. Fit multiple polynomials with varying degrees of ``B(T)`` and choose one with the validation points and the information criteria.
 5. Compare the result with the experimental data and with IAPWS-95, curve against curve and point against point.
@@ -92,7 +92,7 @@ plot_xpt(d; style = :default, marker_by = nothing)
 
 ## 2. The density at 1 atm: an independent equation
 
-To fit only ``C`` and ``B(T)`` we need ``\rho_0(T)`` from somewhere else. For water there is a classical equation of Kell (J. Chem. Eng. Data 20, 97, 1975) for the density of air-free water at 1 atm (``p_0 = 101325`` Pa), with ``t`` in °C:
+To fit only ``C`` and ``B(T)`` we need ``\rho_0(T)`` from somewhere else. For water there is a classical equation of Kell [Kell1975](@cite) for the density of air-free water at 1 atm (``p_0 = 101325`` Pa), with ``t`` in °C:
 
 ```@example tait
 function kell(T)    # K -> kg/m3

@@ -156,10 +156,9 @@ end
 
 """
     write_options(path, options)
-    read_options(T, path) -> T
 
-Save the options in a TOML file and read them back (`read_options(HelmholtzOptions, "fit.toml")`). The
-file is what a paper or an audit needs to repeat the fit.
+Save the options in a TOML file; [`read_options`](@ref) reads them back. The file is what a paper or an
+audit needs to repeat the fit.
 """
 function write_options(path::AbstractString, o::AbstractFitOptions)
     open(path, "w") do io
@@ -168,6 +167,12 @@ function write_options(path::AbstractString, o::AbstractFitOptions)
     return path
 end
 
+"""
+    read_options(T, path) -> T
+
+Read the options of type `T` from a TOML file that [`write_options`](@ref) wrote
+(`read_options(HelmholtzOptions, "fit.toml")`).
+"""
 read_options(::Type{T}, path::AbstractString) where {T<:AbstractFitOptions} =
     from_dict(T, TOML.parsefile(path))
 
@@ -507,6 +512,16 @@ Base.@kwdef struct IdealOptions <: AbstractFitOptions
     end
 end
 
+# The fields of a NamedTuple in alphabetical order: a TOML table has none, and the code reads them by name.
+sorted_fields(nt::NamedTuple) =
+    (ks = Tuple(sort!(collect(keys(nt)))); NamedTuple{ks}(map(k -> nt[k], ks)))
+sorted_fields(x) = x
+
+normalize_fixed(::Nothing) = nothing
+normalize_fixed(f::Union{Symbol,Integer}) = Union{Int,Symbol}[f]
+normalize_fixed(f::Union{AbstractVector,Tuple}) =
+    Union{Int,Symbol}[x isa AbstractString ? Symbol(x) : x for x in f]
+
 """
     ConstraintOptions(; critical, properties, critical_point, fixed, stability, heat_capacity, margin, grid,
                         extrapolate, equality_method)
@@ -518,16 +533,6 @@ given), the `fixed` coefficients (indices or families), the inequalities `stabil
 `grid` of states up to `extrapolate` times the data, their `margin`, and the `equality_method`
 (`:nullspace` or `:penalty`).
 """
-# The fields of a NamedTuple in alphabetical order: a TOML table has none, and the code reads them by name.
-sorted_fields(nt::NamedTuple) =
-    (ks = Tuple(sort!(collect(keys(nt)))); NamedTuple{ks}(map(k -> nt[k], ks)))
-sorted_fields(x) = x
-
-normalize_fixed(::Nothing) = nothing
-normalize_fixed(f::Union{Symbol,Integer}) = Union{Int,Symbol}[f]
-normalize_fixed(f::Union{AbstractVector,Tuple}) =
-    Union{Int,Symbol}[x isa AbstractString ? Symbol(x) : x for x in f]
-
 Base.@kwdef struct ConstraintOptions <: AbstractFitOptions
     critical::Any = nothing
     properties::NamedTuple = NamedTuple()

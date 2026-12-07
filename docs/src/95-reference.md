@@ -375,6 +375,8 @@ helmholtz_row!
 helmholtz_step
 HelmholtzStep
 fit_helmholtz
+refine_helmholtz
+helmholtz_optimality
 HelmholtzFit
 conditioning
 helmholtz_covariance
