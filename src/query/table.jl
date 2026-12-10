@@ -84,6 +84,12 @@ and `pressure_unit` give the columns `temperature` and `pressure` in any unit of
 quantities, as text (`"degC"`, `"degF"`, `"mK"`, `"bar"`, `"mbar"`, `"psi"`, `"N/m2"`) or as
 a unit object; `pressure_unit` cannot be combined with `units = :si`.
 
+`states = true` adds a column for each state variable that the points of the selection state
+in place of the pressure (see [`StateTable`](@ref)), named after the quantity
+(`mass_density`, `molar_volume`, ...) and in its reference unit (`kg/m3`, `m3/mol`, ...; SI
+with `units = :si`), `NaN` where a point does not state it; `states = :mass_density` or a
+vector of names adds those columns whether the points have them or not.
+
 `sortby` sorts the points: a column name (`sortby = :temperature`), a pair with a direction
 (`:unc_k2 => :desc`) or a list of them, the first being the most important
 (`sortby = [:property, :temperature]`); `rev = true` reverses the keys given without a
@@ -114,6 +120,7 @@ function table(
     density = nothing,
     fetch_molar_mass::Bool = false,
     strict::Bool = false,
+    states = false,
 )
     units in TABLE_UNITS ||
         throw(ArgumentError("units must be one of $(TABLE_UNITS), got :$units"))
@@ -261,6 +268,7 @@ function table(
         unc_k2,
     )
     details && (columns = merge(columns, detail_columns(ds, rows)))
+    states === false || (columns = merge(columns, state_columns(view, states, units)))
     if composition !== nothing
         converted = convert_composition(
             view,
@@ -317,6 +325,34 @@ function table(
             pressure_unit,
         )
     return finish_sort(result, sortby, rev, presorted)
+end
+
+# The columns of `table(...; states)`, in the order of `STATE_QUANTITIES`.
+function state_columns(view::DataView, states, units::Symbol)
+    codes = if states === true
+        st = view.dataset.states
+        present = falses(length(STATE_QUANTITIES))
+        for r in view.rows, j in state_rows(st, r)
+            present[st.quantity[j]] = true
+        end
+        findall(present)
+    elseif states isa Union{Symbol,Integer}
+        [Int(state_code_of(states))]
+    else
+        sort!(unique!([Int(state_code_of(s)) for s in states]))
+    end
+    names = Symbol[STATE_QUANTITIES[c].name for c in codes]
+    columns = map(codes) do c
+        column = state_column(view, c)
+        if units === :si
+            q = STATE_QUANTITIES[c]
+            to = parse_exact_unit(q.unit)
+            f = exact_float(to.scale)
+            f == 1.0 || (column = clean_floats!(column .* f))
+        end
+        column
+    end
+    return NamedTuple{Tuple(names)}(Tuple(columns))
 end
 
 # A value in the unit asked for: `f` is the scale and `o` the offset of the conversion.

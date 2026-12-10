@@ -11,9 +11,10 @@
 
 One EXP-n / PTS-n pair of a filled template: the fields of the experiment sheet, the unit, the
 type of uncertainty and the coverage factor of each column of the points sheet, and the cells of
-the points as they are in the file (`cells`, one row per sheet row in `rows`, 13 columns from B
-to N: `x1 x2 x3 u(x1) u(x2) u(x3) T u(T) P u(P) value u(value) note`). A cell that is empty is
-`missing`.
+the points as they are in the file (`cells`, one row per sheet row in `rows`, 14 columns from B
+to O: `x1 x2 x3 u(x1) u(x2) u(x3) T u(T) P u(P) value u(value) note state`; a template of format
+1 has no `state` column). `state` is the unit and the quantity of the State column (cells O5 and
+O6). A cell that is empty is `missing`.
 """
 struct TemplateExperiment
     file::String
@@ -32,7 +33,12 @@ struct TemplateExperiment
     unc_k::Vector{Any}      # columns B to M
     rows::Vector{Int}
     cells::Matrix{Any}
+    state::Vector{Any}      # unit and quantity of the State column
 end
+
+# A template of format 1, without the State column.
+TemplateExperiment(args::Vararg{Any,16}) =
+    TemplateExperiment(args..., Any[missing, missing])
 
 """
     TemplateData
@@ -109,7 +115,7 @@ function template_lists(db::Database)
     )
 end
 
-const TEMPLATE_FORMAT = 1
+const TEMPLATE_FORMAT = 2
 const TEMPLATE_SCHEMA = "ThermoML 2.0"
 const TEMPLATE_MAX_EXPERIMENTS = 99
 
@@ -366,6 +372,14 @@ end
 
 # A temperature, a pressure or a composition cell, for add_reference_data!: a number with the unit of
 # its column, or the text that the user wrote.
+# The code of the state quantity named by its label in the template ("Mass density"), 0 if none.
+function state_code_of_label(label::AbstractString)
+    for (code, q) in enumerate(STATE_QUANTITIES)
+        lowercase(q.label) == lowercase(strip(label)) && return code
+    end
+    return 0
+end
+
 function with_unit(x, unit::AbstractString, default::AbstractString)
     x isa Real || return x
     (isempty(unit) || unit == default) && return Float64(x)
@@ -483,6 +497,7 @@ function experiment_arguments(
     u_temperature = Any[NaN for _ = 1:n]
     u_pressure = Any[NaN for _ = 1:n]
     u_x = [Any[NaN for _ = 1:n] for _ = 1:3]
+    states = Any[nothing for _ = 1:n]
     keep = Int[]
     comp_unit = [unit_of(j) for j = 1:3]
     for i = 1:n
@@ -511,6 +526,22 @@ function experiment_arguments(
         t === nothing || (temperature[i] = with_unit(t, unit_of(7), "K"))
         q = number_in(9, "the pressure")
         q === nothing || (pressure[i] = with_unit(q, unit_of(9), "kPa"))
+        if size(e.cells, 2) >= 14
+            s = number_in(14, "the state")
+            if s !== nothing
+                code = state_code_of_label(text_of(e.state[2]))
+                if code == 0
+                    push!(
+                        problems,
+                        "$(place(p, sheet, "O6")): choose the quantity of the State column (a density, a volume or an entropy)",
+                    )
+                else
+                    quantity = STATE_QUANTITIES[code]
+                    unit = text_of(e.state[1])
+                    states[i] = quantity.name => with_unit(s, unit, quantity.unit)
+                end
+            end
+        end
         u = number_in(12, "the uncertainty")
         if u !== nothing
             if u isa Real && text_of(e.unc_type[12]) == "relative (%)"
@@ -605,6 +636,7 @@ function experiment_arguments(
     for j = 1:min(count, 3)
         push!(columns, Symbol("x", j) => pick(x[j]))
     end
+    any(!isnothing, states) && push!(columns, :state => pick(states))
     any(x -> x isa UncertaintyTerm, u_temperature) &&
         push!(columns, :unc_temperature => pick(u_temperature))
     any(x -> x isa UncertaintyTerm, u_pressure) &&

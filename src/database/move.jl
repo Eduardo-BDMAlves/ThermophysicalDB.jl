@@ -21,13 +21,26 @@ function adopt_compound!(t::CompoundTable, src::CompoundTable, i::Integer)
         for name in src.names[i]
             name in t.names[id] || push!(t.names[id], name)
         end
-        return id
+        return enrich_identifiers!(
+            t,
+            id,
+            src.cas[i],
+            src.pubchem[i],
+            src.smiles[i],
+            src.iupac[i],
+            src.cas_name[i],
+        )
     end
     push!(t.key, key)
     push!(t.inchikey, src.inchikey[i])
     push!(t.inchi, src.inchi[i])
     push!(t.formula, src.formula[i])
     push!(t.names, copy(src.names[i]))
+    push!(t.cas, src.cas[i])
+    push!(t.pubchem, src.pubchem[i])
+    push!(t.smiles, src.smiles[i])
+    push!(t.iupac, src.iupac[i])
+    push!(t.cas_name, src.cas_name[i])
     id = Int32(length(t.key))
     t.index[key] = id
     t.lookup[] = nothing
@@ -52,10 +65,24 @@ function append_subset!(
             s in p.strings
         ]
     end
+    ncompounds = length(dst.compounds)
     cmap = Int32[
         adopt_compound!(dst.compounds, sub.compounds, i) for
         i in eachindex(sub.compounds.key)
     ]
+    # the kinds of the compounds that are new to `dst` (a known one keeps its own)
+    ks = sub.compound_kinds
+    for i in eachindex(ks.compound)
+        cmap[ks.compound[i]] > ncompounds || continue
+        add_compound_kind!(
+            dst.compound_kinds;
+            compound = cmap[ks.compound[i]],
+            field = ks.field[i],
+            value = ks.value[i],
+            text = pooled_code(maps, :extra_texts, ks.text[i]),
+            component = ks.component[i] == NO_ID ? NO_ID : cmap[ks.component[i]],
+        )
+    end
     pp, dp = sub.properties, dst.properties
     propmap = Int32[
         add_property!(
@@ -223,6 +250,8 @@ function append_subset!(
         push!(dx.text, pooled_code(maps, :extra_texts, xs.text[i]))
     end
     cs, dc = sub.conditions, dst.conditions
+    coff = length(dc)
+    soff = length(dst.states)
     for i in eachindex(cs.row)
         push!(dc.scope, cs.scope[i])
         push!(
@@ -241,22 +270,87 @@ function append_subset!(
             dc.phase_component,
             cs.phase_component[i] == NO_ID ? NO_ID : cmap[cs.phase_component[i]],
         )
+        push!(dc.detail, pooled_code(maps, :condition_labels, cs.detail[i]))
+        push!(dc.bio, pooled_code(maps, :condition_labels, cs.bio[i]))
     end
-    us, du = sub.uncertainties, dst.uncertainties
-    for i in eachindex(us.row)
-        push!(du.scope, us.scope[i])
-        push!(
-            du.row,
-            us.row[i] +
-            Int32(UNCERTAINTY_SCOPES[Int(us.scope[i])] === :experiment ? eoff : moff),
+    # the points are appended after those of `dst`, so the states stay sorted
+    ss, dss = sub.states, dst.states
+    for i in eachindex(ss.row)
+        push!(dss.row, ss.row[i] + Int32(moff))
+        push!(dss.quantity, ss.quantity[i])
+        push!(dss.value, ss.value[i])
+        push!(dss.unit, pooled_code(maps, :state_units, ss.unit[i]))
+        push!(dss.digits, ss.digits[i])
+    end
+    # equations of the experiments, after those of `dst`
+    qoff = length(dst.equations)
+    q = sub.equations
+    for i in eachindex(q.experiment)
+        add_equation!(
+            dst.equations;
+            experiment = q.experiment[i] + Int32(eoff),
+            name = pooled_code(maps, :method_texts, q.name[i]),
+            standard = q.standard[i],
+            url = pooled_code(maps, :method_texts, q.url[i]),
         )
-        push!(du.quantity, us.quantity[i])
-        push!(du.kind, us.kind[i])
-        push!(du.origin, us.origin[i])
-        push!(du.value, us.value[i])
-        push!(du.k, us.k[i])
-        push!(du.level, us.level[i])
-        push!(du.method, pooled_code(maps, :unc_methods, us.method[i]))
+    end
+    t = sub.equation_terms
+    label(id) = pooled_code(maps, :condition_labels, id)
+    for i in eachindex(t.equation)
+        add_equation_term!(
+            dst.equation_terms;
+            equation = t.equation[i] + Int32(qoff),
+            role = t.role[i],
+            number = t.number[i],
+            symbol = label(t.symbol[i]),
+            target = label(t.target[i]),
+            component = t.component[i] == NO_ID ? NO_ID : cmap[t.component[i]],
+            index = label(t.indices[i]),
+            unit = label(t.unit[i]),
+            value = t.value[i],
+            digits = t.digits[i],
+            low = t.low[i],
+            high = t.high[i],
+        )
+    end
+    c = sub.equation_covariances
+    for i in eachindex(c.equation)
+        add_equation_covariance!(
+            dst.equation_covariances;
+            equation = c.equation[i] + Int32(qoff),
+            first = c.first[i],
+            second = c.second[i],
+            value = c.value[i],
+            level = c.level[i],
+        )
+    end
+    # the rows each scope of an uncertainty counts in, in the order of UNCERTAINTY_SCOPES
+    offsets = Int32.((eoff, moff, coff, soff, moff))
+    pooled(name, id) = pooled_code(maps, name, id)
+    for r in sub.uncertainties
+        push!(
+            dst.uncertainties,
+            UncertaintyRecord(
+                r.row + offsets[r.scope],
+                pooled(:unc_methods, r.method),
+                pooled(:method_texts, r.method_text),
+                pooled(:evaluators, r.evaluator),
+                pooled(:method_texts, r.curve),
+                r.assessment,
+                r.repetitions,
+                r.scope,
+                r.quantity,
+                r.kind,
+                r.origin,
+                r.side,
+                r.distribution,
+                r.relative,
+                r.value,
+                r.negative,
+                r.k,
+                r.level,
+            ),
+        )
     end
     touch!(dst)
     return (;

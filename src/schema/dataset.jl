@@ -75,6 +75,7 @@ struct Dataset
     method_texts::StringPool
     condition_groups::StringPool
     condition_labels::StringPool
+    state_units::StringPool
     references::ReferenceTable
     compounds::CompoundTable
     samples::SampleTable
@@ -85,12 +86,18 @@ struct Dataset
     extras::ExtraTable
     conditions::ConditionTable
     uncertainties::UncertaintyTable
+    states::StateTable
+    compound_kinds::CompoundKindTable
+    equations::EquationTable
+    equation_terms::EquationTermTable
+    equation_covariances::EquationCovarianceTable
     stamps::Stamps
     lazy::LazyState
 end
 
 function Dataset()
     return Dataset(
+        StringPool(),
         StringPool(),
         StringPool(),
         StringPool(),
@@ -119,6 +126,11 @@ function Dataset()
         ExtraTable(),
         ConditionTable(),
         UncertaintyTable(),
+        StateTable(),
+        CompoundKindTable(),
+        EquationTable(),
+        EquationTermTable(),
+        EquationCovarianceTable(),
         Stamps(),
         LazyState(),
     )
@@ -179,8 +191,31 @@ function column_lengths(t::ReferenceTable)
 end
 
 function column_lengths(t::CompoundTable)
-    return map(length, (t.key, t.inchikey, t.inchi, t.formula, t.names))
+    return map(
+        length,
+        (
+            t.key,
+            t.inchikey,
+            t.inchi,
+            t.formula,
+            t.names,
+            t.cas,
+            t.pubchem,
+            t.smiles,
+            t.iupac,
+            t.cas_name,
+        ),
+    )
 end
+
+column_lengths(t::EquationTable) = map(length, (t.experiment, t.name, t.standard, t.url))
+column_lengths(t::EquationTermTable) =
+    map(length, Tuple(getfield(t, i) for i = 1:fieldcount(EquationTermTable)))
+column_lengths(t::EquationCovarianceTable) =
+    map(length, (t.equation, t.first, t.second, t.value, t.level))
+
+column_lengths(t::CompoundKindTable) =
+    map(length, (t.compound, t.field, t.value, t.text, t.component))
 
 function column_lengths(t::SampleTable)
     return map(
@@ -283,6 +318,8 @@ function column_lengths(t::ConditionTable)
             t.phase,
             t.component,
             t.phase_component,
+            t.detail,
+            t.bio,
         ),
     )
 end
@@ -293,6 +330,8 @@ function column_lengths(t::UncertaintyTable)
         (t.scope, t.row, t.quantity, t.kind, t.origin, t.value, t.k, t.level, t.method),
     )
 end
+
+column_lengths(t::StateTable) = map(length, (t.row, t.quantity, t.value, t.unit, t.digits))
 
 function column_lengths(t::ExtraTable)
     return map(length, (t.scope, t.row, t.key, t.number, t.text))
@@ -325,6 +364,11 @@ function validate_core(ds::Dataset)
         :experiments => ds.experiments,
         :measurements => ds.measurements,
         :uncertainties => ds.uncertainties,
+        :states => ds.states,
+        :compound_kinds => ds.compound_kinds,
+        :equations => ds.equations,
+        :equation_terms => ds.equation_terms,
+        :equation_covariances => ds.equation_covariances,
     )
     for (name, table) in tables
         allequal(column_lengths(table)) ||
@@ -353,6 +397,69 @@ function validate_core(ds::Dataset)
         ok || throw(ArgumentError("invalid identifier: $what points outside its table"))
     end
     validate_uncertainties(ds)
+    validate_states(ds)
+    validate_compound_kinds(ds)
+    validate_equations(ds)
+    return nothing
+end
+
+function validate_equations(ds::Dataset)
+    q, t, c = ds.equations, ds.equation_terms, ds.equation_covariances
+    nq, labels, texts = length(q), length(ds.condition_labels), length(ds.method_texts)
+    ok =
+        in_range(q.experiment, length(ds.experiments)) &&
+        in_range(q.name, texts) &&
+        in_range(q.url, texts) &&
+        in_range(t.equation, nq) &&
+        in_range(t.component, length(ds.compounds)) &&
+        all(col -> in_range(col, labels), (t.symbol, t.target, t.indices, t.unit)) &&
+        in_range(c.equation, nq)
+    ok || throw(ArgumentError("invalid identifier: an equation points outside its tables"))
+    all(!=(NO_ID), q.experiment) && all(!=(NO_ID), q.name) && all(!=(NO_ID), t.equation) ||
+        throw(ArgumentError("an equation needs its experiment and its name"))
+    all(r -> 1 <= r <= length(EQUATION_ROLES), t.role) ||
+        throw(ArgumentError("invalid identifier: a symbol of an equation has no role"))
+    return nothing
+end
+
+function validate_compound_kinds(ds::Dataset)
+    k = ds.compound_kinds
+    isempty(k.compound) && return nothing
+    n = length(ds.compounds)
+    (in_range(k.compound, n) && in_range(k.component, n)) || throw(
+        ArgumentError(
+            "invalid identifier: a kind of compound points outside the compounds",
+        ),
+    )
+    kind_of = Dict{Int32,Symbol}()
+    for i in eachindex(k.compound)
+        1 <= k.field[i] <= length(COMPOUND_KIND_FIELDS) ||
+            throw(ArgumentError("invalid identifier: kind of compound $i has no field"))
+        f = COMPOUND_KIND_FIELDS[k.field[i]]
+        if f.text
+            k.text[i] == NO_ID &&
+                throw(ArgumentError("kind of compound $i: $(f.name) needs a text"))
+        else
+            isfinite(k.value[i]) ||
+                throw(ArgumentError("kind of compound $i: $(f.name) needs a finite number"))
+        end
+        (f.name === :amount) == (k.component[i] != NO_ID) || throw(
+            ArgumentError("kind of compound $i: only a part of a mixture names a compound"),
+        )
+        f.kind === :any && continue
+        seen = get!(kind_of, k.compound[i], f.kind)
+        seen === f.kind || throw(
+            ArgumentError(
+                "compound $(k.compound[i]) is said to be both $seen and $(f.kind)",
+            ),
+        )
+    end
+    # read the texts only when a field has one: the pool may not be loaded yet
+    any(!=(NO_ID), k.text) && (
+        in_range(k.text, length(ds.extra_texts)) || throw(
+            ArgumentError("invalid identifier: a kind of compound points outside its pool"),
+        )
+    )
     return nothing
 end
 
@@ -416,7 +523,9 @@ function validate_conditions(ds::Dataset)
     in_range(c.label, length(ds.condition_labels)) &&
     in_range(c.phase, length(ds.phases)) &&
     in_range(c.component, length(ds.compounds)) &&
-    in_range(c.phase_component, length(ds.compounds)) ||
+    in_range(c.phase_component, length(ds.compounds)) &&
+    in_range(c.detail, length(ds.condition_labels)) &&
+    in_range(c.bio, length(ds.condition_labels)) ||
         throw(ArgumentError("invalid identifier: a condition points outside its pool"))
     for i in eachindex(c.row)
         code = c.scope[i]
@@ -556,29 +665,73 @@ function extra_column(ds::Dataset, scope::Symbol, key::AbstractString, text::Boo
     return column
 end
 
+function validate_states(ds::Dataset)
+    st = ds.states
+    n = length(ds.measurements)
+    in_range(st.unit, length(ds.state_units)) ||
+        throw(ArgumentError("invalid identifier: a state points outside its pool"))
+    issorted(st.row) || throw(ArgumentError("the states are not sorted by their point"))
+    for i in eachindex(st.row)
+        (1 <= st.row[i] <= n && 1 <= st.quantity[i] <= length(STATE_QUANTITIES)) ||
+            throw(ArgumentError("invalid identifier: state $i points outside its table"))
+        isfinite(st.value[i]) || throw(ArgumentError("state $i has no finite value"))
+    end
+    return nothing
+end
+
 function validate_uncertainties(ds::Dataset)
     u = ds.uncertainties
-    in_range(u.method, length(ds.unc_methods)) ||
-        throw(ArgumentError("invalid identifier: an uncertainty points outside its pool"))
-    seen = Set{NTuple{5,Int}}()
+    (
+        in_range(u.method, length(ds.unc_methods)) &&
+        in_range(u.method_text, length(ds.method_texts)) &&
+        in_range(u.curve, length(ds.method_texts)) &&
+        in_range(u.evaluator, length(ds.evaluators))
+    ) || throw(ArgumentError("invalid identifier: an uncertainty points outside its pool"))
+    isempty(u.row) && return nothing
+    # the rows of each scope, in the order of UNCERTAINTY_SCOPES (the conditions are read
+    # from a cache only when a term needs them)
+    sizes = (
+        length(ds.experiments),
+        length(ds.measurements),
+        any(==(0x03), u.scope) ? length(ds.conditions) : 0,
+        length(ds.states),
+        length(ds.measurements),
+    )
+    seen = Set{NTuple{8,Int}}()
     for i in eachindex(u.row)
-        code = u.scope[i]
-        (
-            1 <= code <= length(UNCERTAINTY_SCOPES) &&
-            1 <= u.quantity[i] <= length(UNCERTAINTY_QUANTITIES) &&
-            1 <= u.kind[i] <= length(UNCERTAINTY_KINDS) &&
-            1 <= u.origin[i] <= length(UNCERTAINTY_ORIGINS) &&
-            1 <= u.row[i] <= (code == 1 ? length(ds.experiments) : length(ds.measurements))
-        ) || throw(
+        r = u[i]
+        try
+            check_uncertainty_record(r)
+        catch err
+            err isa ArgumentError || rethrow()
+            throw(ArgumentError("uncertainty $i: $(err.msg)"))
+        end
+        1 <= r.row <= sizes[r.scope] || throw(
             ArgumentError("invalid identifier: uncertainty $i points outside its table"),
         )
-        (isfinite(u.value[i]) && u.value[i] >= 0 && isfinite(u.k[i]) && u.k[i] > 0) ||
-            throw(ArgumentError("uncertainty $i has no valid value and coverage factor"))
-        key =
-            (Int(code), Int(u.row[i]), Int(u.quantity[i]), Int(u.kind[i]), Int(u.origin[i]))
+        # a block is named by the row of its first point
+        r.scope == 0x05 &&
+            ds.measurements.block[r.row] != r.row &&
+            throw(
+                ArgumentError(
+                    "uncertainty $i names a block by a row that does not start one",
+                ),
+            )
+        key = (
+            Int(r.scope),
+            Int(r.row),
+            Int(r.quantity),
+            Int(r.kind),
+            Int(r.origin),
+            Int(r.assessment),
+            Int(r.relative),
+            # a standard and an expanded value of one assessment
+            Int(r.k == 1.0 && isnan(r.level)),
+        )
         key in seen && throw(
             ArgumentError(
-                "uncertainty $i repeats a term of the same row, quantity, kind and origin",
+                "uncertainty $i repeats a term of the same row, quantity, kind, origin " *
+                "and assessment",
             ),
         )
         push!(seen, key)

@@ -96,6 +96,21 @@ const LIST_VALUES = (
     unitP = ["kPa", "Pa", "MPa", "bar", "atm", "psi", "mmHg"],
     unitX = ["fraction", "%", "mol/kg", "mol/L", "mol/m3"],
     unctype = ["absolute", "relative (%)"],
+    state = [q.label for q in ThermophysicalDB.STATE_QUANTITIES],
+    unitState = [
+        "kg/m3",
+        "g/cm3",
+        "mol/m3",
+        "mol/dm3",
+        "m3/mol",
+        "cm3/mol",
+        "m3/kg",
+        "cm3/g",
+        "J/K/mol",
+        "J/K/kg",
+        "kJ/mol",
+        "kJ/kg",
+    ],
 )
 
 # ---------------------------------------------------------------------------------------------
@@ -1016,6 +1031,7 @@ const PTS_HEADERS = (
     "value",
     "u(value)",
     "Note",
+    "State",
 )
 
 function points_sheet!(p::Painter, k::Int)
@@ -1034,10 +1050,11 @@ function points_sheet!(p::Painter, k::Int)
         12 => 17,
         13 => 15,
         14 => 30,
+        15 => 15,
     )
-    q = new_sheet!(p, "PTS-$k", widths, MERCURY; last_col = 14)
+    q = new_sheet!(p, "PTS-$k", widths, MERCURY; last_col = 15)
     q.landscape = true
-    banner!(p, q, 14, "Points of experiment $k", 30)
+    banner!(p, q, 15, "Points of experiment $k", 30)
     e = "'EXP-$k'"
     setcell!(
         q,
@@ -1048,7 +1065,7 @@ function points_sheet!(p::Painter, k::Int)
         ),
         sid(p; bold = true, color = HELIUM, valign = :center, indent = 1),
     )
-    merge_cells!(q, 3, 1, 3, 14)
+    merge_cells!(q, 3, 1, 3, 15)
     for (j, h) in enumerate(PTS_HEADERS)
         setcell!(q, 4, j, h, header_style(p))
     end
@@ -1075,8 +1092,17 @@ function points_sheet!(p::Painter, k::Int)
         10 => ("list_unitP", "kPa"),
         12 => ("", ""),
     )
-    for j = 2:14
-        if j == 14
+    for j = 2:15
+        if j == 15
+            # a state variable in place of the pressure: its unit (row 5) and its quantity
+            # (row 6, where the other columns say how the uncertainty is given)
+            input!(p, q, 5, j; value = "kg/m3", halign = :center)
+            list_check!(q, "O5", "list_unitState"; strict = false)
+            input!(p, q, 6, j; value = "Mass density", halign = :center)
+            list_check!(q, "O6", "list_state")
+            calc!(p, q, 7, j, j, "–"; halign = :center)
+            continue
+        elseif j == 14
             for row in (5, 6, 7)
                 setcell!(q, row, j, nothing, calc_style(p))
             end
@@ -1123,6 +1149,12 @@ function points_sheet!(p::Painter, k::Int)
     )
     hint!(
         q,
+        "O6",
+        "State variable",
+        "A density, a volume or an entropy that fixes the state of a single-phase point in place of the pressure (Gibbs phase rule). Choose the quantity here and its unit above; leave P empty on the points that give it.",
+    )
+    hint!(
+        q,
         "E7",
         "Coverage factor",
         "Coverage factor of the uncertainty: k = 1 standard uncertainty, k = 2 about 95 %. Leave the u(...) column empty when you do not have it.",
@@ -1142,10 +1174,10 @@ function points_sheet!(p::Painter, k::Int)
             q,
             row,
             1,
-            formula("IF(COUNTA(B$row:N$row)>0,ROW()-$(POINTS_FIRST - 1),\"\")"),
+            formula("IF(COUNTA(B$row:O$row)>0,ROW()-$(POINTS_FIRST - 1),\"\")"),
             counter,
         )
-        for col = 2:14
+        for col = 2:15
             setcell!(q, row, col, nothing, input_style(p; alt = isodd(row - POINTS_FIRST)))
         end
     end
@@ -1157,7 +1189,7 @@ function points_sheet!(p::Painter, k::Int)
     )
     add_validation!(
         q,
-        join((span(c) for c in "HJL"), " ");
+        join((span(c) for c in "HJLO"), " ");
         kind = :decimal,
         formula1 = "-1E+300",
         formula2 = "1E+300",
@@ -1180,11 +1212,14 @@ function points_sheet!(p::Painter, k::Int)
     end
     add_format!(q, "H$f:H$POINTS_LAST", "AND(\$L$f<>\"\",\$H$f=\"\")", bad)
     add_format!(q, "L$f:L$POINTS_LAST", "AND(\$L$f=\"\",COUNTA(\$B$f:\$K$f)>0)", bad)
+    # a state and a pressure on the same point contradict each other
+    add_format!(q, "O$f:O$POINTS_LAST", "AND(\$O$f<>\"\",\$J$f<>\"\")", bad)
     q.freeze_row = 7
     define_name!(p.book, "pts$(k)_units", "'PTS-$k'!\$B\$5:\$M\$5")
     define_name!(p.book, "pts$(k)_unc_type", "'PTS-$k'!\$B\$6:\$M\$6")
     define_name!(p.book, "pts$(k)_k", "'PTS-$k'!\$B\$7:\$M\$7")
-    define_name!(p.book, "pts$(k)_table", "'PTS-$k'!\$B\$$POINTS_FIRST:\$N\$$POINTS_LAST")
+    define_name!(p.book, "pts$(k)_table", "'PTS-$k'!\$B\$$POINTS_FIRST:\$O\$$POINTS_LAST")
+    define_name!(p.book, "pts$(k)_state", "'PTS-$k'!\$O\$5:\$O\$6")
     return nothing
 end
 

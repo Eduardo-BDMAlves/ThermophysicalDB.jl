@@ -16,7 +16,9 @@
 # A density is a state `(rho, T)` with the pressure as the value, so its row needs no model density;
 # the rows of the other properties are given at `(p, T)` and the density of the state is that of the
 # current equation (Clapeyron's volume solver), so those properties are linearized at the density of
-# the previous iterate and iterated. Vapor pressures and saturated densities are rows on the saturation line
+# the previous iterate and iterated. A point that states its density in place of the pressure (an isochore,
+# `FitGroup.density`) is a row at that density: `:cv` is then exact and linear, and the others are linearized
+# only in the coefficients, with no density to solve for. Vapor pressures and saturated densities are rows on the saturation line
 # of the current equation (`helmholtz_saturation.jl`). Properties of other kinds (enthalpy...) are left out
 # and named in a warning.
 
@@ -131,7 +133,8 @@ struct HelmholtzRows
     phase::Vector{Symbol}
     p::Vector{Float64}
     T::Vector{Float64}
-    rho::Vector{Float64}          # measured molar density (mol/m3) of a pressure row, NaN otherwise
+    rho::Vector{Float64}          # measured molar density (mol/m3) of a pressure row, the stated density of a
+    # point given at (rho, T) in place of (p, T), NaN otherwise
     y::Vector{Float64}            # value in the model unit: Pa, J/(mol K), m2/s2
     urel::Vector{Float64}         # relative standard uncertainty of the measured number
     wscale::Vector{Float64}       # weight of the point and of its group
@@ -198,9 +201,12 @@ function helmholtz_rows(
             Ti = satp ? g.conditions[1][i] : g.conditions[2][i]
             pi_ = satp ? NaN : g.conditions[1][i]
             (isfinite(v) && isfinite(Ti)) || continue
+            # a point that states its density is a row at that density, with no root of the equation to find
+            state_rho = (satp || isempty(g.density)) ? NaN : g.density[i]
+            at_state = !satp && !isfinite(pi_) && isfinite(state_rho) && k !== :pressure
             # a density without pressure is a saturated density: its pressure is the vapor pressure of the equation
             sat_density = false
-            if !satp && !isfinite(pi_)
+            if !satp && !isfinite(pi_) && !at_state
                 (k === :pressure && saturation && (ph === :liquid || ph === :vapour)) ||
                     continue
                 sat_density = true
@@ -221,6 +227,7 @@ function helmholtz_rows(
                 value = v^2
                 u *= 2
             end
+            at_state && (ρ = state_rho)
             pw = isempty(g.weights) ? 1.0 : g.weights[i]
             wt = sqrt(pw * g.scale) * norm_group
             rowkind =
@@ -318,11 +325,16 @@ function helmholtz_system(
             δ = 1.0                 # no residual part: any density
             a0tt = -Clapeyron.VT_isochoric_heat_capacity(ideal, 1.0, T) / (R * τ^2)
         else
-            # an intermediate equation can have no root at this state: the row waits for the next iterate
-            V = try
-                Float64(Clapeyron.volume(fluid, rows.p[i], T; phase = rows.phase[i]))
-            catch
-                NaN
+            # a stated density fixes the state; otherwise an intermediate equation can have no root at (p, T),
+            # and the row waits for the next iterate
+            V = if isfinite(rows.rho[i])
+                1 / rows.rho[i]
+            else
+                try
+                    Float64(Clapeyron.volume(fluid, rows.p[i], T; phase = rows.phase[i]))
+                catch
+                    NaN
+                end
             end
             (isfinite(V) && V > 0) || continue
             δ = 1 / (V * pr.rhor)

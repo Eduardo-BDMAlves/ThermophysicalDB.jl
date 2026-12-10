@@ -91,6 +91,10 @@ data = fit_data(points(db; component = "toluene", pure = true, exact = true), m;
 fit_residuals(data, m)       # percent deviation of each point
 ```
 
+### Points given at a density instead of a pressure
+
+A heat capacity measured along an isochore states its density, not its pressure (see [`StateTable`](@ref)). An equation of state gives the pressure explicitly at `(ρ, T)`, so such points are not left out: [`fit_data`](@ref) reads the density they state (amount or mass density, molar or specific volume; a mass basis needs a pure fluid) into the `density` of the group, and the model is evaluated at its own pressure there, [`state_pressure`](@ref), which is the same state on the root of the phase of the point. In a fit of the parameters that pressure follows them at every step, and in [`fit_helmholtz`](@ref) the row is written at the stated density directly, so an isochoric heat capacity is an exact linear row. A model without [`takes_states`](@ref) (a [`FunctionModel`](@ref)) still leaves those points out and counts them in `skipped`.
+
 ## Fitting the parameters of the equation
 
 The model is also a recipe for a fit: `FitProblem(data, model, parameters)` takes the [`ClapeyronModel`](@ref), the data of [`fit_data`](@ref) and the parameters to fit, and the equation is rebuilt with the parameters of every step of the search. The parameters of the equation are named as Clapeyron names them (`segment`, `sigma`, `epsilon`, `epsilon_assoc`, `bondvol` for PC-SAFT; `lambda_a`, `lambda_r` for SAFT-VR Mie; `c1` and `a`, `b` for CPA; `Tc`, `Pc` for the cubic equations, whose `a` and `b` are recomputed; and, set by this package because Clapeyron's estimation cannot reach a submodel, `acentricfactor` (alpha function) and `Vc` (the critical volume of a Peneloux translation), see [`default_parameters`](@ref)).
@@ -231,3 +235,12 @@ result = fit_parameters(
 [`fit_families`](@ref) fits several equations to the *same* [`fit_data`](@ref) (the same split, weights and loss) and returns a [`FitComparison`](@ref): a table by model (parameters, root mean square deviation of the training, validation and test points, AIC and BIC, time, retcode) and by property, and the fitted models for [`plot_comparison`](@ref) (`fitted_models`). [`default_parameters`](@ref) gives the parameters of each family, and [`critical_constants`](@ref) the critical point of the substance from the literature, weighted by the uncertainties, which fixes `Tc` and `Pc` of the cubic equations and of CPA.
 
 The CPA of Clapeyron (fixed `Float64` fields) and the parameters of a submodel (`acentricfactor`, `Vc`) cannot carry the dual numbers of the automatic differentiation: `differentiation_hint` says `:finite`, and `fit_families(...; derivative_free = BOBYQA())` (`using OptimizationPRIMA`) fits those models without derivatives, which costs far fewer evaluations than finite differences. The `:clapeyron` backend cannot set `acentricfactor` and `Vc` (upstream limitation) and says so. See the [tutorial](@ref tutorial_eos_families).
+
+## A fit as a ThermoML equation
+
+A source may give, besides its points, the equation it fitted to them (ThermoML `Equation`); [`equations`](@ref) reads those of a selection, with their parameters, constants, the properties and variables they take and the covariance of the parameters. A fit of your own is kept the same way: [`equation_spec`](@ref) turns a [`FitResult`](@ref) or a [`HelmholtzFit`](@ref) into an [`EquationSpec`](@ref) (the coefficients of a Helmholtz equation are its parameters, with their covariance, and the exponents of each term its constants), and [`add_equation!`](@ref) adds it to an experiment of a dataset of your own, so that the ThermoML export writes it after the points.
+
+```julia
+spec = equation_spec(fit; constants = [(; symbol = "Tc", value = 304.1282)])
+add_equation!(ds, experiment, spec)
+```

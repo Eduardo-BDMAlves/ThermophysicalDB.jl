@@ -106,6 +106,7 @@ const POOL_FIELDS = (
     :method_texts,
     :condition_groups,
     :condition_labels,
+    :state_units,
 )
 
 # The rows of a table of notes (extras, conditions, uncertainties) that stay, with their new row.
@@ -178,10 +179,17 @@ function subset_dataset(ds::Dataset, keep::Keep)
         samples = map(v -> remap_ids(smap, v[eidx]), ex.samples),
     )
     midx = findall(keep.measurements)
-    measurements = subset_table(m, midx; experiment = emap[m.experiment[midx]])
+    # a block is named by the row of its first point: after the subset, by the first point that
+    # stays (the rows are numbered again, and the first point may be one that goes)
+    new_block = Dict{Int32,Int32}()
+    for (new, old) in enumerate(midx)
+        b = m.block[old]
+        b == NO_ID || haskey(new_block, b) || (new_block[b] = Int32(new))
+    end
+    block = Int32[m.block[i] == NO_ID ? NO_ID : new_block[m.block[i]] for i in midx]
+    measurements = subset_table(m, midx; experiment = emap[m.experiment[midx]], block)
 
     # notes: a row stays when what it describes stays
-    kept_blocks = Set{Int32}(m.block[i] for i in midx if m.block[i] != NO_ID)
     extra_scope = Dict(code => name for (code, name) in enumerate(EXTRA_SCOPES))
     xs = ds.extras
     xidx, xrow = kept_notes(xs.scope, xs.row) do scope, row
@@ -189,7 +197,7 @@ function subset_dataset(ds::Dataset, keep::Keep)
         what === :reference ? rmap[row] :
         what === :compound ? row :
         what === :experiment ? emap[row] :
-        what === :measurement ? mmap[row] : Int32(row in kept_blocks ? row : 0)
+        what === :measurement ? mmap[row] : get(new_block, Int32(row), Int32(0))
     end
     extras = subset_table(xs, xidx; row = xrow)
     cs = ds.conditions
@@ -197,9 +205,26 @@ function subset_dataset(ds::Dataset, keep::Keep)
         CONDITION_SCOPES[Int(scope)] === :experiment ? emap[row] : mmap[row]
     end
     conditions = subset_table(cs, cidx; row = crow)
+    # the points keep their order, so the states stay sorted by their new row
+    ss = ds.states
+    sidx_state = Int[]
+    srow = Int32[]
+    for i in eachindex(ss.row)
+        r = mmap[ss.row[i]]
+        iszero(r) && continue
+        push!(sidx_state, i)
+        push!(srow, r)
+    end
+    states = subset_table(ss, sidx_state; row = srow)
+    # the uncertainties follow the row they are attached to, whatever its table
+    cnew = zeros(Int32, length(cs))
+    cnew[cidx] .= Int32.(eachindex(cidx))
+    snew = zeros(Int32, length(ss))
+    snew[sidx_state] .= Int32.(eachindex(sidx_state))
+    maps_of_scope = (emap, mmap, cnew, snew)
     us = ds.uncertainties
     uidx, urow = kept_notes(us.scope, us.row) do scope, row
-        UNCERTAINTY_SCOPES[Int(scope)] === :experiment ? emap[row] : mmap[row]
+        scope == 0x05 ? get(new_block, Int32(row), Int32(0)) : maps_of_scope[Int(scope)][row]
     end
     uncertainties = subset_table(us, uidx; row = urow)
 
@@ -211,6 +236,11 @@ function subset_dataset(ds::Dataset, keep::Keep)
         copy(cp.inchi),
         copy(cp.formula),
         [copy(n) for n in cp.names],
+        copy(cp.cas),
+        copy(cp.pubchem),
+        copy(cp.smiles),
+        copy(cp.iupac),
+        copy(cp.cas_name),
         copy(cp.index),
         Ref{Union{Nothing,NameIndex}}(nothing),
     )
@@ -230,8 +260,27 @@ function subset_dataset(ds::Dataset, keep::Keep)
         extras,
         conditions,
         uncertainties,
+        states,
+        subset_table(ds.compound_kinds, 1:length(ds.compound_kinds)),
+        subset_equations(ds, emap)...,
         Stamps(created, time()),
         LazyState(),
+    )
+end
+
+# The equations of the experiments that stay (`emap` gives their new rows, 0 for one that goes),
+# with their symbols and covariances.
+function subset_equations(ds::Dataset, emap)
+    q, t, c = ds.equations, ds.equation_terms, ds.equation_covariances
+    qidx = findall(i -> emap[q.experiment[i]] != 0, eachindex(q.experiment))
+    qnew = zeros(Int32, length(q))
+    qnew[qidx] .= Int32.(eachindex(qidx))
+    tidx = findall(i -> qnew[t.equation[i]] != 0, eachindex(t.equation))
+    cidx = findall(i -> qnew[c.equation[i]] != 0, eachindex(c.equation))
+    return (
+        subset_table(q, qidx; experiment = emap[q.experiment[qidx]]),
+        subset_table(t, tidx; equation = qnew[t.equation[tidx]]),
+        subset_table(c, cidx; equation = qnew[c.equation[cidx]]),
     )
 end
 

@@ -37,7 +37,11 @@ mutable struct ThermomlContext
     row_conditions::Dict{Int32,Vector{Int32}}          # variables of the selected points
     derived_digits::Int
     levels_without_method::Int
+    states_not_exported::Int   # state variables the schema has no element for
     phase_meanings::Dict{Int32,PhaseMeaning}   # what ThermoML calls each phase of the points
+    uncertainty_terms::Dict{Tuple{UInt8,Int32},Vector{Int32}}   # by (scope, row)
+    shared_terms::Int          # uncertainties of whole experiments, which have no element
+    written_terms::Set{Int32}
 end
 
 function ThermomlContext(view::DataView)
@@ -74,7 +78,10 @@ function ThermomlContext(view::DataView)
         Dict{Int32,Vector{Int32}}(),
         0,
         0,
+        0,
         phase_meanings(view),
+        exported_terms(ds, selected_row, wanted_experiment)...,
+        Set{Int32}(),
     )
     cd = ds.conditions
     for i in eachindex(cd.row)
@@ -215,6 +222,24 @@ function thermoml_citation(context::ThermomlContext, ref::Int32)
     put!("sLocation", text("sLocation"))
     put!("sVol", rf.volume[ref])
     put!("sPage", rf.pages[ref])
+    # the kind of document is a choice of the schema: the first one with details
+    for (kind, tags) in CITATION_KINDS
+        details = JObject()
+        for tag in tags
+            value = text(kind * ":" * tag)
+            isempty(value) && continue
+            add!(
+                details,
+                tag,
+                tag in CITATION_LIST_TAGS ? Any[String(v) for v in split(value, "; ")] :
+                value,
+            )
+        end
+        if !isempty(details.pairs)
+            add!(citation, kind, details)
+            break
+        end
+    end
     return citation
 end
 
@@ -228,6 +253,69 @@ function method_lists!(
 )
     isempty(names) || add!(o, enum_name, Any[n for n in names])
     isempty(text) || add!(o, text_name, Any[text])
+    return o
+end
+
+# The rows of the kinds of each compound (see `CompoundKindTable`).
+function compound_kind_rows(ds::Dataset)
+    t = ds.compound_kinds
+    out = Dict{Int32,Vector{Int32}}()
+    for i in eachindex(t.compound)
+        push!(get!(Vector{Int32}, out, t.compound[i]), Int32(i))
+    end
+    return out
+end
+
+# An identifier of an organization, stored as "organization: identifier".
+function split_org_id(text::AbstractString)
+    k = findfirst(": ", text)
+    k === nothing && return ("", String(text))
+    return (String(text[1:(first(k)-1)]), String(text[(last(k)+1):end]))
+end
+
+# The kind of a compound (the choice of the schema: polymer, ion, biomaterial or a mixture of
+# fixed composition) and its speciation state, in the order of the schema.
+function compound_kind_objects!(o::JObject, ds::Dataset, rows, local_number)
+    t = ds.compound_kinds
+    kind_object = JObject()
+    kind = :none
+    parts = Any[]
+    speciation = ""
+    for i in rows
+        f = COMPOUND_KIND_FIELDS[t.field[i]]
+        text = f.text ? pool_string(ds.extra_texts, t.text[i]) : ""
+        if f.name === :speciation_state
+            speciation = text
+        elseif f.name === :amount
+            kind = :multicomponent
+            number = get(local_number, t.component[i], 0)
+            number == 0 || push!(
+                parts,
+                JObject("RegNum" => JObject("nOrgNum" => number), "nAmount" => t.value[i]),
+            )
+        elseif f.kind in COMPOUND_KINDS
+            kind = f.kind
+            add!(
+                kind_object,
+                f.tag,
+                f.text ? text : f.name === :charge ? round(Int, t.value[i]) : t.value[i],
+            )
+        end
+    end
+    if kind === :multicomponent
+        isempty(parts) || add!(o, "MulticomponentSubstance", JObject("Component" => parts))
+    elseif kind !== :none
+        # the elements of a kind in the order of the schema
+        ordered = JObject()
+        for f in COMPOUND_KIND_FIELDS
+            f.kind === kind || continue
+            for (name, value) in kind_object.pairs
+                name == f.tag && add!(ordered, name, value)
+            end
+        end
+        add!(o, String(kind), ordered)
+    end
+    isempty(speciation) || add!(o, "eSpeciationState", speciation)
     return o
 end
 
@@ -338,12 +426,37 @@ function reg_nums(text::AbstractString, local_number)
     return list
 end
 
-# The schema allows one `RegNum` in a phase of a property: the first compound is kept.
-function phase_object(name, phase, text, local_number; description = "")
+# What the source said of a phase besides its name: a crystal lattice of the schema, or a
+# description.
+function phase_detail!(o::JObject, detail::AbstractString)
+    isempty(detail) && return o
+    return add!(
+        o,
+        detail in CRYSTAL_LATTICES ? "eCrystalLatticeType" : "sPhaseDescription",
+        detail,
+    )
+end
+
+# The state of a biomaterial: one of the schema, or a text.
+bio_state!(o::JObject, bio::AbstractString) =
+    isempty(bio) ? o : add!(o, bio in BIO_STATES ? "eBioState" : "sBioState", bio)
+
+# The schema allows one `RegNum` in a phase of a property: the first compound is kept. A
+# detail stated by the source takes the place of the description of the phase.
+function phase_object(
+    name,
+    phase,
+    text,
+    local_number;
+    description = "",
+    detail = "",
+    bio = "",
+)
     o = JObject(name => phase)
-    isempty(description) || add!(o, "sPhaseDescription", description)
+    phase_detail!(o, isempty(detail) ? description : detail)
     regnum = reg_nums(text, local_number)
     isempty(regnum) || add!(o, "RegNum", first(regnum))
+    bio_state!(o, bio)
     return o
 end
 
@@ -355,6 +468,7 @@ function thermoml_property(
     e::Integer,
     variant::PropertyVariant,
     local_number,
+    ids::AbstractVector{Int32} = NO_TERMS,
 )
     ds = context.ds
     pr = ds.properties
@@ -384,6 +498,8 @@ function thermoml_property(
             extra_string(extras, "phase_ids"),
             local_number;
             description = meaning.description,
+            detail = extra_string(extras, "phase_detail"),
+            bio = extra_string(extras, "phase_bio"),
         ),
     )
     presentation = extra_string(extras, "presentation")
@@ -408,7 +524,8 @@ function thermoml_property(
             "eRefPhase",
             reference_phase,
             extra_string(extras, "reference_phase_ids"),
-            local_number,
+            local_number;
+            detail = extra_string(extras, "reference_phase_detail"),
         ),
     )
     solvent = reg_nums(extra_string(extras, "solvent_ids"), local_number)
@@ -416,15 +533,14 @@ function thermoml_property(
     standard_state = extra_string(extras, "standard_state")
     isempty(standard_state) || add!(p, "eStandardState", standard_state)
     unc_method = pool_string(ds.unc_methods, variant.unc_method)
+    column = assessment_number(ds.measurements.assessment[variant.row])
+    u = nothing
     if isempty(unc_method)
         # the schema ties the level of confidence and the coverage factor to the method
         isnan(variant.level) && isnan(variant.coverage) ||
             (context.levels_without_method += 1)
     else
-        u = JObject(
-            "nCombUncertAssessNum" =>
-                assessment_number(ds.measurements.assessment[variant.row]),
-        )
+        u = JObject("nCombUncertAssessNum" => column)
         evaluator = pool_string(ds.evaluators, ds.measurements.evaluator[variant.row])
         isempty(evaluator) || add!(u, "sCombUncertEvaluator", evaluator)
         add!(u, "eCombUncertEvalMethod", unc_method)
@@ -433,9 +549,18 @@ function thermoml_property(
         isnan(variant.coverage) || add!(u, "nCombCoverageFactor", variant.coverage)
         isnan(variant.level) ||
             add!(u, "nCombUncertLevOfConfid", round(100 * variant.level; sigdigits = 12))
-        add!(p, "CombinedUncertainty", u)
     end
-    return p
+    block = ds.measurements.block[variant.row]
+    plan = uncertainty_definitions!(
+        p,
+        context,
+        "Prop",
+        ids;
+        column,
+        column_object = u,
+        block_ids = block == NO_ID ? NO_TERMS : term_ids(context, 0x05, block),
+    )
+    return p, plan
 end
 
 # ----------------------------------------------------------------------------------
@@ -449,12 +574,14 @@ function variable_object(
     component = 0,
     phase = "",
     phase_component = 0,
+    detail = "",
 )
     id = JObject("VariableType" => JObject(type_name => type_value))
     component == 0 || add!(id, "RegNum", JObject("nOrgNum" => component))
     v = JObject("nVarNumber" => number, "VariableID" => id)
     if !isempty(phase)
         p = JObject("eVarPhase" => phase)
+        phase_detail!(p, detail)
         phase_component == 0 || add!(p, "RegNum", JObject("nOrgNum" => phase_component))
         add!(v, "VarPhaseID", p)
     end
@@ -476,6 +603,151 @@ function reg_nums(ids::AbstractVector{Int32}, local_number)
         n == 0 || push!(list, JObject("nOrgNum" => n))
     end
     return list
+end
+
+# The state variables of the points `rs` of one experiment, one group per quantity that the
+# schema can write: the value of each point in the unit the schema prescribes (`NaN` when the
+# point does not state it) and whether it is the same at every point (a constraint).
+struct ThermomlStateGroup
+    quantity::UInt8
+    values::Vector{Float64}
+    digits::Vector{UInt8}
+    constant::Bool
+end
+
+function thermoml_state_groups(context::ThermomlContext, rs::Vector{Int32})
+    ds = context.ds
+    st = ds.states
+    groups = ThermomlStateGroup[]
+    isempty(st.row) && return groups
+    values = Dict{UInt8,Vector{Float64}}()
+    digits = Dict{UInt8,Vector{UInt8}}()
+    order = UInt8[]
+    for (j, r) in enumerate(rs), i in state_rows(st, r)
+        code = st.quantity[i]
+        q = STATE_QUANTITIES[code]
+        if !q.thermoml
+            context.states_not_exported += 1
+            continue
+        end
+        v = get!(values, code) do
+            push!(order, code)
+            digits[code] = fill(NO_DIGITS, length(rs))
+            fill(NaN, length(rs))
+        end
+        isnan(v[j]) || continue   # a second entry of the same quantity: the first is kept
+        unit = pool_string(ds.state_units, st.unit[i])
+        f = state_unit_factor(unit, q)
+        v[j] = f == 1.0 ? st.value[i] : clean_float(st.value[i] * f)
+        # the digits of the source describe the number as it wrote it
+        f == 1.0 && (digits[code][j] = st.digits[i])
+    end
+    for code in order
+        v, d = values[code], digits[code]
+        constant = length(rs) > 1 && all(!isnan, v) && allequal(v) && allequal(d)
+        push!(groups, ThermomlStateGroup(code, v, d, constant))
+    end
+    return groups
+end
+
+# The state variables in place of the pressure (see `StateTable`) that a constraint states, added
+# to `constraints`: a quantity with the same value at every point is written as a constraint,
+# otherwise as a variable. Returns the groups of the states of the points and the phase of the
+# system (`""` when it has several).
+function state_constraints!(constraints, context::ThermomlContext, rs, phases)
+    ds = context.ds
+    state_groups = thermoml_state_groups(context, rs)
+    phase_names = unique(first.(phases))
+    system_phase = length(phase_names) == 1 ? phase_names[1] : ""
+    for g in state_groups
+        g.constant || continue
+        id = JObject(
+            "ConstraintType" => JObject(
+                "eMiscellaneous" => thermoml_state_label(STATE_QUANTITIES[g.quantity]),
+            ),
+        )
+        c = JObject("nConstraintNumber" => length(constraints) + 1, "ConstraintID" => id)
+        isempty(system_phase) ||
+            add!(c, "ConstraintPhaseID", JObject("eConstraintPhase" => system_phase))
+        add!(c, "nConstraintValue", g.values[1])
+        add!(c, "nConstrDigits", digits_or_derived!(context, g.digits[1], g.values[1]))
+        # the uncertainties of the state of the first point, which the others repeat
+        first_entry = state_entry(ds.states, rs[1], g.quantity)
+        constraint_uncertainties!(
+            c,
+            context,
+            term_ids(context, 0x04, first_entry),
+            state_entry_factor(ds, first_entry),
+        )
+        for r in rs
+            foreach(
+                i -> written!(context, i),
+                term_ids(context, 0x04, state_entry(ds.states, r, g.quantity)),
+            )
+        end
+        push!(constraints, c)
+    end
+    return state_groups, system_phase
+end
+
+# Whether a constraint of the experiment `e` fixes its temperature, its pressure and the
+# composition of each component (then they are not variables of its points).
+function fixed_by_constraints(ds::Dataset, e, conditions, kinds)
+    cd, ex = ds.conditions, ds.experiments
+    n = length(kinds)
+    fixed_T = fixed_P = false
+    fixed_x = falses(n)
+    for i in conditions
+        (cd.role[i] == 1 && cd.group[i] != NO_ID) || continue
+        group = pool_string(ds.condition_groups, cd.group[i])
+        label = pool_string(ds.condition_labels, cd.label[i])
+        if group == "eTemperature" && label == "Temperature, K"
+            fixed_T = true
+        elseif group == "ePressure" && label == "Pressure, kPa"
+            fixed_P = true
+        elseif group == "eComponentComposition"
+            for k = 1:n
+                if cd.component[i] == ex.components[k][e] && label == kinds[k]
+                    fixed_x[k] = true
+                end
+            end
+        end
+    end
+    return fixed_T, fixed_P, fixed_x
+end
+
+# The constraints of an experiment that are conditions (see `ConditionTable`), numbered from 1.
+function condition_constraints(context::ThermomlContext, conditions, local_number)
+    ds = context.ds
+    cd = ds.conditions
+    constraints = Any[]
+    for i in conditions
+        (cd.role[i] == 1 && cd.group[i] != NO_ID) || continue
+        id = JObject(
+            "ConstraintType" => JObject(
+                pool_string(ds.condition_groups, cd.group[i]) =>
+                    pool_string(ds.condition_labels, cd.label[i]),
+            ),
+        )
+        component = cd.component[i] == NO_ID ? 0 : get(local_number, cd.component[i], 0)
+        component == 0 || add!(id, "RegNum", JObject("nOrgNum" => component))
+        c = JObject("nConstraintNumber" => length(constraints) + 1, "ConstraintID" => id)
+        phase = pool_string(ds.phases, cd.phase[i])
+        if !isempty(phase)
+            o = JObject("eConstraintPhase" => phase)
+            phase_detail!(o, pool_string(ds.condition_labels, cd.detail[i]))
+            pc =
+                cd.phase_component[i] == NO_ID ? 0 :
+                get(local_number, cd.phase_component[i], 0)
+            pc == 0 || add!(o, "RegNum", JObject("nOrgNum" => pc))
+            add!(c, "ConstraintPhaseID", o)
+        end
+        add!(c, "nConstraintValue", cd.value[i])
+        add!(c, "nConstrDigits", digits_or_derived!(context, cd.digits[i], cd.value[i]))
+        constraint_uncertainties!(c, context, term_ids(context, 0x03, i))
+        push!(constraints, c)
+    end
+    return constraints
 end
 
 function thermoml_experiment(
@@ -563,21 +835,31 @@ function thermoml_experiment(
         end
         variant_of_row[j] = found
     end
-    add!(
-        block,
-        "Property",
-        Any[thermoml_property(context, e, variant, local_number) for variant in variants],
-    )
+    # the uncertainty terms of each point, and those of the property of each variant
+    u = ds.uncertainties
+    point_terms = [term_ids(context, 0x02, r) for r in rs]
+    variant_terms = [Int32[] for _ in variants]
+    for (j, ids) in enumerate(point_terms), i in ids
+        u.quantity[i] == 0x01 && push!(variant_terms[variant_of_row[j]], i)
+    end
+    written = [
+        thermoml_property(context, e, variant, local_number, variant_terms[v]) for
+        (v, variant) in enumerate(variants)
+    ]
+    property_plans = last.(written)
+    add!(block, "Property", Any[first(w) for w in written])
 
     # phases of the system (with the components they are stated for), from the conditions
     cd = ds.conditions
     conditions = get(context.experiment_conditions, Int32(e), Int32[])
     phases = Tuple{String,Int32}[]
+    phase_row = Dict{Tuple{String,Int32},Int32}()   # the condition that states each phase
     for i in conditions
         cd.role[i] == 3 || continue
         name = pool_string(ds.condition_labels, cd.label[i])
         isempty(name) && continue
         entry = (name, cd.component[i])
+        get!(phase_row, entry, i)
         entry in phases || push!(phases, entry)
     end
     if isempty(phases)
@@ -609,6 +891,8 @@ function thermoml_experiment(
         objects = Any[]
         for (name, component) in phases
             o = JObject("ePhase" => name)
+            i = get(phase_row, (name, component), Int32(0))
+            i == 0 || phase_detail!(o, pool_string(ds.condition_labels, cd.detail[i]))
             number = component == NO_ID ? 0 : get(local_number, component, 0)
             number == 0 || add!(o, "RegNum", JObject("nOrgNum" => number))
             push!(objects, o)
@@ -617,54 +901,14 @@ function thermoml_experiment(
     end
 
     # constraints: held fixed for the whole experiment
-    constraints = Any[]
-    for i in conditions
-        (cd.role[i] == 1 && cd.group[i] != NO_ID) || continue
-        id = JObject(
-            "ConstraintType" => JObject(
-                pool_string(ds.condition_groups, cd.group[i]) =>
-                    pool_string(ds.condition_labels, cd.label[i]),
-            ),
-        )
-        component = cd.component[i] == NO_ID ? 0 : get(local_number, cd.component[i], 0)
-        component == 0 || add!(id, "RegNum", JObject("nOrgNum" => component))
-        c = JObject("nConstraintNumber" => length(constraints) + 1, "ConstraintID" => id)
-        phase = pool_string(ds.phases, cd.phase[i])
-        if !isempty(phase)
-            o = JObject("eConstraintPhase" => phase)
-            pc =
-                cd.phase_component[i] == NO_ID ? 0 :
-                get(local_number, cd.phase_component[i], 0)
-            pc == 0 || add!(o, "RegNum", JObject("nOrgNum" => pc))
-            add!(c, "ConstraintPhaseID", o)
-        end
-        add!(c, "nConstraintValue", cd.value[i])
-        add!(c, "nConstrDigits", digits_or_derived!(context, cd.digits[i], cd.value[i]))
-        push!(constraints, c)
-    end
+    constraints = condition_constraints(context, conditions, local_number)
+    state_groups, system_phase = state_constraints!(constraints, context, rs, phases)
     isempty(constraints) || add!(block, "Constraint", constraints)
 
     # variables: only the conditions the points have
     # (what a constraint states is not repeated as a variable of every point)
     kinds = String[pool_string(ds.kinds, ex.kinds[i][e]) for i = 1:n]
-    fixed_T = fixed_P = false
-    fixed_x = falses(n)
-    for i in conditions
-        (cd.role[i] == 1 && cd.group[i] != NO_ID) || continue
-        group = pool_string(ds.condition_groups, cd.group[i])
-        label = pool_string(ds.condition_labels, cd.label[i])
-        if group == "eTemperature" && label == "Temperature, K"
-            fixed_T = true
-        elseif group == "ePressure" && label == "Pressure, kPa"
-            fixed_P = true
-        elseif group == "eComponentComposition"
-            for k = 1:n
-                if cd.component[i] == ex.components[k][e] && label == kinds[k]
-                    fixed_x[k] = true
-                end
-            end
-        end
-    end
+    fixed_T, fixed_P, fixed_x = fixed_by_constraints(ds, e, conditions, kinds)
     has_T = !fixed_T && any(r -> !isnan(m.temperature[r]), rs)
     has_P = !fixed_P && any(r -> !isnan(m.pressure[r]), rs)
     has_x = Bool[
@@ -674,6 +918,11 @@ function thermoml_experiment(
     variables = Any[]
     var_T = var_P = 0
     var_x = zeros(Int, n)
+    # the terms of a quantity of the points, and the definitions of its variable
+    quantity_terms(q) = Int32[i for ids in point_terms for i in ids if u.quantity[i] == q]
+    define!(v, ids) = uncertainty_definitions!(v, context, "Var", ids)
+    plan_T = plan_P = NO_UNCERTAINTY_PLAN
+    plan_x = fill(NO_UNCERTAINTY_PLAN, n)
     if has_T
         var_T = length(variables) + 1
         push!(
@@ -689,8 +938,10 @@ function thermoml_experiment(
                     "variable_phase_component:temperature",
                     local_number,
                 ),
+                extra_string(extras, "variable_phase_detail:temperature"),
             ),
         )
+        plan_T = define!(variables[end], quantity_terms(0x02))
     end
     if has_P
         var_P = length(variables) + 1
@@ -703,8 +954,10 @@ function thermoml_experiment(
                 0,
                 extra_string(extras, "variable_phase:pressure"),
                 extra_compound(extras, "variable_phase_component:pressure", local_number),
+                extra_string(extras, "variable_phase_detail:pressure"),
             ),
         )
+        plan_P = define!(variables[end], quantity_terms(0x03))
     end
     for i = 1:n
         has_x[i] || continue
@@ -722,18 +975,25 @@ function thermoml_experiment(
                     "variable_phase_component:composition:" * string(i),
                     local_number,
                 ),
+                extra_string(extras, "variable_phase_detail:composition:" * string(i)),
             ),
         )
+        plan_x[i] = define!(variables[end], quantity_terms(UInt8(3 + i)))
     end
     # the other variables, numbered after those, in the order they first appear
     other_number = Dict{NTuple{5,Int32},Int}()
+    other_terms = Dict{Int,Vector{Int32}}()   # by the number of the variable
     for r in rs, i in get(context.row_conditions, r, Int32[])
         cd.group[i] == NO_ID && continue
         key =
             (cd.group[i], cd.label[i], cd.component[i], cd.phase[i], cd.phase_component[i])
-        haskey(other_number, key) && continue
+        if haskey(other_number, key)
+            append!(other_terms[other_number[key]], term_ids(context, 0x03, i))
+            continue
+        end
         number = length(variables) + 1
         other_number[key] = number
+        other_terms[number] = copy(term_ids(context, 0x03, i))
         component = key[3] == NO_ID ? 0 : get(local_number, key[3], 0)
         push!(
             variables,
@@ -744,33 +1004,85 @@ function thermoml_experiment(
                 component,
                 pool_string(ds.phases, key[4]),
                 key[5] == NO_ID ? 0 : get(local_number, key[5], 0),
+                pool_string(ds.condition_labels, cd.detail[i]),
             ),
         )
+    end
+    # the definitions of the other variables, once all their points are known
+    other_plan = Dict{Int,UncertaintyPlan}()
+    for (number, ids) in other_terms
+        other_plan[number] = define!(variables[number], ids)
+    end
+    state_number = zeros(Int, length(state_groups))
+    state_plan = fill(NO_UNCERTAINTY_PLAN, length(state_groups))
+    for (k, g) in enumerate(state_groups)
+        g.constant && continue
+        state_number[k] = length(variables) + 1
+        push!(
+            variables,
+            variable_object(
+                state_number[k],
+                "eMiscellaneous",
+                thermoml_state_label(STATE_QUANTITIES[g.quantity]),
+                0,
+                system_phase,
+            ),
+        )
+        ids = Int32[]
+        for r in rs
+            append!(ids, term_ids(context, 0x04, state_entry(ds.states, r, g.quantity)))
+        end
+        state_plan[k] = define!(variables[end], ids)
     end
     isempty(variables) || add!(block, "Variable", variables)
 
     numvalues = Any[]
     for (j, r) in enumerate(rs)
         values = Any[]
-        function put_variable!(number, x, digits)
-            return push!(
-                values,
-                JObject(
-                    "nVarNumber" => number,
-                    "nVarValue" => x,
-                    "nVarDigits" => digits_or_derived!(context, digits, x),
-                ),
+        function put_variable!(
+            number,
+            x,
+            digits,
+            plan = NO_UNCERTAINTY_PLAN,
+            ids = NO_TERMS,
+            factor = 1.0,
+        )
+            vv = JObject(
+                "nVarNumber" => number,
+                "nVarValue" => x,
+                "nVarDigits" => digits_or_derived!(context, digits, x),
             )
+            has_plan(plan) && variable_value_uncertainties!(vv, context, ids, plan, factor)
+            return push!(values, vv)
         end
+        quantity_ids(q) = Int32[i for i in point_terms[j] if u.quantity[i] == q]
         has_T &&
             !isnan(m.temperature[r]) &&
-            put_variable!(var_T, m.temperature[r], m.temperature_digits[r])
+            put_variable!(
+                var_T,
+                m.temperature[r],
+                m.temperature_digits[r],
+                plan_T,
+                quantity_ids(0x02),
+            )
         has_P &&
             !isnan(m.pressure[r]) &&
-            put_variable!(var_P, m.pressure[r], m.pressure_digits[r])
+            put_variable!(
+                var_P,
+                m.pressure[r],
+                m.pressure_digits[r],
+                plan_P,
+                quantity_ids(0x03),
+            )
         for i = 1:n
             (has_x[i] && !isnan(m.composition[i][r])) || continue
-            put_variable!(var_x[i], m.composition[i][r], m.composition_digits[i][r])
+            put_variable!(
+                var_x[i],
+                m.composition[i][r],
+                m.composition_digits[i][r],
+                plan_x[i],
+                quantity_ids(UInt8(3 + i)),
+            )
         end
         for i in get(context.row_conditions, r, Int32[])
             cd.group[i] == NO_ID && continue
@@ -781,7 +1093,28 @@ function thermoml_experiment(
                 cd.phase[i],
                 cd.phase_component[i],
             )
-            put_variable!(other_number[key], cd.value[i], cd.digits[i])
+            number = other_number[key]
+            put_variable!(
+                number,
+                cd.value[i],
+                cd.digits[i],
+                other_plan[number],
+                term_ids(context, 0x03, i),
+            )
+        end
+        for (k, g) in enumerate(state_groups)
+            g.constant && continue
+            x = g.values[j]
+            isnan(x) && continue
+            entry = state_entry(ds.states, r, g.quantity)
+            put_variable!(
+                state_number[k],
+                x,
+                g.digits[j],
+                state_plan[k],
+                term_ids(context, 0x04, entry),
+                state_entry_factor(ds, entry),
+            )
         end
         variant = variants[variant_of_row[j]]
         pv = JObject(
@@ -789,22 +1122,159 @@ function thermoml_experiment(
             "nPropValue" => m.value[r],
             "nPropDigits" => digits_or_derived!(context, m.digits[r], m.value[r]),
         )
-        if !isnan(m.unc[r])
-            add!(
-                pv,
-                "CombinedUncertainty",
-                JObject(
-                    "nCombUncertAssessNum" => assessment_number(m.assessment[variant.row]),
-                    "nCombExpandUncertValue" => m.unc[r],
-                ),
-            )
-        end
+        property_value_uncertainties!(
+            pv,
+            context,
+            Int32[i for i in point_terms[j] if u.quantity[i] == 0x01],
+            property_plans[variant_of_row[j]],
+            assessment_number(m.assessment[variant.row]),
+            m.unc[r],
+        )
         row = JObject()
         isempty(values) || add!(row, "VariableValue", values)
         add!(row, "PropertyValue", Any[pv])
         push!(numvalues, row)
     end
     add!(block, "NumValues", numvalues)
+    equation_objects!(block, ds, e, local_number)
+    return block
+end
+
+# The value of `key` in a `JObject`, `nothing` when it has none.
+function jvalue(o, key)
+    o isa JObject || return nothing
+    for (k, v) in o.pairs
+        k == key && return v
+    end
+    return nothing
+end
+
+# The one entry of an object such as `{"eTemperature": "Temperature, K"}`.
+only_value(o) = o isa JObject && length(o.pairs) == 1 ? o.pairs[1].second : nothing
+
+local_org(o) = (n = jvalue(jvalue(o, "RegNum"), "nOrgNum"); n isa Integer ? Int(n) : 0)
+
+# The numbers that a block gives its properties, constraints and variables, by what they are:
+# `(role, name with its unit, local number of the compound) => number`.
+function block_numbers(block::JObject)
+    out = Dict{Tuple{Symbol,String,Int},Int}()
+    for p in something(jvalue(block, "Property"), Any[])
+        id = jvalue(p, "Property-MethodID")
+        name = jvalue(only_value(jvalue(id, "PropertyGroup")), "ePropName")
+        name isa AbstractString &&
+            get!(out, (:property, String(name), local_org(id)), jvalue(p, "nPropNumber"))
+    end
+    for (role, element, id_key, type_key, number_key) in (
+        (:constraint, "Constraint", "ConstraintID", "ConstraintType", "nConstraintNumber"),
+        (:variable, "Variable", "VariableID", "VariableType", "nVarNumber"),
+    )
+        for c in something(jvalue(block, element), Any[])
+            id = jvalue(c, id_key)
+            text = only_value(jvalue(id, type_key))
+            text isa AbstractString &&
+                get!(out, (role, String(text), local_org(id)), jvalue(c, number_key))
+        end
+    end
+    return out
+end
+
+# The indices of a symbol, stored as `"2,1"`, as numbers.
+index_numbers(text::AbstractString) =
+    isempty(text) ? Any[] : Any[parse(Int, x) for x in split(text, ',')]
+
+# The equations of the experiment `e` (ThermoML `Equation`), after the points of its block. A
+# property, constraint or variable of an equation that the block does not have (its points are
+# not in the selection) is left out of the equation.
+function equation_objects!(block::JObject, ds::Dataset, e::Integer, local_number)
+    q = ds.equations
+    rows = findall(==(Int32(e)), q.experiment)
+    isempty(rows) && return block
+    t, c = ds.equation_terms, ds.equation_covariances
+    numbers = block_numbers(block)
+    label(id) = pool_string(ds.condition_labels, id)
+    list = Any[]
+    for row in rows
+        o = JObject()
+        add!(
+            o,
+            q.standard[row] ? "eEqName" : "sEqName",
+            pool_string(ds.method_texts, q.name[row]),
+        )
+        url = pool_string(ds.method_texts, q.url[row])
+        # the schema wants the source of the mathematics after the name
+        add!(o, "urlMathSource", isempty(url) ? "not stated" : url)
+        terms = findall(==(Int32(row)), t.equation)
+        for (role, element, number_key, infix) in EQUATION_ELEMENTS
+            items = Any[]
+            for i in terms
+                stored = EQUATION_ROLES[t.role[i]]
+                stored in (:property, :constraint, :variable) || continue
+                org = t.component[i] == NO_ID ? 0 : get(local_number, t.component[i], -1)
+                key = (label(t.target[i]), org)
+                # a temperature that a constraint fixed may be written as a variable, and the
+                # other way round: the symbol follows what the block calls it
+                other =
+                    stored === :constraint ? :variable :
+                    stored === :variable ? :constraint : stored
+                written = haskey(numbers, (stored, key...)) ? stored : other
+                written === role || continue
+                number = get(numbers, (role, key...), 0)
+                number == 0 && continue
+                x = JObject(number_key => number, "sEqSymbol" => label(t.symbol[i]))
+                index = index_numbers(label(t.indices[i]))
+                isempty(index) || add!(x, "nEq$(infix)Index", index)
+                unit = label(t.unit[i])
+                isempty(unit) || add!(x, "sOther$(infix)Unit", unit)
+                isnan(t.low[i]) || add!(x, "nEq$(infix)RangeMin", t.low[i])
+                isnan(t.high[i]) || add!(x, "nEq$(infix)RangeMax", t.high[i])
+                push!(items, x)
+            end
+            isempty(items) || add!(o, element, items)
+        end
+        for (role, element, prefix) in (
+            (:parameter, "EqParameter", "nEqPar"),
+            (:constant, "EqConstant", "nEqConstant"),
+        )
+            items = Any[]
+            for i in terms
+                EQUATION_ROLES[t.role[i]] === role || continue
+                x = JObject()
+                role === :parameter &&
+                    t.number[i] != 0 &&
+                    add!(x, "nEqParNumber", Int(t.number[i]))
+                add!(
+                    x,
+                    role === :parameter ? "sEqParSymbol" : "sEqConstantSymbol",
+                    label(t.symbol[i]),
+                )
+                index = index_numbers(label(t.indices[i]))
+                isempty(index) || add!(x, prefix * "Index", index)
+                add!(x, prefix * "Value", t.value[i])
+                add!(x, prefix * "Digits", t.digits[i] == NO_DIGITS ? 15 : Int(t.digits[i]))
+                push!(items, x)
+            end
+            isempty(items) || add!(o, element, items)
+        end
+        covariances = Any[]
+        level = NaN
+        for i in eachindex(c.equation)
+            c.equation[i] == row || continue
+            push!(
+                covariances,
+                JObject(
+                    "nEqParNumber1" => Int(c.first[i]),
+                    "nEqParNumber2" => Int(c.second[i]),
+                    "nCovarianceValue" => c.value[i],
+                ),
+            )
+            isnan(level) && (level = c.level[i])
+        end
+        isempty(covariances) || add!(o, "Covariance", covariances)
+        # one level of confidence for every covariance of the equation
+        isnan(level) || add!(o, "nCovarianceLevOfConfid", 100 * level)
+        push!(list, o)
+    end
+    add!(block, "Equation", list)
     return block
 end
 
@@ -844,13 +1314,43 @@ function thermoml_article(context::ThermomlContext, ref::Int32, rows::AbstractVe
             s in list || push!(list, s)
         end
     end
+    kinds = compound_kind_rows(ds)
+    # the parts of a mixture of fixed composition are compounds of the article too
+    k = 1
+    while k <= length(compound_order)
+        for i in get(kinds, compound_order[k], Int32[])
+            part = ds.compound_kinds.component[i]
+            (part == NO_ID || haskey(local_number, part)) && continue
+            push!(compound_order, part)
+            local_number[part] = length(compound_order)
+        end
+        k += 1
+    end
     compounds = Any[]
     for c in compound_order
-        o = JObject("RegNum" => JObject("nOrgNum" => local_number[c]))
+        regnum = JObject()
+        ct.cas[c] == 0 || add!(regnum, "nCASRNum", Int(ct.cas[c]))
+        add!(regnum, "nOrgNum", local_number[c])
+        o = JObject("RegNum" => regnum)
+        ct.pubchem[c] == 0 || add!(o, "nPubChemID", Int(ct.pubchem[c]))
         isempty(ct.inchi[c]) || add!(o, "sStandardInChI", ct.inchi[c])
         isempty(ct.inchikey[c]) || add!(o, "sStandardInChIKey", ct.inchikey[c])
+        rows = get(kinds, c, Int32[])
+        org_ids = Any[]
+        for i in rows
+            COMPOUND_KIND_FIELDS[ds.compound_kinds.field[i]].name === :org_id || continue
+            text = pool_string(ds.extra_texts, ds.compound_kinds.text[i])
+            organization, id = split_org_id(text)
+            push!(org_ids, JObject("sOrgIdentifier" => id, "sOrganization" => organization))
+        end
+        isempty(org_ids) || add!(o, "sOrgID", org_ids)
+        isempty(ct.cas_name[c]) || add!(o, "sCASName", ct.cas_name[c])
+        isempty(ct.iupac[c]) || add!(o, "sIUPACName", ct.iupac[c])
         isempty(ct.names[c]) || add!(o, "sCommonName", Any[s for s in ct.names[c]])
         isempty(ct.formula[c]) || add!(o, "sFormulaMolec", ct.formula[c])
+        isempty(ct.smiles[c]) ||
+            add!(o, "sSmiles", Any[String(x) for x in split(ct.smiles[c], "; ")])
+        compound_kind_objects!(o, ds, rows, local_number)
         list = get(samples_of, c, Int32[])
         isempty(list) || add!(
             o,
@@ -889,7 +1389,46 @@ function articles_of(view::DataView)
     return groups
 end
 
+# The position of the state `code` of the point `r` in the table of states, 0 when it has none.
+function state_entry(st::StateTable, r::Integer, code::UInt8)
+    for i in state_rows(st, r)
+        st.quantity[i] == code && return i
+    end
+    return 0
+end
+
+# The factor that takes the state `i` to the unit the schema prescribes for its quantity.
+function state_entry_factor(ds::Dataset, i::Integer)
+    i == 0 && return 1.0
+    st = ds.states
+    return state_unit_factor(
+        pool_string(ds.state_units, st.unit[i]),
+        STATE_QUANTITIES[st.quantity[i]],
+    )
+end
+
+function uncertainties_not_exported(context::ThermomlContext)
+    total = context.shared_terms
+    for ids in values(context.uncertainty_terms)
+        total += length(ids)
+    end
+    return total - length(context.written_terms)
+end
+
 function warn_thermoml(context::ThermomlContext)
+    left = uncertainties_not_exported(context)
+    left > 0 && @warn(
+        "ThermoML export: some uncertainty terms were left out, because the schema has no " *
+        "element for them: a term of a whole experiment, a repeatability without its " *
+        "number of repetitions, a device specification without its method, an asymmetric " *
+        "uncertainty of a variable, or a term of a quantity that is not written",
+        terms = left,
+    )
+    context.states_not_exported > 0 && @warn(
+        "ThermoML export: some state variables were left out, because the schema has no " *
+        "element for them (only densities, volumes and the molar entropy)",
+        states = context.states_not_exported,
+    )
     context.levels_without_method > 0 && @warn(
         "ThermoML export: the level of confidence or the coverage factor of some " *
         "properties was left out, because the schema requires the method that evaluated " *

@@ -259,12 +259,17 @@ function deviation_stats(dev::AbstractVector{<:Real}, q::Real)
     )
 end
 
-# The conditions of a group at `range`, with the pressure of a point that has none (a saturated density) taken
-# from the saturation pressure of the model.
-function statistics_conditions(g::FitGroup, range::UnitRange{Int}, ctx)
+# The conditions of a group at `range`, with the pressure of a point that states its density taken from the
+# model at that state (`state_pressure`), and that of a point that has none (a saturated density) from the
+# saturation pressure of the model.
+function statistics_conditions(g::FitGroup, range::UnitRange{Int}, ctx, model = nothing)
     ip = findfirst(==(:pressure), g.args)
     it = findfirst(==(:temperature), g.args)
-    conds = map(c -> collect(Float64, view(c, range)), g.conditions)
+    conds = if model !== nothing && has_states(g, range)
+        map(c -> collect(Float64, c), model_conditions(g, model, range))
+    else
+        map(c -> collect(Float64, view(c, range)), g.conditions)
+    end
     if ip !== nothing && ctx !== nothing && it !== nothing
         for j in eachindex(conds[ip])
             isfinite(conds[ip][j]) || (conds[ip][j] = ctx.saturation(conds[it][j]))
@@ -273,12 +278,24 @@ function statistics_conditions(g::FitGroup, range::UnitRange{Int}, ctx)
     return conds
 end
 
+# The pressure that places each point of `range` in a region: the measured one, `NaN` for a point on the
+# saturation line, and the pressure of the model for a point that states its density.
+function region_pressure(g::FitGroup, conds, ip, range::UnitRange{Int})
+    ip === nothing && return fill(NaN, length(range))
+    has_states(g, range) || return view(g.conditions[ip], range)
+    return [
+        isfinite(g.density[i]) ? conds[ip][j] : g.conditions[ip][i] for
+        (j, i) in enumerate(range)
+    ]
+end
+
 """
     fit_statistics(data, model; options = ReportOptions(), context = region_context(model)) -> FitStatistics
 
 The statistics of the deviation of `model` from the points of `data`, by subset, property (and phase) and region
 ([`ReportOptions`](@ref)). A cell is also given for all the points of the property (`region = :all`). Points
-without a pressure (vapor pressures, saturated densities) are evaluated at the saturation pressure of the model.
+without a pressure (vapor pressures, saturated densities) are evaluated at the saturation pressure of the model,
+and those that state their density in place of the pressure at the pressure of the model at that state.
 """
 function fit_statistics(
     data::FitData,
@@ -293,7 +310,7 @@ function fit_statistics(
         range = subset_range(g, subset)
         isempty(range) && continue
         spec = deviation_spec(options, g.property)
-        conds = statistics_conditions(g, range, context)
+        conds = statistics_conditions(g, range, context, model)
         calc = Vector{Float64}(undef, length(range))
         evaluate!(calc, model, g.property, Tuple(conds); phase = g.phase)
         dev =
@@ -324,8 +341,7 @@ function fit_statistics(
         ip = findfirst(==(:pressure), g.args)
         it = findfirst(==(:temperature), g.args)
         it === nothing && continue
-        original_p =
-            ip === nothing ? fill(NaN, length(range)) : view(g.conditions[ip], range)
+        original_p = region_pressure(g, conds, ip, range)
         regions = [
             classify_region(
                 options.regions,

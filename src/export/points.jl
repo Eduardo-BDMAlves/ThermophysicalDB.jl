@@ -122,10 +122,10 @@ function point_uncertainties(ds::Dataset, view::DataView, units::Symbol)
     m, pr = ds.measurements, ds.properties
     position = Dict{Int32,Int}(r => i for (i, r) in enumerate(view.rows))
     of_experiment = Dict{Int32,Vector{Int}}()
-    if any(==(0x01), u.scope)
-        for (i, r) in enumerate(view.rows)
-            push!(get!(Vector{Int}, of_experiment, m.experiment[r]), i)
-        end
+    of_block = Dict{Int32,Vector{Int}}()
+    for (i, r) in enumerate(view.rows)
+        push!(get!(Vector{Int}, of_experiment, m.experiment[r]), i)
+        push!(get!(Vector{Int}, of_block, m.block[r]), i)
     end
     record(i, r) = begin
         q = u.quantity[i]
@@ -138,29 +138,53 @@ function point_uncertainties(ds::Dataset, view::DataView, units::Symbol)
                 spec === nothing || (factor = spec.to_si)
             end
         end
+        # a relative term is a fraction and has no unit to convert
+        u.relative[i] && (factor = 1.0)
+        scaled(x) = factor == 1.0 || isnan(x) ? x : clean_float(x * factor)
         o = JObject(
             "quantity" => UNCERTAINTY_QUANTITY_NAMES[q],
             "kind" => UNCERTAINTY_KIND_NAMES[u.kind[i]],
             "origin" => UNCERTAINTY_ORIGIN_NAMES[u.origin[i]],
-            "value" => factor == 1.0 ? u.value[i] : clean_float(u.value[i] * factor),
-            "k" => u.k[i],
+            "value" => scaled(u.value[i]),
         )
+        u.side[i] == 0x02 && add!(o, "negative", scaled(u.negative[i]))
+        isnan(u.k[i]) || add!(o, "k", u.k[i])
         isnan(u.level[i]) || add!(o, "level", u.level[i])
-        text = pool_string(ds.unc_methods, u.method[i])
-        isempty(text) || add!(o, "method", text)
+        for (key, pool, id) in (
+            ("method", ds.unc_methods, u.method[i]),
+            ("method_text", ds.method_texts, u.method_text[i]),
+            ("evaluator", ds.evaluators, u.evaluator[i]),
+            ("curve", ds.method_texts, u.curve[i]),
+        )
+            text = pool_string(pool, id)
+            isempty(text) || add!(o, key, text)
+        end
+        u.scope[i] in (0x03, 0x04) && add!(o, "of", UNCERTAINTY_SCOPE_NAMES[u.scope[i]])
+        u.distribution[i] == 0x00 ||
+            add!(o, "distribution", distribution_name(u.distribution[i]))
+        u.assessment[i] == 0 || add!(o, "assessment", Int(u.assessment[i]))
+        u.repetitions[i] == 0 || add!(o, "repetitions", Int(u.repetitions[i]))
+        u.relative[i] && add!(o, "relative", true)
         o
     end
-    for scope in (0x01, 0x02), i in eachindex(u.row)
-        u.scope[i] == scope || continue
-        if scope == 0x01
-            for p in get(of_experiment, u.row[i], Int[])
+    owners = [uncertainty_owner(ds, i) for i in eachindex(u.row)]
+    # the shared terms first, then those of the point
+    for shared in (true, false), i in eachindex(u.row)
+        e, point = owners[i]
+        (point == NO_ID) == shared || continue
+        if shared
+            # shared by the points of an experiment, or of a block of a property
+            list =
+                u.scope[i] == 0x05 ? get(of_block, u.row[i], Int[]) :
+                get(of_experiment, e, Int[])
+            for p in list
                 o = record(i, view.rows[p])
                 add!(o, "shared", true)
                 push!(get!(Vector{Any}, out, p), o)
             end
         else
-            p = get(position, u.row[i], 0)
-            p == 0 || push!(get!(Vector{Any}, out, p), record(i, u.row[i]))
+            p = get(position, point, 0)
+            p == 0 || push!(get!(Vector{Any}, out, p), record(i, point))
         end
     end
     return out

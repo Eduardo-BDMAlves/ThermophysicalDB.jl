@@ -67,7 +67,7 @@ end
 
 @testitem "complexity: argument count of every function is within the limit" setup =
     [Complexity] tags = [:quality] begin
-    limit = 22
+    limit = 23
     found = above_limit(ArgumentCountComplexity(), limit)
     @test isempty(found)
     isempty(found) || @info "argument count above $limit" found = describe(found)

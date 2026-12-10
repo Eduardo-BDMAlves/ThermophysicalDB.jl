@@ -59,19 +59,23 @@ include("schema/pooled.jl")
 include("schema/tables.jl")
 include("schema/dataset.jl")
 include("schema/relations.jl")
+include("schema/citation.jl")
 include("query/compounds.jl")
 include("query/select.jl")
 include("query/filters.jl")
 include("parse/types.jl")
+include("parse/uncertainty.jl")
 include("parse/purity.jl")
 include("parse/article.jl")
 include("parse/ingest.jl")
 include("parse/build.jl")
 include("query/table.jl")
+include("query/states.jl")
 include("query/pointtable.jl")
 include("query/sort.jl")
 include("uncertainty/budget.jl")
 include("store/serialize.jl")
+include("store/migrate.jl")
 include("store/cache.jl")
 include("store/database.jl")
 include("compounds/seed.jl")
@@ -91,6 +95,7 @@ include("export/summary.jl")
 include("export/points.jl")
 include("export/phases.jl")
 include("export/thermoml.jl")
+include("export/thermoml_uncertainty.jl")
 include("export/conditions.jl")
 include("outliers/stats.jl")
 include("outliers/esd.jl")
@@ -150,6 +155,7 @@ include("fit/helmholtz.jl")
 include("fit/helmholtz_constraints.jl")
 include("fit/uncertainty.jl")
 include("fit/helmholtz_fit.jl")
+include("fit/equation.jl")
 include("plots/history.jl")
 include("precompile.jl")
 
@@ -264,6 +270,9 @@ export AbstractLoss,
     evaluate!,
     model_args,
     supports_property,
+    state_pressure,
+    state_molar_mass,
+    takes_states,
     COMPOSITION_SCALES,
     Database,
     DatabaseView,
@@ -370,6 +379,7 @@ export AbstractLoss,
     render,
     reset_plot_defaults!,
     UncertaintyTerm,
+    UncertaintyRecord,
     audit_checkpoint,
     audit_log,
     bibtex,
@@ -378,6 +388,16 @@ export AbstractLoss,
     compound_record,
     conflicts,
     condition_table,
+    compound_kind_table,
+    equations,
+    add_equation!,
+    equation_spec,
+    EquationSpec,
+    cas_text,
+    has_state,
+    state_column,
+    state_of,
+    state_table,
     csv_table,
     database_dir,
     database,

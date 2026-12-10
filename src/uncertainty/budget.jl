@@ -279,10 +279,14 @@ function set_uncertainty!(
                 ),
             )
         end
+        # a term without a coverage factor (a device specification of ThermoML without its
+        # level of confidence) or with two sides cannot be combined
         if scope === :measurement &&
            t.scope[i] == 0x01 &&
            t.row[i] == experiment &&
-           t.kind[i] <= 0x02
+           t.kind[i] <= 0x02 &&
+           t.side[i] == 0x01 &&
+           isfinite(t.k[i])
             push!(shared, t.value[i] / t.k[i])
         end
     end
@@ -367,52 +371,104 @@ end
 const UNCERTAINTY_KIND_NAMES = String.(UNCERTAINTY_KINDS)
 const UNCERTAINTY_QUANTITY_NAMES = String.(UNCERTAINTY_QUANTITIES)
 const UNCERTAINTY_ORIGIN_NAMES = String.(UNCERTAINTY_ORIGINS)
+const UNCERTAINTY_SCOPE_NAMES = String.(UNCERTAINTY_SCOPES)
+const UNCERTAINTY_SIDE_NAMES = String.(UNCERTAINTY_SIDES)
+const UNCERTAINTY_DISTRIBUTION_NAMES = String.(UNCERTAINTY_DISTRIBUTIONS)
+
+distribution_name(code::UInt8) = code == 0x00 ? "" : UNCERTAINTY_DISTRIBUTION_NAMES[code]
+
+"""
+    uncertainty_owner(ds, i) -> (experiment, measurement)
+
+The experiment of the uncertainty term `i` and its point, [`NO_ID`](@ref) when the term is
+shared by several points: a term of the experiment, of one of its constraints or of a block.
+"""
+function uncertainty_owner(ds::Dataset, i::Integer)
+    u, m = ds.uncertainties, ds.measurements
+    scope, r = u.scope[i], u.row[i]
+    scope == 0x01 && return (r, NO_ID)
+    scope == 0x02 && return (m.experiment[r], r)
+    if scope == 0x03
+        c = ds.conditions
+        c.scope[r] == 0x01 && return (c.row[r], NO_ID)
+        return (m.experiment[c.row[r]], c.row[r])
+    end
+    if scope == 0x04
+        point = ds.states.row[r]
+        return (m.experiment[point], point)
+    end
+    return (m.experiment[r], NO_ID)   # a block, named by its first point
+end
 
 """
     uncertainty_table(x) -> NamedTuple
 
 The uncertainty terms of a [`Dataset`](@ref), or of the experiments and points behind a
-[`DataView`](@ref), one row per term (see [`UncertaintyTable`](@ref)): a Tables.jl table
-with the columns
+[`DataView`](@ref), one row per term (see [`UncertaintyTable`](@ref) and
+[`UncertaintyRecord`](@ref)): a Tables.jl table with the columns
 
-`doi, experiment, measurement, quantity, kind, origin, value, k, level, standard, method`.
+`doi, experiment, measurement, scope, row, quantity, kind, origin, side, value, negative, k,
+level, standard, distribution, method, method_text, evaluator, curve, assessment,
+repetitions, relative`.
 
-`measurement` is the row of the point, `-1` for a term shared by an experiment;
-`quantity` is `"property"`, `"temperature"`, `"pressure"` or `"composition1"`...; `kind`
-is `"statistical"`, `"device"`, `"combined"` or `"expanded"`; `origin` is `"given"` or
-`"derived"`. `value` is the uncertainty as stated, `k` its coverage factor, `level` the
-level of confidence (`NaN` if unknown), `standard = value / k` and `method` how it was
-obtained. Units are those of the quantity, as stored. The ThermoML database states only the
-expanded uncertainty of the property, so a database built from it has no rows.
+`experiment` and `measurement` are the experiment and the point of the term, `measurement`
+[`NO_ID`](@ref) for a term shared by several points (of the experiment, of a constraint, of a
+block of a property); `scope` and `row` say what it is attached to. `quantity` is
+`"property"`, `"temperature"`, `"pressure"`, `"composition1"`..., `"condition"` or
+`"state"`; `kind` one of [`UNCERTAINTY_KINDS`](@ref); `origin` `"given"` or `"derived"`;
+`side` `"symmetric"` or `"asymmetric"` (`value` is then the positive side and `negative` the
+negative one). `value` is the uncertainty as stated, `k` its coverage factor and `level` the
+level of confidence (`NaN` when not stated), `standard = value / k` and `method` the method
+(the enumerated name of ThermoML, or how the package derived it). Units are those of the
+quantity, as stored; `relative` marks a fraction of the value. The ThermoML archive of 2020
+states only the expanded uncertainty of the property, so a database built from it has no
+rows.
 """
 function uncertainty_table(ds::Dataset; view::Union{Nothing,DataView} = nothing)
     u, ex, m = ds.uncertainties, ds.experiments, ds.measurements
+    owners = [uncertainty_owner(ds, i) for i in eachindex(u.row)]
     keep = trues(length(u))
     if view !== nothing
         used_experiment = falses(length(ex))
         used_row = falses(length(m))
+        used_block = Set{Int32}()
         for r in view.rows
             used_row[r] = true
             used_experiment[m.experiment[r]] = true
+            push!(used_block, m.block[r])
         end
         for i in eachindex(u.row)
-            keep[i] = u.scope[i] == 1 ? used_experiment[u.row[i]] : used_row[u.row[i]]
+            e, point = owners[i]
+            keep[i] =
+                point != NO_ID ? used_row[point] :
+                u.scope[i] == 0x05 ? u.row[i] in used_block : used_experiment[e]
         end
     end
     ids = findall(keep)
-    experiment_of(i) = u.scope[i] == 1 ? u.row[i] : m.experiment[u.row[i]]
+    text(pool, id) = pool_string(pool, id)
     return (;
-        doi = String[ds.references.doi[ex.reference[experiment_of(i)]] for i in ids],
-        experiment = Int32[experiment_of(i) for i in ids],
-        measurement = Int32[u.scope[i] == 2 ? u.row[i] : NO_ID for i in ids],
+        doi = String[ds.references.doi[ex.reference[owners[i][1]]] for i in ids],
+        experiment = Int32[owners[i][1] for i in ids],
+        measurement = Int32[owners[i][2] for i in ids],
+        scope = String[UNCERTAINTY_SCOPE_NAMES[u.scope[i]] for i in ids],
+        row = u.row[ids],
         quantity = String[UNCERTAINTY_QUANTITY_NAMES[u.quantity[i]] for i in ids],
         kind = String[UNCERTAINTY_KIND_NAMES[u.kind[i]] for i in ids],
         origin = String[UNCERTAINTY_ORIGIN_NAMES[u.origin[i]] for i in ids],
+        side = String[UNCERTAINTY_SIDE_NAMES[u.side[i]] for i in ids],
         value = u.value[ids],
+        negative = u.negative[ids],
         k = u.k[ids],
         level = u.level[ids],
         standard = u.value[ids] ./ u.k[ids],
-        method = String[pool_string(ds.unc_methods, u.method[i]) for i in ids],
+        distribution = String[distribution_name(u.distribution[i]) for i in ids],
+        method = String[text(ds.unc_methods, u.method[i]) for i in ids],
+        method_text = String[text(ds.method_texts, u.method_text[i]) for i in ids],
+        evaluator = String[text(ds.evaluators, u.evaluator[i]) for i in ids],
+        curve = String[text(ds.method_texts, u.curve[i]) for i in ids],
+        assessment = Int.(u.assessment[ids]),
+        repetitions = Int.(u.repetitions[ids]),
+        relative = u.relative[ids],
     )
 end
 
@@ -446,7 +502,9 @@ function expanded_uncertainty(
     combined = Dict{Int32,Float64}()
     for i in eachindex(u.row)
         (u.scope[i] == 2 && u.quantity[i] == q && u.kind[i] == 0x03) || continue
-        combined[u.row[i]] = u.value[i] / u.k[i]
+        (u.side[i] == 0x01 && isfinite(u.k[i])) || continue
+        # the first combined term of a point is the one of its first assessment
+        haskey(combined, u.row[i]) || (combined[u.row[i]] = u.value[i] / u.k[i])
     end
     out = Vector{Float64}(undef, length(view.rows))
     for (j, r) in enumerate(view.rows)

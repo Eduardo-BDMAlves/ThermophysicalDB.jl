@@ -20,6 +20,9 @@ counts more, and the loss of the group stays on the same scale); it is empty whe
 counts the same, see `weights` in [`fit_data`](@ref). `uncertainty` is the expanded relative
 uncertainty (`k = 2`, as a fraction of the value) of each point, `NaN` where the data give none; the
 automatic balance of the groups reads it (see `balance` in [`fit_parameters`](@ref)).
+`density` is the amount density (mol/m3) of the points that state their density in place of the
+pressure (an isochore, see [`StateTable`](@ref)), whose pressure is then `NaN`, and `NaN` for the
+others; it is empty when no point of the group does (see [`state_pressure`](@ref)).
 """
 struct FitGroup{N}
     property::String
@@ -34,6 +37,7 @@ struct FitGroup{N}
     scale::Float64
     weights::Vector{Float64}
     uncertainty::Vector{Float64}
+    density::Vector{Float64}
 end
 
 # A group without the weights of the points (every point counts the same) and, then, without
@@ -81,7 +85,41 @@ FitGroup(
     Float64[],
 )
 
+# A group whose points all have their pressure.
+FitGroup(
+    property,
+    phase,
+    unit,
+    to_si,
+    args,
+    conditions,
+    y,
+    reference,
+    ranges,
+    scale,
+    weights,
+    uncertainty,
+) = FitGroup(
+    property,
+    phase,
+    unit,
+    to_si,
+    args,
+    conditions,
+    y,
+    reference,
+    ranges,
+    scale,
+    weights,
+    uncertainty,
+    Float64[],
+)
+
 Base.length(g::FitGroup) = length(g.y)
+
+"Whether some point of `g` in `range` states its density in place of the pressure."
+has_states(g::FitGroup, range) =
+    !isempty(g.density) && any(i -> isfinite(g.density[i]), range)
 
 function subset_range(g::FitGroup, subset::Symbol)
     subset === :all && return 1:length(g.y)
@@ -252,7 +290,11 @@ The points of `source` (a selection, a table, or what [`plotdata`](@ref) takes, 
 `property` is a name or a list of names (the default is every property of the data); the
 conditions that `model` takes for each one (see [`model_args`](@ref)) are read from the points,
 in kelvin and pascal. Points without a value or a condition are left out and counted in
-`skipped`.
+`skipped`. A model of `(p, T)` that [`takes_states`](@ref) (an equation of state) also takes the
+points that state a density, a molar or a specific volume in place of the pressure (see
+[`StateTable`](@ref)): their density goes in the `density` of the group, in mol/m3 (a mass basis
+through [`state_molar_mass`](@ref)), and the model is evaluated at its own pressure at that state,
+[`state_pressure`](@ref).
 
 `split` gives the shares of the training, validation and test points; `split = nothing` puts
 everything in training. `split_by` says how the points are chosen, in each group of a property
@@ -328,12 +370,15 @@ function fit_data(
     uncertainty_floor > 0 || throw(ArgumentError("uncertainty_floor must be positive"))
     weight_ratio >= 1 || throw(ArgumentError("weight_ratio must be at least 1"))
     screening = OutlierResult[]
+    states = takes_states(model) ? collect(FIT_STATE_COLUMNS) : false
     d = if outliers === nothing
-        plotdata(source; kwargs...)
+        plotdata(source; states, kwargs...)
     else
         selection, screening = screen_outliers(source, outliers, disputed; kwargs...)
-        plotdata(selection; (k => v for (k, v) in kwargs if k in PLOTDATA_KEYS)...)
+        plotdata(selection; states, (k => v for (k, v) in kwargs if k in PLOTDATA_KEYS)...)
     end
+    density_column =
+        states === false ? nothing : state_density(d, Float64(state_molar_mass(model)))
     weighted = weights === :uncertainty
     uncertainty_column = column(d, :unc_k2)
     names = if property === nothing
@@ -389,10 +434,16 @@ function fit_data(
             ),
         )
         needs_uncertainty = weighted && missing_uncertainty === :drop
+        ip = density_column === nothing ? nothing : findfirst(==(:pressure), args)
+        # a point without its pressure counts when it states its density instead
+        conditions_known(i) =
+            ip === nothing ? all(c -> isfinite(c[i]), columns) :
+            all(j -> j == ip || isfinite(columns[j][i]), eachindex(columns)) &&
+            (isfinite(columns[ip][i]) || isfinite(density_column[i]))
         usable = filter(
             i ->
                 isfinite(value_column[i]) &&
-                all(c -> isfinite(c[i]), columns) &&
+                conditions_known(i) &&
                 (!needs_uncertainty || positive_finite(uncertainty_column[i])),
             in_property,
         )
@@ -492,6 +543,7 @@ function fit_data(
                 get(multipliers, name, 1.0),
                 point_weights,
                 relative_uncertainty(uncertainty_column[rows], value_column[rows]),
+                group_density(density_column, rows, args, condition),
             ),
         )
     end
@@ -501,6 +553,44 @@ end
 positive_finite(x) = isfinite(x) && x > 0
 
 # The keywords of `plotdata` itself (the others select the points).
+# The state columns from which `fit_data` reads the density of a point without its pressure.
+const FIT_STATE_COLUMNS = (:amount_density, :molar_volume, :mass_density, :specific_volume)
+
+# The amount density (mol/m3) that each point of `d` states, from the first of its state columns
+# (in SI) that it fills; `M` (kg/mol) converts a mass basis, `NaN` where it cannot.
+function state_density(d::PlotData, M::Float64)
+    t = parent(d.table)
+    out = fill(NaN, length(column(d, :property)))
+    names = keys(t)
+    for (name, f) in (
+        :amount_density => identity,
+        :molar_volume => inv,
+        :mass_density => (x -> x / M),
+        :specific_volume => (x -> 1 / (x * M)),
+    )
+        name in names || continue
+        c = t[name]
+        @inbounds for i in eachindex(out)
+            if !isfinite(out[i]) && isfinite(c[i])
+                ρ = f(c[i])
+                (isfinite(ρ) && ρ > 0) && (out[i] = ρ)
+            end
+        end
+    end
+    return out
+end
+
+# The densities of the points `rows` of a group: `NaN` where a point has its pressure, and empty
+# when every point has it.
+function group_density(density_column, rows, args, condition)
+    density_column === nothing && return Float64[]
+    ip = findfirst(==(:pressure), args)
+    ip === nothing && return Float64[]
+    p = condition(:pressure)
+    any(i -> !isfinite(p[i]) && isfinite(density_column[i]), rows) || return Float64[]
+    return [isfinite(p[i]) ? NaN : density_column[i] for i in rows]
+end
+
 const PLOTDATA_KEYS = (:unit, :temperature_unit, :pressure_unit, :sortby, :this_work)
 
 # The selection without the outliers: the points of `source` that `kwargs` select, screened with
@@ -641,14 +731,35 @@ end
 # The values of the model at the points of `range` of the group, in the element type `T`.
 function group_calculated(g::FitGroup, model, range::UnitRange{Int}, ::Type{T}) where {T}
     calc = Vector{T}(undef, length(range))
-    evaluate!(
-        calc,
-        model,
-        g.property,
-        map(c -> view(c, range), g.conditions);
-        phase = g.phase,
-    )
+    conds =
+        has_states(g, range) ? model_conditions(g, model, range) :
+        map(c -> view(c, range), g.conditions)
+    evaluate!(calc, model, g.property, conds; phase = g.phase)
     return calc
+end
+
+"""
+    model_conditions(g::FitGroup, model, range) -> Tuple
+
+The conditions of the points `range` of `g`, with the pressure of a point that states its density
+(see [`FitGroup`](@ref)) taken from [`state_pressure`](@ref) of `model`, so that a model of
+`(p, T)` evaluates it at that state. The pressure column has the element type of that pressure (a
+dual number while the parameters are differentiated).
+"""
+function model_conditions(g::FitGroup, model, range::UnitRange{Int})
+    ip = findfirst(==(:pressure), g.args)
+    it = findfirst(==(:temperature), g.args)
+    conds = map(c -> view(c, range), g.conditions)
+    (ip === nothing || it === nothing || !has_states(g, range)) && return conds
+    xs = Tuple(j for (j, a) in enumerate(g.args) if a in (:x1, :x2, :x3))
+    composition(i) = map(j -> g.conditions[j][i], xs)
+    pressure(i) =
+        isfinite(g.density[i]) ?
+        state_pressure(model, g.density[i], g.conditions[it][i], composition(i)) :
+        g.conditions[ip][i]
+    p0 = [pressure(i) for i in range]
+    p = convert(Vector{mapreduce(typeof, promote_type, p0)}, p0)
+    return ntuple(j -> j == ip ? p : conds[j], length(conds))
 end
 
 """

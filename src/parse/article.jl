@@ -76,7 +76,38 @@ struct ConditionSpec
     phase::String
     org::Int        # component the condition refers to, 0 for the whole system
     phase_org::Int  # component the phase is stated for, 0 for none
+    detail::String  # crystal lattice or description of the phase
+    bio::String     # state of a biomaterial
 end
+
+ConditionSpec(role, slot, group, label, phase, org, phase_org) =
+    ConditionSpec(role, slot, group, label, phase, org, phase_org, "", "")
+
+"""
+    phase_details(obj) -> (detail, bio)
+
+What a phase element of ThermoML says besides the name of the phase: the crystal lattice
+(`eCrystalLatticeType`) or the description (`sPhaseDescription`), and the state of a
+biomaterial (`eBioState` or `sBioState`); "" for what it does not say.
+"""
+function phase_details(obj)
+    detail = jstr(obj, "eCrystalLatticeType")
+    isempty(detail) && (detail = jstr(obj, "sPhaseDescription"))
+    bio = jstr(obj, "eBioState")
+    isempty(bio) && (bio = jstr(obj, "sBioState"))
+    return detail, bio
+end
+
+with_details(s::ConditionSpec, obj) = ConditionSpec(
+    s.role,
+    s.slot,
+    s.group,
+    s.label,
+    s.phase,
+    s.org,
+    s.phase_org,
+    phase_details(obj)...,
+)
 
 mutable struct Conditions
     temperature::Float64
@@ -182,6 +213,8 @@ parsed_condition(spec::ConditionSpec, value::Float64, digits::UInt8) = ParsedCon
     spec.phase,
     spec.org,
     spec.phase_org,
+    spec.detail,
+    spec.bio,
 )
 
 # Components named by a `RegNum` that may be a list, a lone object or absent.
@@ -223,6 +256,15 @@ function property_extras(p, names)
         "reference_phase" => jstr(jfield(p, "RefPhaseID"), "eRefPhase"),
     )
         isempty(source) || push!(extras, key => source)
+    end
+    # the details of the phases of the property (the schema repeats PropPhaseID: the first)
+    for (key, obj) in (
+        "phase" => first_item(jfield(p, "PropPhaseID")),
+        "reference_phase" => jfield(p, "RefPhaseID"),
+    )
+        detail, bio = phase_details(obj)
+        isempty(detail) || push!(extras, key * "_detail" => detail)
+        isempty(bio) || push!(extras, key * "_bio" => bio)
     end
     for (key, source) in (
         "reference_temperature_K" => jnum(p, "nRefTemp"),
@@ -281,6 +323,7 @@ function parse_property(p, names)::Union{Nothing,ParsedProperty}
         orgs_of(jfield(p, "Solvent")),
         orgs_of(jfield(p, "PropPhaseID")),
         orgs_of(jfield(p, "RefPhaseID")),
+        uncertainty_definitions(p, "Prop"),
     )
 end
 
@@ -298,6 +341,7 @@ function note_phase!(extras::ExtraPairs, spec::ConditionSpec)
         spec.role === :composition ? "composition:" * string(spec.slot) : ""
     isempty(what) && return nothing
     push!(extras, "variable_phase:" * what => spec.phase)
+    isempty(spec.detail) || push!(extras, "variable_phase_detail:" * what => spec.detail)
     spec.phase_org == 0 ||
         push!(extras, "variable_phase_org:" * what => Float64(spec.phase_org))
     return nothing
@@ -333,11 +377,13 @@ function parse_experiment(pm, names, path, skipped)::Union{Nothing,ParsedExperim
 
     properties = ParsedProperty[]
     property_index = Dict{Int,Int}()
+    uncertainties = ParsedUncertainty[]   # of the constraints and of the blocks
     for p in jitems(jfield(pm, "Property"))
         parsed = parse_property(p, names)
         parsed === nothing && continue
         push!(properties, parsed)
         property_index[parsed.number] = length(properties)
+        curve_rms_uncertainties!(uncertainties, length(properties), p)
     end
 
     base = Conditions()
@@ -346,64 +392,88 @@ function parse_experiment(pm, names, path, skipped)::Union{Nothing,ParsedExperim
         id = jfield(c, "ConstraintID")
         phase_obj = jfield(c, "ConstraintPhaseID")
         phase = jstr(phase_obj, "eConstraintPhase")
-        spec = condition_spec(
-            jfield(id, "ConstraintType"),
-            id,
-            phase,
-            jorgnum(phase_obj),
-            orgnums,
-            kinds,
-            names,
+        spec = with_details(
+            condition_spec(
+                jfield(id, "ConstraintType"),
+                id,
+                phase,
+                jorgnum(phase_obj),
+                orgnums,
+                kinds,
+                names,
+            ),
+            phase_obj,
         )
         value = jnum(c, "nConstraintValue")
         digits = digits_code(c, "nConstrDigits")
         note_phase!(extras, spec)
         if spec.role === :other
             push!(constraints, parsed_condition(spec, value, digits))
+            constraint_uncertainties!(uncertainties, length(constraints), c)
         else
             # temperature, pressure and compositions also fill the columns of every point;
             # the constraint itself is kept so that the export can write it back as one
-            !isnan(value) &&
-                is_free(base, spec) &&
+            if !isnan(value) && is_free(base, spec)
                 push!(constraints, parsed_condition(spec, value, digits))
+                constraint_uncertainties!(uncertainties, length(constraints), c)
+            end
             apply_condition!(base, spec, value, digits)
         end
     end
 
     specs = Dict{Int,ConditionSpec}()
+    variable_definitions = Dict{Int,Vector{UncertaintyDefinition}}()
     for v in jitems(jfield(pm, "Variable"))
         id = jfield(v, "VariableID")
         phase_obj = jfield(v, "VarPhaseID")
         phase = jstr(phase_obj, "eVarPhase")
-        spec = condition_spec(
-            jfield(id, "VariableType"),
-            id,
-            phase,
-            jorgnum(phase_obj),
-            orgnums,
-            kinds,
-            names,
+        spec = with_details(
+            condition_spec(
+                jfield(id, "VariableType"),
+                id,
+                phase,
+                jorgnum(phase_obj),
+                orgnums,
+                kinds,
+                names,
+            ),
+            phase_obj,
         )
         specs[jint(v, "nVarNumber")] = spec
+        variable_definitions[jint(v, "nVarNumber")] = uncertainty_definitions(v, "Var")
         note_phase!(extras, spec)
     end
 
     phase_list = ParsedPhase[
-        ParsedPhase(jstr(ph, "ePhase"), orgs_of(ph)) for
+        ParsedPhase(jstr(ph, "ePhase"), orgs_of(ph), phase_details(ph)...) for
         ph in jitems(jfield(pm, "PhaseID")) if !isempty(jstr(ph, "ePhase"))
     ]
 
     measurements = ParsedMeasurement[]
     for row in jitems(jfield(pm, "NumValues"))
         conditions = copy_conditions(base)
+        row_uncertainties = ParsedUncertainty[]   # of the variables, shared by the row
         for vv in jitems(jfield(row, "VariableValue"))
-            spec = get(specs, jint(vv, "nVarNumber"), nothing)
+            number = jint(vv, "nVarNumber")
+            spec = get(specs, number, nothing)
             spec === nothing && continue
+            # where the value goes: its column, or the next of the conditions of the point
+            target, index =
+                is_free(conditions, spec) ?
+                (spec.role, spec.role === :composition ? spec.slot : 0) :
+                (:condition, count_others(conditions) + 1)
             apply_condition!(
                 conditions,
                 spec,
                 jnum(vv, "nVarValue"),
                 digits_code(vv, "nVarDigits"),
+            )
+            variable_value_uncertainties!(
+                row_uncertainties,
+                target,
+                index,
+                variable_definitions[number],
+                vv,
             )
         end
         for pv in jitems(jfield(row, "PropertyValue"))
@@ -411,12 +481,22 @@ function parse_experiment(pm, names, path, skipped)::Union{Nothing,ParsedExperim
             index == 0 && continue
             value = jnum(pv, "nPropValue")
             isnan(value) && continue
+            point_uncertainties =
+                property_value_uncertainties(properties[index].uncertainty_definitions, pv)
+            if !isempty(row_uncertainties)
+                point_uncertainties =
+                    point_uncertainties === nothing ? row_uncertainties :
+                    vcat(row_uncertainties, point_uncertainties)
+            end
             push!(
                 measurements,
                 ParsedMeasurement(
                     Int32(index),
                     value,
-                    jnum(jfield(pv, "CombinedUncertainty"), "nCombExpandUncertValue"),
+                    jnum(
+                        first_item(jfield(pv, "CombinedUncertainty")),
+                        "nCombExpandUncertValue",
+                    ),
                     conditions.temperature,
                     conditions.pressure,
                     conditions.x,
@@ -425,6 +505,7 @@ function parse_experiment(pm, names, path, skipped)::Union{Nothing,ParsedExperim
                     conditions.pressure_digits,
                     conditions.x_digits,
                     conditions.others,
+                    point_uncertainties,
                 ),
             )
         end
@@ -440,7 +521,147 @@ function parse_experiment(pm, names, path, skipped)::Union{Nothing,ParsedExperim
         extras,
         constraints,
         phase_list,
+        uncertainties,
+        parse_equations(pm),
     )
+end
+
+# The number of the conditions of a point without a column.
+count_others(c::Conditions) = (others = c.others; others === nothing ? 0 : length(others))
+
+# The indices of a symbol of an equation (`nEqParIndex`, ...), as `"2,1"`.
+function index_text(obj, key)
+    v = jfield(obj, key)
+    v === nothing && return ""
+    items = v isa AbstractVector ? v : (v,)
+    parts = String[]
+    for x in items
+        n = x isa Real ? x : x isa AbstractString ? tryparse(Float64, x) : nothing
+        n === nothing || push!(parts, string(round(Int, n)))
+    end
+    return join(parts, ",")
+end
+
+# What the properties, constraints and variables of an experiment are, by their number:
+# the name with the unit as the source writes it and the local number of their compound.
+function equation_targets(pm)
+    out = Dict{Tuple{Symbol,Int},Tuple{String,Int}}()
+    for p in jitems(jfield(pm, "Property"))
+        _, group = only_entry(jat(p, "Property-MethodID", "PropertyGroup"))
+        out[(:property, jint(p, "nPropNumber"))] =
+            (jstr(group, "ePropName"), jorgnum(jfield(p, "Property-MethodID")))
+    end
+    for (role, element, id, type, number) in (
+        (:constraint, "Constraint", "ConstraintID", "ConstraintType", "nConstraintNumber"),
+        (:variable, "Variable", "VariableID", "VariableType", "nVarNumber"),
+    )
+        for c in jitems(jfield(pm, element))
+            _, text = only_entry(jat(c, id, type))
+            out[(role, jint(c, number))] =
+                (text isa AbstractString ? String(text) : "", jorgnum(jfield(c, id)))
+        end
+    end
+    return out
+end
+
+const EQUATION_ELEMENTS = (
+    (:property, "EqProperty", "nPropNumber", "Prop"),
+    (:constraint, "EqConstraint", "nConstraintNumber", "Constraint"),
+    (:variable, "EqVariable", "nVarNumber", "Var"),
+)
+
+# The equations of an experiment (ThermoML `Equation`).
+function parse_equations(pm)::Vector{ParsedEquation}
+    list = jitems(jfield(pm, "Equation"))
+    isempty(list) && return ParsedEquation[]
+    targets = equation_targets(pm)
+    out = ParsedEquation[]
+    for q in list
+        standard_name = jstr(q, "eEqName")
+        name = isempty(standard_name) ? jstr(q, "sEqName") : standard_name
+        isempty(name) && continue
+        terms = ParsedEquationTerm[]
+        for (role, element, number_key, infix) in EQUATION_ELEMENTS
+            for o in jitems(jfield(q, element))
+                number = jint(o, number_key)
+                target, org = get(targets, (role, number), ("", 0))
+                push!(
+                    terms,
+                    ParsedEquationTerm(
+                        role,
+                        number,
+                        jstr(o, "sEqSymbol"),
+                        target,
+                        org,
+                        index_text(o, "nEq$(infix)Index"),
+                        jstr(o, "sOther$(infix)Unit"),
+                        NaN,
+                        NO_DIGITS,
+                        jnum(o, "nEq$(infix)RangeMin"),
+                        jnum(o, "nEq$(infix)RangeMax"),
+                    ),
+                )
+            end
+        end
+        for o in jitems(jfield(q, "EqParameter"))
+            push!(
+                terms,
+                ParsedEquationTerm(
+                    :parameter,
+                    jint(o, "nEqParNumber"),
+                    jstr(o, "sEqParSymbol"),
+                    "",
+                    0,
+                    index_text(o, "nEqParIndex"),
+                    "",
+                    jnum(o, "nEqParValue"),
+                    digits_code(o, "nEqParDigits"),
+                    NaN,
+                    NaN,
+                ),
+            )
+        end
+        for o in jitems(jfield(q, "EqConstant"))
+            push!(
+                terms,
+                ParsedEquationTerm(
+                    :constant,
+                    0,
+                    jstr(o, "sEqConstantSymbol"),
+                    "",
+                    0,
+                    index_text(o, "nEqConstantIndex"),
+                    "",
+                    jnum(o, "nEqConstantValue"),
+                    digits_code(o, "nEqConstantDigits"),
+                    NaN,
+                    NaN,
+                ),
+            )
+        end
+        # the level of confidence of the covariances is one for the equation
+        level = jnum(q, "nCovarianceLevOfConfid") / 100
+        covariances = NTuple{4,Float64}[
+            (
+                jnum(o, "nEqParNumber1"),
+                jnum(o, "nEqParNumber2"),
+                jnum(o, "nCovarianceValue"),
+                level,
+            ) for o in jitems(jfield(q, "Covariance"))
+        ]
+        filter!(c -> all(isfinite, c[1:3]), covariances)
+        push!(
+            out,
+            ParsedEquation(
+                name,
+                !isempty(standard_name),
+                jstr(q, "urlMathSource"),
+                terms,
+                covariances,
+            ),
+        )
+    end
+    return out
 end
 
 # ----------------------------------------------------------------------------------
@@ -450,6 +671,43 @@ end
 function compound_display_name(c::ParsedCompound)
     isempty(c.names) || return c.names[1]
     return isempty(c.formula) ? c.inchikey : c.formula
+end
+
+# The fields of the kind of a compound (polymer, ion, biomaterial or mixture of fixed
+# composition), its speciation state and the identifiers of organizations.
+function parse_compound_kinds(c, by_index)::Vector{ParsedKindField}
+    out = ParsedKindField[]
+    for (code, f) in enumerate(COMPOUND_KIND_FIELDS)
+        f.kind in COMPOUND_KINDS || continue
+        f.name === :amount && continue
+        obj = jfield(c, String(f.kind))
+        obj isa AbstractDict || continue
+        if f.text
+            t = jstr(obj, f.tag)
+            isempty(t) || push!(out, ParsedKindField(UInt8(code), NaN, t, 0))
+        else
+            x = jnum(obj, f.tag)
+            isnan(x) || push!(out, ParsedKindField(UInt8(code), x, "", 0))
+        end
+    end
+    amount = compound_kind_field_code(:amount)
+    for part in jitems(jat(c, "MulticomponentSubstance", "Component"))
+        index = jint(part, "nCompIndex")
+        org = index == 0 ? jorgnum(part) : get(by_index, index, 0)
+        x = jnum(part, "nAmount")
+        (org == 0 || isnan(x)) || push!(out, ParsedKindField(amount, x, "", org))
+    end
+    speciation = jstr(c, "eSpeciationState")
+    isempty(speciation) || push!(
+        out,
+        ParsedKindField(compound_kind_field_code(:speciation_state), NaN, speciation, 0),
+    )
+    org_id = compound_kind_field_code(:org_id)
+    for o in jitems(jfield(c, "sOrgID"))
+        id, organization = jstr(o, "sOrgIdentifier"), jstr(o, "sOrganization")
+        isempty(id) || push!(out, ParsedKindField(org_id, NaN, organization * ": " * id, 0))
+    end
+    return out
 end
 
 # Citation fields that have no column: kept as reference extras named `citation:<tag>`.
@@ -485,9 +743,16 @@ function parse_article_unchecked(path::String, bytes)::ParsedArticle
         text = v isa AbstractString ? String(v) : v isa Real ? string(v) : ""
         isempty(text) || push!(extras, "citation:TRCRefID:" * tag => text)
     end
+    push_citation_kinds!(extras, citation)
     abstract_text = jstr(citation, "sAbstract")
     isempty(abstract_text) || push!(extras, "abstract" => abstract_text)
 
+    raw_compounds = collect(jitems(jfield(root, "Compound")))
+    # a part of a mixture can name its compound by `nCompIndex` instead of its `RegNum`
+    by_index = Dict{Int,Int}(
+        jint(c, "nCompIndex") => jorgnum(c) for
+        c in raw_compounds if jint(c, "nCompIndex") != 0
+    )
     compounds = ParsedCompound[
         ParsedCompound(
             jorgnum(c),
@@ -496,7 +761,13 @@ function parse_article_unchecked(path::String, bytes)::ParsedArticle
             jstr(c, "sFormulaMolec"),
             jstrings(jfield(c, "sCommonName")),
             parse_samples(c),
-        ) for c in jitems(jfield(root, "Compound"))
+            cas_number(jint(jfield(c, "RegNum"), "nCASRNum")),
+            Int64(max(jint(c, "nPubChemID"), 0)),
+            join(jstrings(jfield(c, "sSmiles")), "; "),
+            jstr(c, "sIUPACName"),
+            jstr(c, "sCASName"),
+            parse_compound_kinds(c, by_index),
+        ) for c in raw_compounds
     ]
     names = Dict{Int,String}(c.org_num => compound_display_name(c) for c in compounds)
 

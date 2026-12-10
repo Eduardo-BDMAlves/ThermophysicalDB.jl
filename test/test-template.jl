@@ -27,7 +27,7 @@
 
     # The points of a sheet: each is a NamedTuple with some of x1, x2, x3, T, P, value, u.
     function points(list)
-        cells = Matrix{Any}(missing, length(list), 13)
+        cells = Matrix{Any}(missing, length(list), 14)
         for (i, p) in enumerate(list)
             for (key, j) in (
                 :x1 => 1,
@@ -42,6 +42,7 @@
                 :uP => 10,
                 :value => 11,
                 :u => 12,
+                :state => 14,
             )
                 haskey(p, key) && (cells[i, j] = p[key])
             end
@@ -66,6 +67,7 @@
         input_k = 2,
         phase = missing,
         first_row = 8,
+        state = Any[missing, missing],   # the unit and the quantity of the State column
     )
         units = Any[
             "fraction",
@@ -109,6 +111,7 @@
             ks,
             Int[first_row + i - 1 for i = 1:length(list)],
             points(list),
+            state,
         )
     end
 
@@ -278,6 +281,65 @@ end
         )
         T.import_template(db, path2; warn_duplicates = false, compounds = F.cdb())
         @test T.member_dataset(db, "my_lab").measurements.unc[end] ≈ 1.0
+    end
+end
+
+@testitem "the State column of a template gives a density in place of the pressure" setup =
+    [TwoDatabases, OwnData, TemplateFixtures] tags = [:unit, :fast] begin
+    using XLSX
+    T = ThermophysicalDB
+    F = TemplateFixtures
+    mktempdir() do dir
+        db = F.database(dir)
+        e = F.experiment(
+            1,
+            [
+                (T = 300.0, value = 68.1, state = 0.7853),
+                (T = 310.0, value = 69.0, state = 0.7853),
+                (T = 320.0, P = 100.0, value = 70.2),
+            ];
+            property = "Molar heat capacity at constant volume",
+            unit = "J/K/mol",
+            state = Any["g/cm3", "Mass density"],
+        )
+        path = F.write(dir, "state.xlsx", F.data(experiments = [e]))
+        back = T.read_template(path)
+        @test back.experiments[1].state == Any["g/cm3", "Mass density"]
+        @test back.experiments[1].cells[1, 14] == 0.7853
+        T.import_template(db, path; warn_duplicates = false, compounds = F.cdb())
+        ds = T.member_dataset(db, "my_lab")
+        @test ds.states.row == Int32[1, 2]
+        @test ds.states.value ≈ [785.3, 785.3]
+        @test isnan(ds.measurements.pressure[1]) && ds.measurements.pressure[3] == 100.0
+        # a quantity that is not a state, and a state with a pressure, are problems
+        wrong = F.experiment(
+            1,
+            [(T = 300.0, value = 68.1, state = 0.7853)];
+            property = "Molar heat capacity at constant volume",
+            unit = "J/K/mol",
+            state = Any["g/cm3", "Speed of sound"],
+        )
+        path2 = F.write(
+            dir,
+            "wrong.xlsx",
+            F.data(doi = "10.5555/Template-9", experiments = [wrong]),
+        )
+        report = T.import_template(db, path2; only_check = true, compounds = F.cdb())
+        @test !report.ok && any(contains("O6"), report.problems)
+        both = F.experiment(
+            1,
+            [(T = 300.0, P = 100.0, value = 68.1, state = 0.7853)];
+            property = "Molar heat capacity at constant volume",
+            unit = "J/K/mol",
+            state = Any["g/cm3", "Mass density"],
+        )
+        path3 = F.write(
+            dir,
+            "both.xlsx",
+            F.data(doi = "10.5555/Template-10", experiments = [both]),
+        )
+        report = T.import_template(db, path3; only_check = true, compounds = F.cdb())
+        @test !report.ok && any(contains("phase rule"), report.problems)
     end
 end
 

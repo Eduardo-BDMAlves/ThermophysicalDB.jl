@@ -5,7 +5,7 @@
 # confusing way: a different `SCHEMA_VERSION` simply triggers a rebuild. Lookup
 # dictionaries are not stored; they are rebuilt from the columns on load.
 
-const SCHEMA_VERSION = 8
+const SCHEMA_VERSION = 10
 const POOL_NAMES = (
     :sources,
     :groups,
@@ -25,6 +25,7 @@ const POOL_NAMES = (
     :method_texts,
     :condition_groups,
     :condition_labels,
+    :state_units,
 )
 const TABLE_NAMES = (
     :references,
@@ -37,6 +38,11 @@ const TABLE_NAMES = (
     :extras,
     :conditions,
     :uncertainties,
+    :states,
+    :compound_kinds,
+    :equations,
+    :equation_terms,
+    :equation_covariances,
 )
 
 function store_columns!(sink, table, prefix::AbstractString)
@@ -155,6 +161,21 @@ Throws an `ArgumentError` when the schema version differs and validates the resu
 """
 function restore_dataset(source; lazy_path::AbstractString = "")
     version = source("schema_version")
+    if version in MIGRATABLE_VERSIONS
+        # an earlier database of the user: read whole (the migration needs the conditions),
+        # then brought to the current schema
+        ds = read_dataset_columns(migration_source(source, version), "", lazy_path)
+        migrate_states!(ds)
+        validate(ds)
+        return ds
+    end
+    return read_dataset_columns(source, lazy_path, lazy_path)
+end
+
+# `restore_dataset` for the current schema; `stamp_path` is the file whose time stands in for
+# stamps that the file does not have.
+function read_dataset_columns(source, lazy_path::AbstractString, stamp_path::AbstractString)
+    version = source("schema_version")
     version == SCHEMA_VERSION ||
         throw(ArgumentError("cache has schema version $version, expected $SCHEMA_VERSION"))
     ds = Dataset()
@@ -168,7 +189,7 @@ function restore_dataset(source; lazy_path::AbstractString = "")
         fill_columns!(getfield(ds, name), source, String(name))
     end
     rebuild_indices!(ds; lazy)
-    restore_stamps!(ds, source, lazy_path)
+    restore_stamps!(ds, source, stamp_path)
     if lazy
         info = stat(lazy_path)
         state = getfield(ds, :lazy)

@@ -217,6 +217,12 @@ it on a [`DataView`](@ref) refines that view, so filters can be chained.
   each property of that dimension, and the other properties are left out; nothing in the
   selection having it is an `ArgumentError`. Points without an uncertainty are excluded when
   `uncertainty` or `relative_uncertainty` is given.
+- `state`: limits on a state variable that takes the place of the pressure (see
+  [`StateTable`](@ref)): `state = :mass_density => (800, 900)` (plain numbers in the reference
+  unit of the quantity, here kg/m3; quantities of a units package are converted,
+  `:mass_density => (0.8u"g/cm^3", 0.9u"g/cm^3")`), or a vector of such pairs that must all
+  hold. Points without that state are excluded; [`has_state`](@ref) keeps the points that
+  have one, and [`STATE_QUANTITIES`](@ref) lists the quantities.
 - `relative_uncertainty`: `(low, high)` on the uncertainty at k = 2 divided by the absolute value
   (`(nothing, 0.01)` keeps the points known to 1 % or better, whatever the property). The limits
   of a ratio, here and in `fraction`, may be dimensionless quantities: `(nothing, 2u"percent")`,
@@ -254,6 +260,7 @@ function points(
     unit = nothing,
     policy::Symbol = :nominal,
     experiments = nothing,
+    state = nothing,
 )
     match in (:any, :all) || throw(ArgumentError("match must be :any or :all, got :$match"))
     ds = view.dataset
@@ -284,6 +291,8 @@ function points(
     check_P = pressure !== nothing
     tlo, thi = bounds(temperature, NativeTemperature())
     plo, phi = bounds(pressure, NativePressure())
+    slimits = state_limits(state)
+    state_ok = slimits === nothing ? nothing : state_mask(ds, slimits)
     rows = Int32[]
     # Not the length of the input: a selection of a small part of a large dataset would reserve
     # (and zero) memory for all of it; `push!` grows by doubling.
@@ -293,6 +302,7 @@ function points(
         property_ok[m.property[r]] || continue
         check_T && !(tlo <= m.temperature[r] <= thi) && continue
         check_P && !(plo <= m.pressure[r] <= phi) && continue
+        state_ok === nothing || state_ok[r] || continue
         extra === nothing || extra_ok(extra, m, r) || continue
         push!(rows, r)
     end

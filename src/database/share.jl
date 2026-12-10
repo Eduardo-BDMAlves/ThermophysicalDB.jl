@@ -329,7 +329,7 @@ function check_share_entry(files::AbstractString, e, path::AbstractString)
     get(meta, "format", "") == MEMBER_FORMAT ||
         throw(ArgumentError("\"$name\" is not a database of this package"))
     version = get(meta, "schema_version", -1)
-    version == SCHEMA_VERSION || throw(
+    (version == SCHEMA_VERSION || version in MIGRATABLE_VERSIONS) || throw(
         ArgumentError(
             "\"$name\" was saved with schema version $version and this version of the package reads $SCHEMA_VERSION",
         ),

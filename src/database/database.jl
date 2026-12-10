@@ -794,8 +794,16 @@ function database_table(
     return finish_sort(t, sortby, rev, false)
 end
 
-function joined_table(v::DatabaseView; sortby = nothing, rev::Bool = false, kwargs...)
-    length(v.parts) == 1 && return table(v.parts[1]; sortby, rev, kwargs...)
+function joined_table(
+    v::DatabaseView;
+    sortby = nothing,
+    rev::Bool = false,
+    states = false,
+    kwargs...,
+)
+    length(v.parts) == 1 && return table(v.parts[1]; sortby, rev, states, kwargs...)
+    states === true && (states = present_states(v))
+    kwargs = (; kwargs..., states)
     tables = [
         (v.database.members[i].name, table(p; kwargs...)) for
         (i, p) in zip(v.index, v.parts) if !isempty(p)
@@ -840,7 +848,7 @@ function convert_composition(
 end
 
 # The tables of conditions and uncertainty terms can be limited to a selection.
-for f in (:condition_table, :uncertainty_table)
+for f in (:condition_table, :uncertainty_table, :state_table)
     @eval begin
         function $f(v::DatabaseView)
             part = sole_part(v)
@@ -854,6 +862,29 @@ for f in (:condition_table, :uncertainty_table)
             )
         end
     end
+end
+
+# The states of a selection of several databases, in the order of the rows of its table.
+state_column(v::DatabaseView, quantity) =
+    reduce(vcat, (state_column(p, quantity) for p in v.parts); init = Float64[])
+state_of(v::DatabaseView) = reduce(vcat, (state_of(p) for p in v.parts); init = Symbol[])
+has_state(v::DatabaseView, quantity = nothing) =
+    DatabaseView(v.database, v.index, [has_state(p, quantity) for p in v.parts], v.repeats)
+has_state(db::Database, quantity = nothing) = has_state(points(db), quantity)
+state_column(db::Database, quantity) = state_column(points(db), quantity)
+
+# `states = true` asks each database for the states it has; the joined table needs the same
+# columns in every part, so it asks every part for the states that any of them has.
+function present_states(v::DatabaseView)
+    found = falses(length(STATE_QUANTITIES))
+    for p in v.parts
+        st = p.dataset.states
+        isempty(st.row) && continue
+        for r in p.rows, j in state_rows(st, r)
+            found[st.quantity[j]] = true
+        end
+    end
+    return Symbol[STATE_QUANTITIES[c].name for c in findall(found)]
 end
 
 find_compounds(v::DatabaseView, text::AbstractString; kwargs...) =

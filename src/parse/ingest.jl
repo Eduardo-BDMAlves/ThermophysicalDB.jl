@@ -118,7 +118,14 @@ function property_extras_with_ids(p::ParsedProperty, compound_ids)
     return extras
 end
 
-function add_phase_condition!(ds::Dataset, experiment, phase::String, component)
+function add_phase_condition!(
+    ds::Dataset,
+    experiment,
+    phase::String,
+    component,
+    detail::String = "",
+    bio::String = "",
+)
     add_condition!(
         ds.conditions;
         scope = :experiment,
@@ -126,6 +133,8 @@ function add_phase_condition!(ds::Dataset, experiment, phase::String, component)
         role = :phase,
         label = intern!(ds.condition_labels, phase),
         component,
+        detail = optional_label(ds, detail),
+        bio = optional_label(ds, bio),
     )
     return nothing
 end
@@ -138,7 +147,7 @@ function add_parsed_condition!(
     c::ParsedCondition,
     compound_ids,
 )
-    add_condition!(
+    return add_condition!(
         ds.conditions;
         scope,
         row,
@@ -150,7 +159,169 @@ function add_parsed_condition!(
         phase = intern!(ds.phases, c.phase),
         component = c.org == 0 ? NO_ID : get(compound_ids, c.org, NO_ID),
         phase_component = c.phase_org == 0 ? NO_ID : get(compound_ids, c.phase_org, NO_ID),
+        detail = optional_label(ds, c.detail),
+        bio = optional_label(ds, c.bio),
     )
+end
+
+# The kinds of the compounds of an article (see `CompoundKindTable`). A compound that already
+# has fields of its kind keeps them: the first source that describes it wins, as for its names.
+function add_parsed_kinds!(ds::Dataset, compounds, compound_ids)
+    any(c -> !isempty(c.kinds), compounds) || return nothing
+    t = ds.compound_kinds
+    described = Set{Int32}(t.compound)
+    for c in compounds
+        isempty(c.kinds) && continue
+        id = get(compound_ids, c.org_num, NO_ID)
+        (id == NO_ID || id in described) && continue
+        for k in c.kinds
+            component = k.org == 0 ? NO_ID : get(compound_ids, k.org, NO_ID)
+            # a part whose compound has no identity cannot be kept
+            k.org != 0 && component == NO_ID && continue
+            add_compound_kind!(
+                t;
+                compound = id,
+                field = k.field,
+                value = k.value,
+                text = isempty(k.text) ? NO_ID : intern!(ds.extra_texts, k.text),
+                component,
+            )
+        end
+        push!(described, id)
+    end
+    return nothing
+end
+
+# The equations of an experiment, with their symbols and covariances.
+function add_parsed_equations!(ds::Dataset, experiment, equations, compound_ids)
+    label(text) = isempty(text) ? NO_ID : intern!(ds.condition_labels, text)
+    for q in equations
+        e = add_equation!(
+            ds.equations;
+            experiment,
+            name = intern!(ds.method_texts, q.name),
+            standard = q.standard,
+            url = isempty(q.url) ? NO_ID : intern!(ds.method_texts, q.url),
+        )
+        for t in q.terms
+            add_equation_term!(
+                ds.equation_terms;
+                equation = e,
+                role = equation_role_code(t.role),
+                number = t.number,
+                symbol = label(t.symbol),
+                target = label(t.target),
+                component = t.org == 0 ? NO_ID : get(compound_ids, t.org, NO_ID),
+                index = label(t.index),
+                unit = label(t.unit),
+                value = t.value,
+                digits = t.digits,
+                low = t.low,
+                high = t.high,
+            )
+        end
+        for (a, b, value, level) in q.covariances
+            add_equation_covariance!(
+                ds.equation_covariances;
+                equation = e,
+                first = round(Int, a),
+                second = round(Int, b),
+                value,
+                level,
+            )
+        end
+    end
+    return nothing
+end
+
+# A text of the pool of condition labels, `NO_ID` when empty.
+optional_label(ds::Dataset, text::AbstractString) =
+    isempty(text) ? NO_ID : intern!(ds.condition_labels, text)
+
+# Whether a density, volume or entropy of the experiment takes the place of the pressure: the
+# system has a single phase, so the temperature and that quantity fix the state of a pure
+# fluid (phase rule), and no point states a pressure. A density stated for one phase of a
+# multiphase experiment (a VLE cell) is not a state of the point and stays a condition.
+function state_defines_point(pe::ParsedExperiment)
+    isempty(pe.measurements) && return false
+    all(m -> isnan(m.pressure), pe.measurements) || return false
+    names = unique(ph.phase for ph in pe.phases)
+    return length(names) == 1
+end
+
+# The code of the state quantity a condition of the experiment names, `0x00` for none. Its
+# phase, when it states one, must be the phase of the system, and it must be of the whole system.
+function state_code(pe::ParsedExperiment, c::ParsedCondition)
+    c.org == 0 || return 0x00
+    isnan(c.value) && return 0x00
+    isempty(c.phase) || c.phase == pe.phases[1].phase || return 0x00
+    return thermoml_state_code(c.group, c.label)
+end
+
+function add_parsed_state!(ds::Dataset, row, code::UInt8, c::ParsedCondition)
+    q = STATE_QUANTITIES[code]
+    return add_state!(
+        ds.states;
+        row,
+        quantity = code,
+        value = c.value,
+        unit = intern!(ds.state_units, q.unit),
+        digits = c.digits,
+    )
+end
+
+const PARSED_COMPOSITION_QUANTITIES = (:composition1, :composition2, :composition3)
+@assert length(PARSED_COMPOSITION_QUANTITIES) == MAX_COMPONENTS
+
+# One parsed uncertainty, attached to `row` of `scope` and about `quantity`.
+function add_parsed_uncertainty!(
+    ds::Dataset,
+    scope::Symbol,
+    row::Integer,
+    quantity::Symbol,
+    u::ParsedUncertainty,
+)
+    intern_or_none(pool, text) = isempty(text) ? NO_ID : intern!(pool, text)
+    return add_uncertainty!(
+        ds.uncertainties;
+        scope,
+        row,
+        quantity,
+        kind = u.kind,
+        value = u.value,
+        negative = u.negative,
+        side = u.asymmetric ? :asymmetric : :symmetric,
+        k = u.k,
+        level = u.level,
+        method = intern_or_none(ds.unc_methods, u.method),
+        method_text = intern_or_none(ds.method_texts, u.method_text),
+        evaluator = intern_or_none(ds.evaluators, u.evaluator),
+        curve = intern_or_none(ds.method_texts, u.curve),
+        assessment = u.assessment,
+        repetitions = u.repetitions,
+        relative = u.relative,
+    )
+end
+
+# The uncertainties of the point `row`; `condition_place[i]` is where the `i`-th condition of
+# the point went: `(:condition, row)` or `(:state, row)`.
+function add_point_uncertainties!(
+    ds::Dataset,
+    row::Integer,
+    list::Vector{ParsedUncertainty},
+    condition_place,
+)
+    for u in list
+        if u.target === :condition
+            scope, at = condition_place[u.index]
+            add_parsed_uncertainty!(ds, scope, at, scope, u)
+        else
+            quantity =
+                u.target === :composition ? PARSED_COMPOSITION_QUANTITIES[u.index] :
+                u.target
+            add_parsed_uncertainty!(ds, :measurement, row, quantity, u)
+        end
+    end
     return nothing
 end
 
@@ -188,6 +359,11 @@ function ingest!(ds::Dataset, article::ParsedArticle, source::Integer, report::B
             inchi = c.inchi,
             formula = c.formula,
             names = c.names,
+            cas_registry = c.cas,
+            pubchem = c.pubchem,
+            smiles = c.smiles,
+            iupac = c.iupac,
+            cas_name = c.cas_name,
         )
         compound_ids[c.org_num] = compound
         for sample in c.samples
@@ -195,6 +371,7 @@ function ingest!(ds::Dataset, article::ParsedArticle, source::Integer, report::B
                 ingest_sample!(ds, reference, compound, sample)
         end
     end
+    add_parsed_kinds!(ds, article.compounds, compound_ids)
 
     for pe in article.experiments
         components = Int32[get(compound_ids, o, NO_ID) for o in pe.orgnums]
@@ -234,9 +411,10 @@ function ingest!(ds::Dataset, article::ParsedArticle, source::Integer, report::B
                 add_extra!(ds, :experiment, experiment, key, value)
             end
         end
+        add_parsed_equations!(ds, experiment, pe.equations, compound_ids)
         for ph in pe.phases
             if isempty(ph.orgs)
-                add_phase_condition!(ds, experiment, ph.phase, NO_ID)
+                add_phase_condition!(ds, experiment, ph.phase, NO_ID, ph.detail, ph.bio)
             else
                 for o in ph.orgs
                     add_phase_condition!(
@@ -244,12 +422,35 @@ function ingest!(ds::Dataset, article::ParsedArticle, source::Integer, report::B
                         experiment,
                         ph.phase,
                         get(compound_ids, o, NO_ID),
+                        ph.detail,
+                        ph.bio,
                     )
                 end
             end
         end
-        for c in pe.constraints
-            add_parsed_condition!(ds, :experiment, experiment, :constraint, c, compound_ids)
+        single_phase = state_defines_point(pe)
+        state_constraints = ParsedCondition[]
+        state_constraint_of = Int[]   # the position of each in `pe.constraints`
+        constraint_row = zeros(Int32, length(pe.constraints))   # its condition, 0 for a state
+        for (i, c) in enumerate(pe.constraints)
+            if single_phase && state_code(pe, c) != 0x00
+                push!(state_constraints, c)
+                push!(state_constraint_of, i)
+            else
+                constraint_row[i] = add_parsed_condition!(
+                    ds,
+                    :experiment,
+                    experiment,
+                    :constraint,
+                    c,
+                    compound_ids,
+                )
+            end
+        end
+        for u in pe.uncertainties
+            u.target === :constraint || continue
+            r = constraint_row[u.index]
+            r == 0 || add_parsed_uncertainty!(ds, :condition, r, :condition, u)
         end
 
         property_ids = Int32[
@@ -301,11 +502,43 @@ function ingest!(ds::Dataset, article::ParsedArticle, source::Integer, report::B
                 pressure = m.pressure,
                 composition = m.composition,
             )
-            if m.conditions !== nothing
-                for c in m.conditions
-                    add_parsed_condition!(ds, :measurement, row, :variable, c, compound_ids)
+            # an isochore (a constraint) is a state of every point of the experiment, and so
+            # are its uncertainties
+            for (j, c) in enumerate(state_constraints)
+                at = add_parsed_state!(ds, row, state_code(pe, c), c)
+                for u in pe.uncertainties
+                    (u.target === :constraint && u.index == state_constraint_of[j]) &&
+                        add_parsed_uncertainty!(ds, :state, at, :state, u)
                 end
             end
+            place = Tuple{Symbol,Int32}[]
+            if m.conditions !== nothing
+                for c in m.conditions
+                    code = single_phase ? state_code(pe, c) : 0x00
+                    if code == 0x00
+                        at = add_parsed_condition!(
+                            ds,
+                            :measurement,
+                            row,
+                            :variable,
+                            c,
+                            compound_ids,
+                        )
+                        push!(place, (:condition, Int32(at)))
+                    else
+                        at = add_parsed_state!(ds, row, code, c)
+                        push!(place, (:state, Int32(at)))
+                    end
+                end
+            end
+            m.uncertainties === nothing ||
+                add_point_uncertainties!(ds, row, m.uncertainties, place)
+        end
+        # what a property states once for all its points, such as the rms deviation from a curve
+        for u in pe.uncertainties
+            u.target === :block || continue
+            b = block_row[u.index]
+            b == 0 || add_parsed_uncertainty!(ds, :block, b, :property, u)
         end
     end
     return nothing

@@ -133,6 +133,12 @@ One row per distinct chemical species, shared by every source. The identity key 
 standard InChIKey; when a record has none, the lower-cased first name is used instead
 (prefixed with `"name:"` so the two kinds of key cannot collide). Data of the user may give
 a CAS number instead, which makes the key `"cas:<number>"`.
+
+The other identifiers of ThermoML are columns too, empty when the source does not give them:
+`cas` (the CAS registry number as an integer, `64175` for 64-17-5, `0` for none; see
+[`cas_text`](@ref)), `pubchem` (the PubChem CID, `0` for none), `smiles`, `iupac` (the IUPAC
+name) and `cas_name` (the CAS index name). What a compound is besides a molecule (a polymer, an
+ion, a biomaterial, a mixture of fixed composition) is in [`CompoundKindTable`](@ref).
 """
 struct CompoundTable
     key::Vector{String}
@@ -140,6 +146,11 @@ struct CompoundTable
     inchi::Vector{String}
     formula::Vector{String}
     names::Vector{Vector{String}}
+    cas::Vector{Int64}
+    pubchem::Vector{Int64}
+    smiles::Vector{String}
+    iupac::Vector{String}
+    cas_name::Vector{String}
     index::Dict{String,Int32}
     lookup::Base.RefValue{Union{Nothing,NameIndex}}
 end
@@ -151,9 +162,54 @@ function CompoundTable()
         String[],
         String[],
         Vector{String}[],
+        Int64[],
+        Int64[],
+        String[],
+        String[],
+        String[],
         Dict{String,Int32}(),
         Ref{Union{Nothing,NameIndex}}(nothing),
     )
+end
+
+"""
+    cas_number(text) -> Int64
+
+The CAS registry number of `text` (`"64-17-5"` or `"64175"`) as an integer, `0` when `text`
+is not one: two to seven digits, two digits and the check digit, which is verified.
+"""
+function cas_number(text::AbstractString)
+    t = strip(text)
+    m = match(r"^(\d{2,7})-?(\d{2})-?(\d)$", t)
+    m === nothing && return Int64(0)
+    head, middle, last = (String(something(m[k], "")) for k = 1:3)
+    digits::String = head * middle
+    check = sum(i * (digits[end-i+1] - '0') for i = 1:length(digits)) % 10
+    check == last[1] - '0' || return Int64(0)
+    return parse(Int64, digits * last)
+end
+cas_number(n::Integer) = n > 0 && cas_number(string(n)) == n ? Int64(n) : Int64(0)
+
+"""
+    cas_text(n::Integer) -> String
+
+The CAS registry number `n` (see [`CompoundTable`](@ref)) as it is written, `"64-17-5"` for
+`64175`; `""` for `0`.
+"""
+function cas_text(n::Integer)
+    n <= 0 && return ""
+    t = string(n)
+    return string(t[1:(end-3)], '-', t[(end-2):(end-1)], '-', t[end])
+end
+
+# The identifiers that a new record of a compound adds to a known one: what is empty is filled.
+function enrich_identifiers!(t::CompoundTable, id, cas, pubchem, smiles, iupac, cas_name)
+    t.cas[id] == 0 && (t.cas[id] = cas)
+    t.pubchem[id] == 0 && (t.pubchem[id] = pubchem)
+    isempty(t.smiles[id]) && (t.smiles[id] = smiles)
+    isempty(t.iupac[id]) && (t.iupac[id] = iupac)
+    isempty(t.cas_name[id]) && (t.cas_name[id] = cas_name)
+    return id
 end
 
 Base.length(t::CompoundTable) = length(t.key)
@@ -178,6 +234,11 @@ function add_compound!(
     formula::AbstractString = "",
     names::AbstractVector{<:AbstractString} = String[],
     cas::AbstractString = "",
+    cas_registry::Integer = cas_number(cas),
+    pubchem::Integer = 0,
+    smiles::AbstractString = "",
+    iupac::AbstractString = "",
+    cas_name::AbstractString = "",
 )
     key = compound_key(inchikey, names; cas)
     id = get(t.index, key, NO_ID)
@@ -188,16 +249,122 @@ function add_compound!(
         for name in names
             name in t.names[id] || push!(t.names[id], name)
         end
-        return id
+        return enrich_identifiers!(t, id, cas_registry, pubchem, smiles, iupac, cas_name)
     end
     push!(t.key, key)
     push!(t.inchikey, inchikey)
     push!(t.inchi, inchi)
     push!(t.formula, formula)
     push!(t.names, String.(names))
+    push!(t.cas, Int64(cas_registry))
+    push!(t.pubchem, Int64(pubchem))
+    push!(t.smiles, String(smiles))
+    push!(t.iupac, String(iupac))
+    push!(t.cas_name, String(cas_name))
     id = Int32(length(t.key))
     t.index[key] = id
     return id
+end
+
+# ----------------------------------------------------------------------------------
+# Kinds of compounds (polymers, ions, biomaterials, mixtures of fixed composition)
+# ----------------------------------------------------------------------------------
+
+"""
+    CompoundKindField
+
+A field of [`CompoundKindTable`](@ref): `kind` is what it says the compound is (`:polymer`,
+`:ion`, `:biomaterial`, `:multicomponent`, or `:any` for what any compound can have), `name`
+the name in the API, `tag` the element of ThermoML, and `text` whether its value is a text.
+"""
+struct CompoundKindField
+    kind::Symbol
+    name::Symbol
+    tag::String
+    text::Bool
+end
+
+"""
+The fields of [`CompoundKindTable`](@ref); the position is the code stored on disk. The molar
+masses of a polymer are in g/mol, as ThermoML gives them. An `:org_id` is the identifier of an
+organization, stored as `"organization: identifier"`.
+"""
+const COMPOUND_KIND_FIELDS = (
+    CompoundKindField(:polymer, :number_average_molar_mass, "nNumberAvgMolMass", false),
+    CompoundKindField(:polymer, :peak_average_molar_mass, "nPeakAvgMolMass", false),
+    CompoundKindField(
+        :polymer,
+        :viscosity_average_molar_mass,
+        "nViscosityAvgMolMass",
+        false,
+    ),
+    CompoundKindField(:polymer, :mass_average_molar_mass, "nMassAvgMolMass", false),
+    CompoundKindField(:polymer, :z_average_molar_mass, "nZAvgMolMass", false),
+    CompoundKindField(:polymer, :molar_mass_dispersity, "nMolarMassDispersity", false),
+    CompoundKindField(
+        :polymer,
+        :polymerization_dispersity,
+        "nDegOfPolymerizationDispersity",
+        false,
+    ),
+    CompoundKindField(:ion, :charge, "nCharge", false),
+    CompoundKindField(:biomaterial, :ec_number, "sECNumber", true),
+    CompoundKindField(:biomaterial, :pdb, "sPDBIdentifier", true),
+    CompoundKindField(:multicomponent, :amount, "nAmount", false),
+    CompoundKindField(:any, :speciation_state, "eSpeciationState", true),
+    CompoundKindField(:any, :org_id, "sOrgID", true),
+)
+
+"The kinds of compound of ThermoML, in the order of the schema."
+const COMPOUND_KINDS = (:polymer, :ion, :biomaterial, :multicomponent)
+
+function compound_kind_field_code(name::Symbol)
+    code = findfirst(f -> f.name === name, COMPOUND_KIND_FIELDS)
+    code === nothing && throw(
+        ArgumentError(
+            "a field of a kind of compound is one of $(join(map(f -> f.name, COMPOUND_KIND_FIELDS), ", ")), got :$name",
+        ),
+    )
+    return UInt8(code)
+end
+
+"""
+    CompoundKindTable()
+
+What a compound is besides a molecule, for the few that the sources say it of (sparse, long
+format): row `i` gives the field `field[i]` (see [`COMPOUND_KIND_FIELDS`](@ref)) of the
+compound `compound[i]`, a number `value[i]` (`NaN` for a text) or a text `text[i]` (pool
+`extra_texts`, `NO_ID` for a number). A mixture of fixed composition (a ThermoML
+`MulticomponentSubstance`) has one `:amount` row per part, whose `component` is the compound
+of the part (`NO_ID` otherwise). A compound has fields of one kind at most.
+"""
+struct CompoundKindTable
+    compound::Vector{Int32}
+    field::Vector{UInt8}
+    value::Vector{Float64}
+    text::Vector{Int32}
+    component::Vector{Int32}
+end
+
+CompoundKindTable() = CompoundKindTable(Int32[], UInt8[], Float64[], Int32[], Int32[])
+
+Base.length(t::CompoundKindTable) = length(t.compound)
+Base.isempty(t::CompoundKindTable) = isempty(t.compound)
+
+function add_compound_kind!(
+    t::CompoundKindTable;
+    compound::Integer,
+    field::Integer,
+    value::Real = NaN,
+    text::Integer = NO_ID,
+    component::Integer = NO_ID,
+)
+    push!(t.compound, Int32(compound))
+    push!(t.field, UInt8(field))
+    push!(t.value, Float64(value))
+    push!(t.text, Int32(text))
+    push!(t.component, Int32(component))
+    return length(t.compound)
 end
 
 # ----------------------------------------------------------------------------------
@@ -723,6 +890,11 @@ per condition, in the order of the source.
 - `phase` (pool `phases`): the phase the condition refers to.
 - `component`: the compound the condition refers to, [`NO_ID`](@ref) for the whole system.
   `phase_component`: the compound the phase is stated for, `NO_ID` for none.
+- `detail` (pool `condition_labels`): what the source says of the phase besides its name, the
+  crystal lattice (`"Cubic"`, ... see [`CRYSTAL_LATTICES`](@ref)) or a description of the phase
+  (ThermoML `eCrystalLatticeType` or `sPhaseDescription`); `bio` (the same pool): the state of a
+  biomaterial, `"Native"`, `"Denaturated"` or a text (`eBioState` or `sBioState`). `NO_ID` when
+  the source says nothing.
 """
 struct ConditionTable
     scope::Vector{UInt8}
@@ -735,6 +907,8 @@ struct ConditionTable
     phase::Vector{Int32}
     component::Vector{Int32}
     phase_component::Vector{Int32}
+    detail::Vector{Int32}
+    bio::Vector{Int32}
 end
 
 ConditionTable() = ConditionTable(
@@ -748,7 +922,23 @@ ConditionTable() = ConditionTable(
     Int32[],
     Int32[],
     Int32[],
+    Int32[],
+    Int32[],
 )
+
+"The crystal lattices of ThermoML (`eCrystalLatticeType`); another detail of a phase is a description."
+const CRYSTAL_LATTICES = (
+    "Cubic",
+    "Tetragonal",
+    "Hexagonal",
+    "Rhombohedral",
+    "Orthorhombic",
+    "Monoclinic",
+    "Triclinic",
+)
+
+"The states of a biomaterial of ThermoML (`eBioState`); another state is a text."
+const BIO_STATES = ("Native", "Denaturated")
 
 Base.length(t::ConditionTable) = length(t.row)
 
@@ -786,6 +976,8 @@ function add_condition!(
     phase::Integer = NO_ID,
     component::Integer = NO_ID,
     phase_component::Integer = NO_ID,
+    detail::Integer = NO_ID,
+    bio::Integer = NO_ID,
 )
     push!(t.scope, condition_scope_code(scope))
     push!(t.row, Int32(row))
@@ -797,54 +989,370 @@ function add_condition!(
     push!(t.phase, Int32(phase))
     push!(t.component, Int32(component))
     push!(t.phase_component, Int32(phase_component))
+    push!(t.detail, Int32(detail))
+    push!(t.bio, Int32(bio))
     return length(t.row)
+end
+
+# ----------------------------------------------------------------------------------
+# States (a second state variable in place of the pressure)
+# ----------------------------------------------------------------------------------
+
+"""
+    StateQuantity
+
+A quantity that can define the thermodynamic state of a point together with the
+temperature, in place of the pressure (Gibbs phase rule: one phase of a pure fluid has two
+degrees of freedom, and any independent pair fixes the state).
+
+- `name`: the symbol used in the API (`:mass_density`, ...).
+- `label`: the name without unit, as the ThermoML schema writes it when it has one.
+- `unit`: the reference unit of the quantity. For the quantities of the ThermoML schema
+  (`thermoml = true`, enumeration `eMiscellaneous`) it is the unit the schema prescribes,
+  so `"\$label, \$unit"` is the enumeration value.
+"""
+struct StateQuantity
+    name::Symbol
+    label::String
+    unit::String
+    thermoml::Bool
+end
+
+"""
+The quantities a [`StateTable`](@ref) row can hold; the position is the code stored on
+disk, so new quantities are only ever appended.
+"""
+const STATE_QUANTITIES = (
+    StateQuantity(:mass_density, "Mass density", "kg/m3", true),
+    StateQuantity(:amount_density, "Amount density", "mol/m3", true),
+    StateQuantity(:molar_volume, "Molar volume", "m3/mol", true),
+    StateQuantity(:specific_volume, "Specific volume", "m3/kg", true),
+    StateQuantity(:molar_entropy, "Molar entropy", "J/K/mol", true),
+    StateQuantity(:specific_entropy, "Specific entropy", "J/K/kg", false),
+    StateQuantity(:molar_enthalpy, "Molar enthalpy", "kJ/mol", false),
+    StateQuantity(:specific_enthalpy, "Specific enthalpy", "kJ/kg", false),
+    StateQuantity(:molar_internal_energy, "Molar internal energy", "kJ/mol", false),
+    StateQuantity(:specific_internal_energy, "Specific internal energy", "kJ/kg", false),
+)
+
+"The names of [`STATE_QUANTITIES`](@ref), in the order of their codes."
+const STATE_QUANTITY_NAMES = map(q -> q.name, STATE_QUANTITIES)
+
+"""
+    state_quantity_code(name::Symbol) -> UInt8
+
+The code of a state quantity (see [`STATE_QUANTITIES`](@ref)); an `ArgumentError` lists the
+quantities when `name` is not one of them.
+"""
+function state_quantity_code(name::Symbol)
+    code = findfirst(==(name), STATE_QUANTITY_NAMES)
+    code === nothing && throw(
+        ArgumentError("a state quantity is one of $(STATE_QUANTITY_NAMES), got :$name"),
+    )
+    return UInt8(code)
+end
+
+"""
+    thermoml_state_code(group, label) -> UInt8
+
+The code of the state quantity that a ThermoML constraint or variable names (`group` is the
+element of the schema, `label` its enumeration value, e.g. `"eMiscellaneous"` and
+`"Mass density, kg/m3"`), or `0x00` when it does not name one.
+"""
+function thermoml_state_code(group::AbstractString, label::AbstractString)
+    group == "eMiscellaneous" || return 0x00
+    for (code, q) in enumerate(STATE_QUANTITIES)
+        q.thermoml || continue
+        n = ncodeunits(q.label)
+        (
+            ncodeunits(label) == n + 2 + ncodeunits(q.unit) &&
+            startswith(label, q.label) &&
+            endswith(label, q.unit) &&
+            codeunit(label, n + 1) == UInt8(',') &&
+            codeunit(label, n + 2) == UInt8(' ')
+        ) && return UInt8(code)
+    end
+    return 0x00
+end
+
+"The enumeration value of ThermoML for a state quantity, e.g. `\"Mass density, kg/m3\"`."
+thermoml_state_label(q::StateQuantity) = q.label * ", " * q.unit
+
+"""
+    StateTable()
+
+The state variables that take the place of the pressure in single-phase points, one row per
+(point, quantity): the density of an isochoric cell, the molar volume of a simulation, the
+entropy of an isentropic expansion, ... It is sparse (about 0.25 % of the points of the
+ThermoML archive have such a state) and sorted by `row`, so the entries of one point are
+found by binary search and a selection is joined with it by a merge of two sorted lists.
+
+- `row`: the point (row of the [`MeasurementTable`](@ref)). Several rows may share it (a
+  point can state its density and its entropy).
+- `quantity`: index in [`STATE_QUANTITIES`](@ref).
+- `value`: the number in the unit `unit` (pool `state_units`), as the source gave it, with
+  its significant digits `digits` ([`NO_DIGITS`](@ref) when not given).
+
+Only the variable that fixes the state of a single-phase point is kept here: a density
+stated for one of the phases of a multiphase experiment (a VLE cell) stays in the
+[`ConditionTable`](@ref) with its phase, and the phase of a state is the phase of its point.
+Its uncertainties are rows of the [`UncertaintyTable`](@ref) with the quantity `:state`
+whose `row` is the row of this table.
+"""
+struct StateTable
+    row::Vector{Int32}
+    quantity::Vector{UInt8}
+    value::Vector{Float64}
+    unit::Vector{Int32}
+    digits::Vector{UInt8}
+end
+
+StateTable() = StateTable(Int32[], UInt8[], Float64[], Int32[], UInt8[])
+
+Base.length(t::StateTable) = length(t.row)
+
+"""
+    add_state!(t::StateTable; row, quantity, value, unit, digits = NO_DIGITS) -> Int
+
+Append a state (`quantity` is a code of [`STATE_QUANTITIES`](@ref) and `unit` a position in
+the pool `state_units`) and return its position. Rows are appended in ascending order of
+`row`, which keeps the table sorted; an earlier row is an `ArgumentError`.
+"""
+function add_state!(
+    t::StateTable;
+    row::Integer,
+    quantity::Integer,
+    value::Real,
+    unit::Integer,
+    digits::Integer = NO_DIGITS,
+)
+    isempty(t.row) ||
+        row >= last(t.row) ||
+        throw(
+            ArgumentError(
+                "states are appended in the order of their points: row $row after row $(last(t.row))",
+            ),
+        )
+    1 <= quantity <= length(STATE_QUANTITIES) ||
+        throw(ArgumentError("unknown state quantity code $quantity"))
+    isfinite(value) || throw(ArgumentError("a state needs a finite value, got $value"))
+    push!(t.row, Int32(row))
+    push!(t.quantity, UInt8(quantity))
+    push!(t.value, Float64(value))
+    push!(t.unit, Int32(unit))
+    push!(t.digits, UInt8(digits))
+    return length(t.row)
+end
+
+"""
+    state_rows(t::StateTable, row) -> UnitRange{Int}
+
+The positions of the states of the point `row` (empty when it has none), by binary search.
+"""
+@inline function state_rows(t::StateTable, row::Integer)
+    r = Int32(row)
+    return searchsortedfirst(t.row, r):searchsortedlast(t.row, r)
 end
 
 # ----------------------------------------------------------------------------------
 # Uncertainties
 # ----------------------------------------------------------------------------------
 
-"Rows an uncertainty can be attached to; the position is the code stored on disk."
-const UNCERTAINTY_SCOPES = (:experiment, :measurement)
+"""
+What an [`UncertaintyTable`](@ref) row is attached to; the position is the code stored on
+disk: an `:experiment` (a term shared by all its points, such as the specification of a
+thermometer, or the uncertainty of a constraint on the temperature, pressure or composition),
+a `:measurement` (a point), a `:condition` (a row of the [`ConditionTable`](@ref): a constraint
+or a variable without a column), a `:state` (a row of the [`StateTable`](@ref)) or a `:block`
+(the points of one property of an experiment, named by the row of its first point, as in the
+[`ExtraTable`](@ref): what ThermoML states once per property, such as the rms deviation from a
+curve).
+"""
+const UNCERTAINTY_SCOPES = (:experiment, :measurement, :condition, :state, :block)
 
 """
 The quantity an [`UncertaintyTable`](@ref) row is about; the position is the code stored
 on disk. `:composition1` ... are the compositions of the components in the order of the
-experiment.
+experiment; `:condition` and `:state` are the value of the row of the [`ConditionTable`](@ref)
+or [`StateTable`](@ref) that the scope of the same name points to.
 """
-const UNCERTAINTY_QUANTITIES =
-    (:property, :temperature, :pressure, :composition1, :composition2, :composition3)
+const UNCERTAINTY_QUANTITIES = (
+    :property,
+    :temperature,
+    :pressure,
+    :composition1,
+    :composition2,
+    :composition3,
+    :condition,
+    :state,
+)
 
 """
-What an [`UncertaintyTable`](@ref) row is; the position is the code stored on disk:
-`:statistical` (type A, from the scatter of repeated observations), `:device` (type B,
-from the specification of the instrument), `:combined` (the terms combined) and
-`:expanded` (the combined uncertainty times a coverage factor).
-"""
-const UNCERTAINTY_KINDS = (:statistical, :device, :combined, :expanded)
+What an [`UncertaintyTable`](@ref) row is; the position is the code stored on disk. With
+the element of ThermoML (version 4.0) each one is read from and written to:
 
-"Whether a row was stated by the user (`:given`) or computed by the package (`:derived`)."
+- `:statistical`: type A, from the scatter of repeated observations; the repeatability of
+  ThermoML (`PropRepeatability`, `VarRepeatability`, `ConstrRepeatability`), with the number
+  of `repetitions` and the method (standard deviation of a single value, biased or unbiased,
+  or of the mean).
+- `:device`: type B, from the specification of the instrument (`PropDeviceSpec`,
+  `nPropDeviceSpecValue`, `VarDeviceSpec`, `ConstrDeviceSpec`), with the method (by the
+  manufacturer, a third party or the experimentalist) and its level of confidence.
+- `:combined`: the combined standard uncertainty (`nCombStdUncertValue`).
+- `:expanded`: the combined uncertainty times a coverage factor (`nCombExpandUncertValue`).
+  The first one of a property is also the `unc` of the point in the
+  [`MeasurementTable`](@ref), which every function reads.
+- `:assessment`: an uncertainty assessed by the author without saying how it combines
+  (`PropUncertainty`, `VarUncertainty`, `ConstrUncertainty`): standard (`k = 1`) or expanded.
+- `:curve_deviation`: the deviation of the point from a curve fitted to the data (`CurveDev`,
+  `nCurveDevValue`, which can be negative), or the rms of those deviations for the block
+  (`nCurveRmsDevValue`; `relative` for `nCurveRmsRelativeDevValue`).
+"""
+const UNCERTAINTY_KINDS =
+    (:statistical, :device, :combined, :expanded, :assessment, :curve_deviation)
+
+"Whether a row was stated by the source (`:given`) or computed by the package (`:derived`)."
 const UNCERTAINTY_ORIGINS = (:given, :derived)
 
-@assert length(UNCERTAINTY_QUANTITIES) == 3 + MAX_COMPONENTS
+"""
+Whether an uncertainty is the same on both sides of the value (`:symmetric`) or not
+(`:asymmetric`: `value` is the positive side and `negative` the negative one, as ThermoML's
+`AsymStdUncert` and `AsymExpandUncert`); the position is the code stored on disk.
+"""
+const UNCERTAINTY_SIDES = (:symmetric, :asymmetric)
+
+"""
+The probability distribution an uncertainty describes, when the source says it; the position
+is the code stored on disk and `0` is "not stated". The fits read every uncertainty as the
+expanded uncertainty of a normal distribution at `k = 2`; the code is kept for a later
+treatment of other distributions.
+"""
+const UNCERTAINTY_DISTRIBUTIONS = (:normal, :rectangular, :triangular, :u_shaped)
+
+@assert length(UNCERTAINTY_QUANTITIES) == 5 + MAX_COMPONENTS
+
+"""
+    UncertaintyRecord
+
+One row of the [`UncertaintyTable`](@ref) as a value: what `t[i]` returns, what `push!(t, r)`
+appends and what iterating the table gives. It is a plain immutable struct (no pointers, 64
+bytes), built from the columns when it is read, so reading a row does not allocate and the
+table keeps one vector per field, like every table of the package. What a source does not say
+is a sentinel, never `nothing`: `NaN` for a number, [`NO_ID`](@ref) for a text of a pool and
+`0` for a code.
+
+Fields: `row` and `scope` (the row it is attached to, see [`UNCERTAINTY_SCOPES`](@ref)),
+`quantity`, `kind`, `origin`, `side` and `distribution` (codes of
+[`UNCERTAINTY_QUANTITIES`](@ref), [`UNCERTAINTY_KINDS`](@ref), [`UNCERTAINTY_ORIGINS`](@ref),
+[`UNCERTAINTY_SIDES`](@ref) and [`UNCERTAINTY_DISTRIBUTIONS`](@ref)), `value` (the
+uncertainty, the positive side when asymmetric) and `negative` (the negative side, `NaN` when
+symmetric), `k` (coverage factor, `NaN` when not stated) and `level` (level of confidence as a
+fraction, `NaN` when not stated), `method` (pool `unc_methods`: the enumerated method of
+ThermoML, or how the package derived it), `method_text` (pool `method_texts`: the method in
+words), `evaluator` (pool `evaluators`), `curve` (pool `method_texts`: the curve of a curve
+deviation), `assessment` (the number of the assessment in ThermoML, `0` for none),
+`repetitions` (`0` when not stated) and `relative` (the value is a fraction of the value of the
+quantity).
+"""
+struct UncertaintyRecord
+    row::Int32
+    method::Int32
+    method_text::Int32
+    evaluator::Int32
+    curve::Int32
+    assessment::Int16
+    repetitions::Int16
+    scope::UInt8
+    quantity::UInt8
+    kind::UInt8
+    origin::UInt8
+    side::UInt8
+    distribution::UInt8
+    relative::Bool
+    value::Float64
+    negative::Float64
+    k::Float64
+    level::Float64
+end
+
+"""
+    UncertaintyRecord(; scope, row, quantity, kind, value, k = NaN, level = NaN,
+                      origin = :given, negative = NaN, method = NO_ID,
+                      method_text = NO_ID, evaluator = NO_ID, curve = NO_ID,
+                      assessment = 0, repetitions = 0, relative = false,
+                      distribution = :none, side)
+
+A record from names: the codes are given as symbols (`scope = :measurement`,
+`kind = :statistical`, ...); `side` is `:asymmetric` when `negative` is given, and an
+asymmetric uncertainty may state only one of its sides.
+"""
+function UncertaintyRecord(;
+    scope::Symbol,
+    row::Integer,
+    quantity::Symbol,
+    kind::Symbol,
+    value::Real,
+    k::Real = NaN,
+    level::Real = NaN,
+    origin::Symbol = :given,
+    negative::Real = NaN,
+    method::Integer = NO_ID,
+    method_text::Integer = NO_ID,
+    evaluator::Integer = NO_ID,
+    curve::Integer = NO_ID,
+    assessment::Integer = 0,
+    repetitions::Integer = 0,
+    relative::Bool = false,
+    distribution::Symbol = :none,
+    side::Symbol = isnan(negative) ? :symmetric : :asymmetric,
+)
+    return UncertaintyRecord(
+        Int32(row),
+        Int32(method),
+        Int32(method_text),
+        Int32(evaluator),
+        Int32(curve),
+        Int16(assessment),
+        Int16(repetitions),
+        symbol_code("scope", UNCERTAINTY_SCOPES, scope),
+        symbol_code("quantity", UNCERTAINTY_QUANTITIES, quantity),
+        symbol_code("kind", UNCERTAINTY_KINDS, kind),
+        symbol_code("origin", UNCERTAINTY_ORIGINS, origin),
+        symbol_code("side", UNCERTAINTY_SIDES, side),
+        distribution === :none ? 0x00 :
+        symbol_code("distribution", UNCERTAINTY_DISTRIBUTIONS, distribution),
+        relative,
+        Float64(value),
+        Float64(negative),
+        Float64(k),
+        Float64(level),
+    )
+end
 
 """
     UncertaintyTable()
 
-Uncertainty terms of the quantities of a point or of an experiment, one row per term. It is
-sparse: the ThermoML database states only the expanded uncertainty of the property (kept in
-the `unc` columns of the measurements), so a database built from the archive has no rows;
-they come from the data the user supplies (see [`set_uncertainty!`](@ref)).
+Uncertainty terms of the quantities of a point, of an experiment, of a condition or of a state,
+one row per term: the uncertainty model of ThermoML 4.0 complete (see
+[`UNCERTAINTY_KINDS`](@ref)), and the terms the user supplies (see [`set_uncertainty!`](@ref)).
+It is sparse: the ThermoML archive states only the expanded uncertainty of the property (kept
+in the `unc` columns of the measurements), so a database built from it has no rows.
 
-- `scope`/`row`: the experiment (`:experiment`; a term shared by all its points, such as
-  the specification of a thermometer) or the measurement (`:measurement`) it belongs to.
-- `quantity`, `kind`, `origin`: indices in [`UNCERTAINTY_QUANTITIES`](@ref),
-  [`UNCERTAINTY_KINDS`](@ref) and [`UNCERTAINTY_ORIGINS`](@ref).
-- `value`: the uncertainty as stated, in the unit of the quantity, and `k` its coverage
-  factor, so that the standard uncertainty is `value / k` (`k = 1` for a standard
-  uncertainty). `level` is the corresponding level of confidence as a fraction, `NaN` when
-  not known. Every row has a finite `k > 0`.
-- `method` (pool `unc_methods`): how the term was obtained, [`NO_ID`](@ref) for none.
+The table is stored by columns, one vector per field of [`UncertaintyRecord`](@ref), as every
+table of the package (a filter reads only the columns it tests); `t[i]` gives row `i` as an
+`UncertaintyRecord`, `push!(t, record)` appends one, and iterating gives the records. The rows
+are in the order they were added.
+
+- `scope`/`row`: what the row is attached to, see [`UNCERTAINTY_SCOPES`](@ref).
+- `quantity`, `kind`, `origin`, `side`, `distribution`: codes, see
+  [`UncertaintyRecord`](@ref).
+- `value`, `negative`: the uncertainty as stated, in the unit of the quantity (the positive and
+  the negative side when asymmetric), so that the standard uncertainty is `value / k`. `k` is
+  its coverage factor (`1` for a standard uncertainty) and `level` the level of confidence as a
+  fraction; either is `NaN` when the source does not state it. A term the package derives
+  always has both.
+- `method` (pool `unc_methods`), `method_text`, `curve` (pool `method_texts`), `evaluator` (pool
+  `evaluators`), `assessment`, `repetitions`, `relative`: see [`UncertaintyRecord`](@ref).
 """
 struct UncertaintyTable
     scope::Vector{UInt8}
@@ -856,6 +1364,15 @@ struct UncertaintyTable
     k::Vector{Float64}
     level::Vector{Float64}
     method::Vector{Int32}
+    negative::Vector{Float64}
+    side::Vector{UInt8}
+    distribution::Vector{UInt8}
+    method_text::Vector{Int32}
+    evaluator::Vector{Int32}
+    curve::Vector{Int32}
+    assessment::Vector{Int16}
+    repetitions::Vector{Int16}
+    relative::Vector{Bool}
 end
 
 UncertaintyTable() = UncertaintyTable(
@@ -868,9 +1385,128 @@ UncertaintyTable() = UncertaintyTable(
     Float64[],
     Float64[],
     Int32[],
+    Float64[],
+    UInt8[],
+    UInt8[],
+    Int32[],
+    Int32[],
+    Int32[],
+    Int16[],
+    Int16[],
+    Bool[],
 )
 
 Base.length(t::UncertaintyTable) = length(t.row)
+Base.size(t::UncertaintyTable) = (length(t),)
+Base.eltype(::Type{UncertaintyTable}) = UncertaintyRecord
+Base.firstindex(::UncertaintyTable) = 1
+Base.lastindex(t::UncertaintyTable) = length(t)
+Base.eachindex(t::UncertaintyTable) = Base.OneTo(length(t))
+
+Base.@propagate_inbounds function Base.getindex(t::UncertaintyTable, i::Integer)
+    @boundscheck checkbounds(t.row, i)
+    @inbounds return UncertaintyRecord(
+        t.row[i],
+        t.method[i],
+        t.method_text[i],
+        t.evaluator[i],
+        t.curve[i],
+        t.assessment[i],
+        t.repetitions[i],
+        t.scope[i],
+        t.quantity[i],
+        t.kind[i],
+        t.origin[i],
+        t.side[i],
+        t.distribution[i],
+        t.relative[i],
+        t.value[i],
+        t.negative[i],
+        t.k[i],
+        t.level[i],
+    )
+end
+
+function Base.iterate(t::UncertaintyTable, i::Int = 1)
+    i > length(t) && return nothing
+    return (@inbounds(t[i]), i + 1)
+end
+
+# The checks of one row, shared by `push!` and the validation of a dataset.
+function check_uncertainty_record(r::UncertaintyRecord)
+    (1 <= r.scope <= length(UNCERTAINTY_SCOPES)) ||
+        throw(ArgumentError("unknown uncertainty scope code $(r.scope)"))
+    (1 <= r.quantity <= length(UNCERTAINTY_QUANTITIES)) ||
+        throw(ArgumentError("unknown uncertainty quantity code $(r.quantity)"))
+    (1 <= r.kind <= length(UNCERTAINTY_KINDS)) ||
+        throw(ArgumentError("unknown uncertainty kind code $(r.kind)"))
+    (1 <= r.origin <= length(UNCERTAINTY_ORIGINS)) ||
+        throw(ArgumentError("unknown uncertainty origin code $(r.origin)"))
+    (1 <= r.side <= length(UNCERTAINTY_SIDES)) ||
+        throw(ArgumentError("unknown uncertainty side code $(r.side)"))
+    r.distribution <= length(UNCERTAINTY_DISTRIBUTIONS) ||
+        throw(ArgumentError("unknown distribution code $(r.distribution)"))
+    scope, quantity = UNCERTAINTY_SCOPES[r.scope], UNCERTAINTY_QUANTITIES[r.quantity]
+    ((scope === :condition) == (quantity === :condition)) &&
+    ((scope === :state) == (quantity === :state)) || throw(
+        ArgumentError(
+            "an uncertainty of :$quantity cannot be attached to the scope :$scope; " *
+            ":condition and :state go with the scope of the same name",
+        ),
+    )
+    deviation = UNCERTAINTY_KINDS[r.kind] === :curve_deviation
+    # a deviation from a curve has a sign; an uncertainty does not
+    good(x) = isfinite(x) && (deviation || x >= 0)
+    ok =
+        r.side == 0x02 ?
+        (isnan(r.value) || good(r.value)) &&
+        (isnan(r.negative) || good(r.negative)) &&
+        (good(r.value) || good(r.negative)) : good(r.value) && isnan(r.negative)
+    ok || throw(
+        ArgumentError(
+            "an uncertainty must be finite and not negative (a symmetric one has no " *
+            "negative side), got $(r.value)" *
+            (isnan(r.negative) ? "" : " and $(r.negative)"),
+        ),
+    )
+    isnan(r.k) ||
+        (isfinite(r.k) && r.k > 0) ||
+        throw(ArgumentError("the coverage factor must be finite and positive, got $(r.k)"))
+    isnan(r.level) ||
+        0 < r.level < 1 ||
+        throw(
+            ArgumentError(
+                "the level of confidence is a fraction in (0, 1), got $(r.level)",
+            ),
+        )
+    r.assessment >= 0 && r.repetitions >= 0 || throw(
+        ArgumentError("an assessment number and a count of repetitions are not negative"),
+    )
+    return nothing
+end
+
+function Base.push!(t::UncertaintyTable, r::UncertaintyRecord)
+    check_uncertainty_record(r)
+    push!(t.scope, r.scope)
+    push!(t.row, r.row)
+    push!(t.quantity, r.quantity)
+    push!(t.kind, r.kind)
+    push!(t.origin, r.origin)
+    push!(t.value, r.value)
+    push!(t.k, r.k)
+    push!(t.level, r.level)
+    push!(t.method, r.method)
+    push!(t.negative, r.negative)
+    push!(t.side, r.side)
+    push!(t.distribution, r.distribution)
+    push!(t.method_text, r.method_text)
+    push!(t.evaluator, r.evaluator)
+    push!(t.curve, r.curve)
+    push!(t.assessment, r.assessment)
+    push!(t.repetitions, r.repetitions)
+    push!(t.relative, r.relative)
+    return t
+end
 
 function symbol_code(name::AbstractString, options::Tuple, given::Symbol)
     code = findfirst(==(given), options)
@@ -880,38 +1516,183 @@ end
 
 """
     add_uncertainty!(t::UncertaintyTable; scope, row, quantity, kind, value, k,
-                     level = NaN, method = NO_ID, origin = :given)
+                     level = NaN, method = NO_ID, origin = :given, kwargs...)
 
-Append one term (see [`UncertaintyTable`](@ref)) and return its position. This is the raw
+Append one term (see [`UncertaintyTable`](@ref); the other fields of
+[`UncertaintyRecord`](@ref) are keywords too) and return its position. This is the raw
 insertion; [`set_uncertainty!`](@ref) also derives the missing combined and expanded terms.
 """
-function add_uncertainty!(
-    t::UncertaintyTable;
-    scope::Symbol,
-    row::Integer,
-    quantity::Symbol,
-    kind::Symbol,
-    value::Real,
-    k::Real,
-    level::Real = NaN,
-    method::Integer = NO_ID,
-    origin::Symbol = :given,
-)
-    isfinite(value) && value >= 0 ||
-        throw(ArgumentError("an uncertainty must be finite and not negative, got $value"))
-    isfinite(k) && k > 0 ||
-        throw(ArgumentError("the coverage factor must be finite and positive, got $k"))
-    isnan(level) ||
-        0 < level < 1 ||
-        throw(ArgumentError("the level of confidence is a fraction in (0, 1), got $level"))
-    push!(t.scope, symbol_code("scope", UNCERTAINTY_SCOPES, scope))
-    push!(t.row, Int32(row))
-    push!(t.quantity, symbol_code("quantity", UNCERTAINTY_QUANTITIES, quantity))
-    push!(t.kind, symbol_code("kind", UNCERTAINTY_KINDS, kind))
-    push!(t.origin, symbol_code("origin", UNCERTAINTY_ORIGINS, origin))
-    push!(t.value, Float64(value))
-    push!(t.k, Float64(k))
-    push!(t.level, Float64(level))
-    push!(t.method, Int32(method))
+function add_uncertainty!(t::UncertaintyTable; kwargs...)
+    push!(t, UncertaintyRecord(; kwargs...))
     return length(t.row)
+end
+
+# ----------------------------------------------------------------------------------
+# Equations (ThermoML `Equation`: a correlation of the data of an experiment)
+# ----------------------------------------------------------------------------------
+
+"""
+What a row of [`EquationTermTable`](@ref) is; the position is the code stored on disk: a
+`:property`, a `:constraint` or a `:variable` of the experiment that the equation takes
+(ThermoML `EqProperty`, `EqConstraint`, `EqVariable`), a fitted `:parameter` (`EqParameter`) or a
+`:constant` (`EqConstant`).
+"""
+const EQUATION_ROLES = (:property, :constraint, :variable, :parameter, :constant)
+
+"""
+    EquationTable()
+
+The equations that a source gives for the data of an experiment (ThermoML `Equation`, sparse):
+`experiment` is the row of the experiment, `name` (pool `method_texts`) the name of the equation,
+one of the standard names of ThermoML (`"ThermoML.Antoine.VaporPressure"`, ...) when `standard`,
+and `url` (the same pool) the `urlMathSource` where the equation is defined. Its symbols and
+numbers are in [`EquationTermTable`](@ref), and the covariances of its parameters in
+[`EquationCovarianceTable`](@ref).
+"""
+struct EquationTable
+    experiment::Vector{Int32}
+    name::Vector{Int32}
+    standard::Vector{Bool}
+    url::Vector{Int32}
+end
+
+EquationTable() = EquationTable(Int32[], Int32[], Bool[], Int32[])
+
+Base.length(t::EquationTable) = length(t.experiment)
+
+"""
+    EquationTermTable()
+
+The symbols of the equations of [`EquationTable`](@ref), one row per symbol: `equation` is the
+row of the equation and `role` its index in [`EQUATION_ROLES`](@ref). The texts are in the pool
+`condition_labels`: `symbol` (`sEqSymbol`, `sEqParSymbol`, `sEqConstantSymbol`), `target` (what a
+property, constraint or variable symbol stands for: the name with the unit of the property,
+`"Mass density, kg/m3"`, or of the condition, `"Temperature, K"`), `indices` (the indices of the
+symbol, `"1"` or `"2,1"`) and `unit` (`sOtherPropUnit`...); `NO_ID` for none. `component` is the
+compound that a composition stands for (`NO_ID` otherwise). `number` is the
+number of a parameter (`nEqParNumber`, which the covariances name; 0 for none); `value` and
+`digits` are those of a parameter or a constant (`NaN` and `NO_DIGITS` otherwise); `low` and
+`high` the range of a property, constraint or variable (`NaN` when not given).
+"""
+struct EquationTermTable
+    equation::Vector{Int32}
+    role::Vector{UInt8}
+    number::Vector{Int32}
+    symbol::Vector{Int32}
+    target::Vector{Int32}
+    component::Vector{Int32}
+    indices::Vector{Int32}
+    unit::Vector{Int32}
+    value::Vector{Float64}
+    digits::Vector{UInt8}
+    low::Vector{Float64}
+    high::Vector{Float64}
+end
+
+EquationTermTable() = EquationTermTable(
+    Int32[],
+    UInt8[],
+    Int32[],
+    Int32[],
+    Int32[],
+    Int32[],
+    Int32[],
+    Int32[],
+    Float64[],
+    UInt8[],
+    Float64[],
+    Float64[],
+)
+
+Base.length(t::EquationTermTable) = length(t.equation)
+
+"""
+    EquationCovarianceTable()
+
+The covariances of the parameters of the equations (ThermoML `Covariance`): `equation`, the
+numbers `first` and `second` of the two parameters (`nEqParNumber`), the `value` and its level of
+confidence `level` as a fraction (`NaN` when not given; ThermoML gives one level for all the
+covariances of an equation).
+"""
+struct EquationCovarianceTable
+    equation::Vector{Int32}
+    first::Vector{Int32}
+    second::Vector{Int32}
+    value::Vector{Float64}
+    level::Vector{Float64}
+end
+
+EquationCovarianceTable() =
+    EquationCovarianceTable(Int32[], Int32[], Int32[], Float64[], Float64[])
+
+Base.length(t::EquationCovarianceTable) = length(t.equation)
+
+function equation_role_code(role::Symbol)
+    code = findfirst(==(role), EQUATION_ROLES)
+    code === nothing &&
+        throw(ArgumentError("the role of a symbol is one of $(EQUATION_ROLES), got :$role"))
+    return UInt8(code)
+end
+
+"Add an equation of the experiment `experiment` to `t`; returns its row."
+function add_equation!(
+    t::EquationTable;
+    experiment::Integer,
+    name::Integer,
+    standard::Bool = false,
+    url::Integer = NO_ID,
+)
+    push!(t.experiment, Int32(experiment))
+    push!(t.name, Int32(name))
+    push!(t.standard, standard)
+    push!(t.url, Int32(url))
+    return length(t.experiment)
+end
+
+"Add a symbol of the equation `equation` to `t` (see [`EquationTermTable`](@ref)); returns its row."
+function add_equation_term!(
+    t::EquationTermTable;
+    equation::Integer,
+    role::Integer,
+    symbol::Integer,
+    number::Integer = 0,
+    target::Integer = NO_ID,
+    component::Integer = NO_ID,
+    index::Integer = NO_ID,
+    unit::Integer = NO_ID,
+    value::Real = NaN,
+    digits::Integer = NO_DIGITS,
+    low::Real = NaN,
+    high::Real = NaN,
+)
+    push!(t.equation, Int32(equation))
+    push!(t.role, UInt8(role))
+    push!(t.number, Int32(number))
+    push!(t.symbol, Int32(symbol))
+    push!(t.target, Int32(target))
+    push!(t.component, Int32(component))
+    push!(t.indices, Int32(index))
+    push!(t.unit, Int32(unit))
+    push!(t.value, Float64(value))
+    push!(t.digits, UInt8(digits))
+    push!(t.low, Float64(low))
+    push!(t.high, Float64(high))
+    return length(t.equation)
+end
+
+"Add a covariance of two parameters of the equation `equation` to `t`; returns its row."
+function add_equation_covariance!(
+    t::EquationCovarianceTable;
+    equation::Integer,
+    first::Integer,
+    second::Integer,
+    value::Real,
+    level::Real = NaN,
+)
+    push!(t.equation, Int32(equation))
+    push!(t.first, Int32(first))
+    push!(t.second, Int32(second))
+    push!(t.value, Float64(value))
+    push!(t.level, Float64(level))
+    return length(t.equation)
 end
