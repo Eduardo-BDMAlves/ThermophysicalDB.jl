@@ -67,7 +67,7 @@ unit_factor(s::DeviationSpec) = s.kind === :absolute ? 1.0 : DEVIATION_UNITS[s.u
 
 # The value of the deviation of one point; NaN when it is not defined (log of a ratio that is
 # not positive, a relative error without an experimental value).
-@inline function deviation_value(kind::Symbol, e::Float64, c::Float64, alpha, epsilon)
+@inline function deviation_value(kind::Symbol, e::Real, c::Real, alpha, epsilon)
     kind === :absolute && return e - c
     if kind === :smape
         d = abs(e) + abs(c)

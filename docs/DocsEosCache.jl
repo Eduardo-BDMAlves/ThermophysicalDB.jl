@@ -24,6 +24,11 @@ using Unitful
 
 const DOCS = dirname(@__FILE__)
 const CACHE = joinpath(DOCS, "cache", "eos-comparison.jld2")
+const FITS_CACHE = joinpath(DOCS, "cache", "fits.jld2")
+
+# The packages whose versions are part of the fingerprint of a fit: a new solver or a new
+# differentiation package can give other parameters.
+const FIT_PACKAGES = ("Optimization", "OptimizationOptimJL", "ForwardDiff")
 
 # How many blocks of the page were already run in the sandbox module of the page.
 const RUN = Dict{Module,Int}()
@@ -81,7 +86,7 @@ end
 # did not converge gives a `NaN` without unit.
 pack(x::Unitful.AbstractQuantity, unit) = Float64(ustrip(unit, x))
 pack(x::Real, unit) = Float64(x)
-pack(x::AbstractVector, unit) = Float64[pack(y, unit) for y in x]
+pack(x::AbstractVector, unit) = isempty(x) ? Float64[] : [pack(y, unit) for y in x]
 pack(x::Tuple, unit) = map(v -> pack(v, unit), x)
 pack(x::NamedTuple, unit) = map(v -> pack(v, unit), x)
 pack(x::NamedTuple, unit::NamedTuple) =
@@ -89,33 +94,34 @@ pack(x::NamedTuple, unit::NamedTuple) =
 
 unpack(x::Float64, unit) = x * unit
 unpack(x::Vector{Float64}, unit) = x .* unit
+unpack(x::Vector, unit) = map(v -> unpack(v, unit), x)
 unpack(x::Tuple, unit) = map(v -> unpack(v, unit), x)
 unpack(x::NamedTuple, unit) = map(v -> unpack(v, unit), x)
 unpack(x::NamedTuple, unit::NamedTuple) =
     keys(x) == keys(unit) ? map(unpack, x, unit) : map(v -> unpack(v, unit), x)
 
-function read_store()
-    isfile(CACHE) || return Dict{String,Any}()
+function read_store(path::AbstractString = CACHE)
+    isfile(path) || return Dict{String,Any}()
     try
-        return JLD2.jldopen(CACHE, "r") do file
+        return JLD2.jldopen(path, "r") do file
             Dict{String,Any}(name => file[name] for name in keys(file))
         end
     catch err
-        @warn "The cache of the documentation could not be read; it is made again." CACHE exception =
+        @warn "The cache of the documentation could not be read; it is made again." path exception =
             err
         return Dict{String,Any}()
     end
 end
 
-function write_store(store::Dict{String,Any})
-    mkpath(dirname(CACHE))
-    part = CACHE * ".part"
+function write_store(store::Dict{String,Any}, path::AbstractString = CACHE)
+    mkpath(dirname(path))
+    part = path * ".part"
     JLD2.jldopen(part, "w") do file
         for (name, entry) in store
             file[name] = entry
         end
     end
-    mv(part, CACHE; force = true)
+    mv(part, path; force = true)
     return nothing
 end
 
@@ -145,28 +151,30 @@ function provide!(
     needle::AbstractString,
     inputs::Tuple,
     results::NamedTuple,
+    packages::Tuple = ("Clapeyron",),
+    cache::AbstractString = CACHE,
 )
     blocks = code_blocks(read(joinpath(DOCS, "src", page), String))
     1 <= block <= length(blocks) ||
         error("$page has $(length(blocks)) plain code blocks, not $block")
     occursin(needle, blocks[block]) ||
         error("code block $block of $page does not contain \"$needle\"; update the call")
-    version = dependency_version("Clapeyron")
+    version = join((string(name, " ", dependency_version(name)) for name in packages), "; ")
     current = fingerprint(
         version,
         view(blocks, 1:block),
         [numbers(variable(mod, name)) for name in inputs],
     )
-    store = read_store()
+    store = read_store(cache)
     entry = get(store, key, nothing)
     refresh = get(ENV, "THERMOPHYSICALDB_DOCS_REFRESH", "false") == "true"
     if refresh || entry === nothing || entry.fingerprint != current
-        @info "Computing \"$key\" with Clapeyron $version (the cache is missing or out of date)"
+        @info "Computing \"$key\" with $version (the cache is missing or out of date)"
         elapsed = @elapsed run_blocks!(mod, page, blocks, block)
         packed = map(name -> pack(variable(mod, name), results[name]), keys(results))
         entry = (; fingerprint = current, values = NamedTuple{keys(results)}(packed))
         store[key] = entry
-        write_store(store)
+        write_store(store, cache)
         @info "\"$key\" computed and saved in $(round(elapsed; digits = 1)) s"
     end
     for (name, unit) in pairs(results)
@@ -174,5 +182,21 @@ function provide!(
     end
     return nothing
 end
+
+"""
+    provide_fit!(mod, page; key, block, needle, inputs, results)
+
+[`provide!`](@ref) for the cells that fit parameters with a solver of Optimization.jl. The entry
+is kept in `cache/fits.jld2` and is current while the code of the page up to the cell (the
+equation, the parameter space with its bounds, the loss, the split and the solver), the values
+of `inputs` (the experimental points: the conditions, the values and the references) and the
+versions of Optimization, OptimizationOptimJL and ForwardDiff are the same (`packages` adds the
+ones that the cell loads besides them, Clapeyron for a fit of an equation of state). The page keeps the
+cheap work live: it rebuilds the problem and the model with `build_model(problem, theta)` and
+calculates the losses and the figures again, so only the parameters `theta` of each fit (and
+what else is in `results`) are stored.
+"""
+provide_fit!(mod::Module, page::AbstractString; packages::Tuple = FIT_PACKAGES, kwargs...) =
+    provide!(mod, page; packages, cache = FITS_CACHE, kwargs...)
 
 end # module

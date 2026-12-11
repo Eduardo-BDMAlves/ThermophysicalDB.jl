@@ -1,0 +1,233 @@
+```@meta
+CurrentModule = ThermophysicalDB
+```
+
+# [Equations of state as models](@id eos_models)
+
+A fit or a figure takes a model, an [`AbstractModel`](@ref), that calculates the property of every point at its conditions. [`ClapeyronModel`](@ref) puts the equations of state of [Clapeyron.jl](https://github.com/ClapeyronThermo/Clapeyron.jl) in that role: PC-SAFT, SAFT-VR Mie, the cubic equations, GERG-2008 and the Helmholtz equations that Clapeyron reads from CoolProp. It is added when Clapeyron is loaded, so the package does not depend on it.
+
+!!! note "The cells are shown, not run"
+    Compiling Clapeyron takes longer than the rest of the documentation, so the blocks of this page are not executed. They run in a session where `using Clapeyron` was done.
+
+## Making a model
+
+The model is a recipe: the type of the equation, the names of the components and whatever the constructor of Clapeyron takes (`userlocations`, `idealmodel`, `alpha`, ...). A model that was already built can be wrapped too.
+
+```julia
+using ThermophysicalDB, Clapeyron
+
+m = ClapeyronModel(PCSAFT, ["toluene"])
+m = ClapeyronModel(SRK, ["toluene"]; alpha = TwuAlpha)      # options go to the constructor
+m = ClapeyronModel(PCSAFT(["toluene"]))                      # a model that is already built
+```
+
+One component for now: the mixtures arrive with the composition of the points.
+
+### The molar mass
+
+The molar quantities of an equation of state become mass densities, specific volumes and specific heat capacities with the molar mass of the component, and the parameter files of an equation carry one that may differ from the substance of your data (a rounded atomic mass, another isomer, a mixture of isomers under one name). By default the model takes it from the compound database of the package, which comes from PubChem ([`component_molar_mass`](@ref)); `molar_mass` chooses another source.
+
+```julia
+m = ClapeyronModel(PCSAFT, ["toluene"])                          # PubChem: 0.09213842 kg/mol
+m = ClapeyronModel(PCSAFT, ["toluene"]; molar_mass = :clapeyron) # the one of the parameter files
+m = ClapeyronModel(PCSAFT, ["toluene"]; molar_mass = 0.0921)     # a number, in kg/mol
+m = ClapeyronModel(PCSAFT, ["108-88-3"]; molar_mass = component_molar_mass("108-88-3"))
+component_molar_mass("toluene")                                   # 0.09213842 (kg/mol)
+```
+
+The first lookup of a session reads the compound database (the lists are downloaded once, about 45 MB; a compound that is not in them is asked of PubChem and kept). The value is written in the parameters of the equation, so the mass density, the specific heat capacities, the fits and the backend of Clapeyron all use the same number, and a name that PubChem gives to compounds of different molar masses is an error that asks for a CAS number or an InChIKey. The molar properties (molar volume, molar heat capacities) do not depend on it.
+
+## The properties
+
+The model works in SI: it takes the pressure in pascal and the temperature in kelvin and gives the value in the coherent SI unit of the property, so a point in `g/cm3` or `MPa` is converted by the package. [`registered_properties`](@ref)`(:clapeyron)` lists them, and the table has the names of the archive.
+
+| property | conditions | SI unit |
+| --- | --- | --- |
+| Molar volume, Mass density, Amount density, Specific volume | p, T | m³/mol, kg/m³, mol/m³, m³/kg |
+| Compressibility factor | p, T | 1 |
+| Isothermal compressibility, Adiabatic compressibility | p, T | 1/Pa |
+| Isobaric coefficient of expansion | p, T | 1/K |
+| Thermal pressure coefficient | p, T | Pa/K |
+| Speed of sound | p, T | m/s |
+| Molar heat capacity at constant pressure, at constant volume | p, T | J/(mol K) |
+| Specific heat capacity at constant pressure, at constant volume | p, T | J/(kg K) |
+| Heat capacity at constant pressure (volume) per volume | p, T | J/(m³ K) |
+| Heat capacity ratio cp/cv | p, T | 1 |
+| Joule-Thomson coefficient | p, T | K/Pa |
+| Molar enthalpy, Gibbs energy, Helmholtz energy, internal energy | p, T | J/mol |
+| Molar entropy | p, T | J/(mol K) |
+| Vapor or sublimation pressure | T | Pa |
+| Molar enthalpy (entropy) of vaporization or sublimation | T | J/mol (J/(mol K)) |
+| Boiling temperature at pressure P | p | K |
+| Normal boiling temperature, Critical temperature, pressure, molar volume, specific volume, density, compressibility factor | none | K, Pa, m³/mol, m³/kg, kg/m³, 1 |
+
+The absolute enthalpy, entropy and energies of an equation of state depend on the reference of its ideal-gas part, so they are compared with data only when the data have the same reference.
+
+### Primitives and composed properties
+
+Every property is either a primitive of the equation (a function of Clapeyron: `volume`, `isobaric_heat_capacity`, `saturation_pressure`, ...) or composed once from primitives: the volumetric heat capacity is the molar heat capacity times the amount density, and the specific one is the molar one over the molar mass. [`register_derived!`](@ref) writes such a composition for any family of models, and [`register_property!`](@ref) adds a primitive:
+
+```julia
+register_derived!(
+    :clapeyron, "Heat capacity at constant pressure per volume",
+    ("Molar heat capacity at constant pressure", "Amount density"), *;
+    unit = "J/(m3 K)",
+)
+```
+
+## Phases
+
+An equation of state has up to three volumes at one temperature and pressure, and the phase of the point chooses one. The phase comes from the file: `Liquid` (also saturated, `Liquid mixture n`, `Solution`) takes the root of the liquid, `Gas` and `Vapor` the one of the vapour, and `Fluid (supercritical or subcritical phases)`, `Liquid + Vapor` or no phase at all take the stable one, the root of the smallest Gibbs energy. Crystals, glass and liquid crystals are not states of these equations: the value is `NaN`, and the fits treat `NaN` as a penalty. The properties of the saturation line (`Vapor or sublimation pressure`, enthalpy of vaporization) have no phase.
+
+## In a figure or a fit
+
+```julia
+d = plotdata(db; component = "toluene", exact = true, pure = true,
+             property = "Mass density", phase = "Liquid")
+plot_comparison(d; model = m)
+
+data = fit_data(points(db; component = "toluene", pure = true, exact = true), m;
+                property = ["Mass density", "Speed of sound"])
+fit_residuals(data, m)       # percent deviation of each point
+```
+
+## Fitting the parameters of the equation
+
+The model is also a recipe for a fit: `FitProblem(data, model, parameters)` takes the [`ClapeyronModel`](@ref), the data of [`fit_data`](@ref) and the parameters to fit, and the equation is rebuilt with the parameters of every step of the search. The parameters of the equation are named as Clapeyron names them (`segment`, `sigma`, `epsilon`, `epsilon_assoc`, `bondvol` for PC-SAFT; `lambda_a`, `lambda_r` for SAFT-VR Mie; `c1` and `a`, `b` for CPA; `Tc`, `Pc` for the cubic equations, whose `a` and `b` are recomputed; and, set by this package because Clapeyron's estimation cannot reach a submodel, `acentricfactor` (alpha function) and `Vc` (the critical volume of a Peneloux translation), see [`default_parameters`](@ref)).
+
+```julia
+data = fit_data(selection, m; property = ["Mass density", "Speed of sound"])
+
+problem = FitProblem(
+    data, m,
+    (segment = (2.8, 1.0, 5.0), sigma = (3.7, 2.0, 5.0), epsilon = (285.0, 100.0, 500.0));
+    fixed = (),                  # the names that the fit does not change
+    loss = HuberLoss(1.0),
+)
+```
+
+Each parameter is a tuple `(initial, lower, upper)` (a number alone has no bounds). `sigma` is given in angstrom, because Clapeyron stores it in metre: the factor `1e-10` is the default for `sigma`, and `factors = (name = 1e-3,)` gives another one to any parameter. The same parameters can be given as the dictionaries of the estimation of Clapeyron, a vector of `Dict(:param => :segment, :guess => 2.8, :lower => 1.0, :upper => 5.0)` (`:factor` is the scale); the problem is the same, and the package does not duplicate what a user of Clapeyron already has. A parameter that is a vector or a matrix (a pair of components) belongs to the mixtures, which are not supported yet.
+
+The problem is run by [`fit_parameters`](@ref) with either backend, with the same problem, bounds, split of the data and result:
+
+```julia
+using Optimization, OptimizationOptimJL, ForwardDiff
+result = fit_parameters(problem; optimizer = OptimizationOptimJL.LBFGS())        # automatic differentiation
+
+using Optim
+solver(f, x0, lower, upper) = Optim.minimizer(Optim.optimize(f, lower, upper, x0, Optim.Fminbox(Optim.LBFGS())))
+result = fit_parameters(problem; backend = :clapeyron, solver)                  # the estimation of Clapeyron
+
+fitted = build_model(result)     # a ClapeyronModel with the fitted parameters
+result.parameters                # a NamedTuple of the parameters, ready to be saved
+```
+
+| | `backend = :optimization` | `backend = :clapeyron` |
+| --- | --- | --- |
+| minimizer | any solver of Optimization.jl | a function of yours `(f, x0, lower, upper) -> parameters` |
+| derivatives | automatic (forward mode through the equation) or none | none: the solver decides (finite differences, a derivative-free method) |
+| needs | Optimization.jl and a solver package | only Clapeyron.jl and the solver that you call |
+| loss | that of the problem | that of the problem, evaluated by `EstimationData` and `EstimationProblem` of Clapeyron |
+
+The two minimize the same function (a test compares them), so a different result is a difference of the search, not of the objective. [Fitting an equation of state to measurements](@ref tutorial_pcsaft_fit) fits PC-SAFT to the density and the speed of sound of a liquid with both, and compares them with the data in [`plot_comparison`](@ref).
+
+### Reading a fit and making it robust
+
+A fit minimizes one number, and the number hides how the error is shared. A fit of the density and the speed of sound can lower the total and leave the density worse than the literature parameters did, because the parameters of an equation of state tuned to the saturation line (vapour pressure and saturated-liquid density) predict the speed of sound, which depends on the compressibility ``(\partial p/\partial \rho)_T`` of the liquid, with a few percent of deviation, and moving the compressibility moves the density along the isobar as well. Look at the result before trusting it:
+
+```julia
+group_report(problem, free_initial(problem.space))   # the literature parameters: where the fit started
+group_report(result)                                  # where it ended
+bound_report(result)                                  # which parameters are at a bound
+```
+
+[`group_report`](@ref) gives, for each property and phase, the number of points, the loss, the signed mean deviation (`bias`), the mean and the largest absolute deviation and the points without a value; `subset = :validation` or `:test` judges the parameters on the points that the fit did not use. [`bound_report`](@ref) says which parameters ended within `1e-3` of the width of their bounds from one of them, and [`fit_parameters`](@ref) warns when it happens: the data ask for more than the bounds allow, or the model is being forced to a compromise that a single parameter cannot give. Widen the bound to see which.
+
+Three keywords of [`fit_data`](@ref) steer the compromise, all of them acting on the loss and not on the search, so they work with both backends:
+
+| keyword | what it does | when |
+| --- | --- | --- |
+| `outliers = true` (or a `NamedTuple` of the keywords of [`find_outliers`](@ref)) | leaves out the points that the outlier detection marks, before the groups are made; `data.screening` keeps the results and `disputed = :drop` also leaves out the points that only one analysis questions | a wrong unit, a typing error, a sample that was not the compound |
+| `weights = :uncertainty` | each point counts as ``1/u^2`` (relative uncertainty at ``k = 2``), limited to a factor `weight_ratio = 100` around the median one and to `uncertainty_floor = 1e-4`; `missing_uncertainty = :median` (default), `:drop` or a number says what a point without uncertainty gets | the articles differ a lot in how well they measured |
+| `group_weights = Dict("Speed of sound" => 0.3)` | multiplies the loss of that property | a property that the equation reproduces badly and that should not decide the parameters |
+
+```julia
+data = fit_data(
+    selection, m;
+    property = ["Mass density", "Speed of sound"],
+    outliers = true,
+    weights = :uncertainty,
+    group_weights = Dict("Speed of sound" => 0.3),
+)
+```
+
+The weights of the points are normalized to a mean of one in each group, so they say which points count more and do not change the scale of the loss of the group. A Huber loss ([`HuberLoss`](@ref)) already makes a large deviation count linearly and not quadratically, but a single wrong point at 30 % still pulls with the force of thirty points at 1 %, which is what the outlier detection is for.
+
+### Balancing the properties automatically
+
+The multipliers of `group_weights` are a decision of yours. `balance = :auto` adds a second layer that the data decide, by reweighting the groups (a property in a phase) between rounds of the fit:
+
+```julia
+result = fit_parameters(problem; optimizer = OptimizationOptimJL.LBFGS(), balance = :auto)
+balance_report(result)          # the weight and the two parts of the scale of each group, round by round
+group_report(result)            # the final `weight` of each group in the first columns
+```
+
+The idea is the one of a fit with uncertainties: a group that is measured with a small uncertainty and that the model reproduces well says more about the parameters than one that is noisy or that the model cannot reach. The scale of a group is ``\sigma^2 = u^2 + s^2``, and its weight ``1/\sigma^2`` (over the geometric mean of the groups):
+
+- ``u`` is the **standard uncertainty of the measurements**: the median relative uncertainty of the group over ``k = 2``. It is relative, so the 3 % of a heat capacity and the 0.05 % of a density are on the same footing, whatever the unit and the order of magnitude of the property.
+- ``s`` is **how far the model is from the data**: ``1.4826`` times the median of ``|\ln(\text{calculated}/\text{measured})|``. The median does not care about a few outliers, the logarithm treats ``+20\%`` and ``-20\%`` alike, and the absolute value (not the spread around the median) keeps an offset of the model, which is what a model that is wrong in a property looks like. A group with fewer than 10 points has no ``s`` (a handful of numbers does not estimate it) and is weighted by its measurement uncertainty alone.
+- The groups that you weight with `group_weights` stay on top: the balance multiplies your weight, it does not replace it.
+
+The risk of this kind of weighting is a feedback: a property that the model fits well gets more weight and is fitted better still, and a bad first guess could make a group look good or bad for no reason. Four safeguards are built in, and each one is a keyword:
+
+| safeguard | what it does | keyword |
+| --- | --- | --- |
+| warm start | round 0 is the fit without the balance; the scales are estimated at parameters that are already reasonable | `balance_rounds = 3` rounds after it |
+| damping | the new weight is mixed with the old one in the logarithm, so that a group does not jump from 1 to its target in one round | `balance_damping = 0.5` (`1` takes the target whole) |
+| a cap on the ratio | the weights of two groups are at most `balance_ratio` apart | `:auto` is ``10^4``; `10` allows the best group to count at most ten times the worst |
+| a floor on the scale | ``\sigma`` is never below 0.01 % | fixed |
+
+The balance has a cost: it is the properties that the model fits best that dominate, and a property that the model describes badly counts less, which can hide a deficiency of the model that the plain sum would show. Compare `group_report` with and without it, and look at `balance_report`: a group whose weight falls at every round is one that the model cannot describe.
+
+### Following a fit: the history, the scale of the parameters and the search
+
+The `:optimization` backend records what the solver does at each iteration, in `result.history` (a [`FitHistory`](@ref)), and [`plot_history`](@ref) draws it:
+
+```julia
+result = fit_parameters(problem; optimizer = OptimizationOptimJL.LBFGS(), balance = :auto)
+plot_history(result)
+```
+
+The figure has the loss of the training points (and of the validation points, when there are), the norm of the gradient, the step of the line search, the loss of each group, the parameters as a fraction of their final value and the weights of the groups in each round. How to read it:
+
+| what you see | what it means | what to do |
+| --- | --- | --- |
+| loss flat, gradient going to zero | a converged minimum | nothing |
+| loss flat, gradient **not** going to zero, step shrinking | the search is stuck (a curved valley, a quasi-Newton memory gone bad) | `stagnation`, `restarts`, `fallback` |
+| validation loss rising while the training loss falls | overfitting | `keep_best = :validation`, `patience` |
+| a parameter that keeps moving while the loss is flat | the data do not determine it | fix it, or give it bounds |
+| the loss of one group rising while the total falls | the fit trades one property for another | `group_report`, `group_weights`, `balance = :auto` |
+
+Three things act on the search itself, and they are keywords of the `:optimization` backend:
+
+- `scale = :auto` (default) searches in ``\theta/s`` with ``s`` the size of each initial value. An equation of state has parameters of very different sizes (a segment number of 2, a dispersion energy of 250 K, a bond volume of ``10^{-2}``), and a quasi-Newton solver takes steps that are sensible for the large ones and ruinous for the small ones when they are not scaled. The same minimum is reached in the original parameters; the history shows the gradient of the scaled ones. For an empirical equation with tens or hundreds of coefficients the scale matters even more.
+- `keep_best = :validation` returns the iterate with the smallest validation loss, and `patience = 50` stops the search after that many iterations without a new best one: the early stopping of machine learning, for a model with many parameters that can learn the noise of the training points. They need validation points (`fit_data(...; split = (0.7, 0.3, 0.0))`).
+- `stagnation = (window = 25, tolerance = 1e-9)` finds a search that stopped progressing without declaring convergence: the loss fell by less than `tolerance` (relative) in the last `window` iterations. The search then **restarts** from where it is (`restarts = 2` times), which erases the memory of the steps that `LBFGS` keeps (the approximation of the inverse Hessian that a curved valley spoils), and then **changes solver** (`fallback = OptimizationOptimJL.NelderMead()`, with `bounds = false`) when the restarts do not help. This is a small polyalgorithm; the restarts and the change are marked in the figure.
+
+```julia
+result = fit_parameters(
+    problem;
+    optimizer = OptimizationOptimJL.LBFGS(),
+    balance = :auto,
+    keep_best = :validation,
+    stagnation = (window = 25, tolerance = 1e-9),
+    restarts = 2,
+)
+```
+
+### Comparing families of equations
+
+[`fit_families`](@ref) fits several equations to the *same* [`fit_data`](@ref) (the same split, weights and loss) and returns a [`FitComparison`](@ref): a table by model (parameters, root mean square deviation of the training, validation and test points, AIC and BIC, time, retcode) and by property, and the fitted models for [`plot_comparison`](@ref) (`fitted_models`). [`default_parameters`](@ref) gives the parameters of each family, and [`critical_constants`](@ref) the critical point of the substance from the literature, weighted by the uncertainties, which fixes `Tc` and `Pc` of the cubic equations and of CPA.
+
+The CPA of Clapeyron (fixed `Float64` fields) and the parameters of a submodel (`acentricfactor`, `Vc`) cannot carry the dual numbers of the automatic differentiation: `differentiation_hint` says `:finite`, and `fit_families(...; derivative_free = BOBYQA())` (`using OptimizationPRIMA`) fits those models without derivatives, which costs far fewer evaluations than finite differences. The `:clapeyron` backend cannot set `acentricfactor` and `Vc` (upstream limitation) and says so. See the [tutorial](@ref tutorial_eos_families).

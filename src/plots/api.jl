@@ -51,6 +51,20 @@ options). The points of the deviation panel show their uncertainty as `uncertain
 `heights = (3, 1)` are the relative heights of the two panels (75 % for the values, 25 % for the
 deviations); `heights = (4, 1)` gives 80 % and 20 %.
 
+Several models are compared at once: `model` can be a vector (or a tuple) of models, a vector of
+`label => model` pairs, or a `NamedTuple` or a `Dict` of models. Each one gets a line of its own
+(colour and style) in the values, and its deviations, in the same colour, below; the markers
+still tell the references apart. The names in the legend come from `labels = ["literature",
+"fitted"]` (one for each model), from the pairs or the keys, and otherwise from
+[`model_label`](@ref) (the name of the equation for a [`ClapeyronModel`](@ref)); names that
+repeat get a number. The calculated values given to [`plotdata`](@ref) can be several as well
+(`calc = (literature = v1, fitted = v2)`), with no model to run:
+
+```julia
+plot_comparison(d; model = [literature, fitted], labels = ["Literature", "Fitted"])
+plot_comparison(d; model = (; literature, fitted))
+```
+
 $PLOT_COMMON
 """
 plot_comparison(data; kwargs...) = draw(figure_comparison, data; kwargs...)
@@ -82,7 +96,8 @@ plot_isobars(data; kwargs...) =
     plot_parity(data; model, bands = [1, 5, 10], ...)
 
 The calculated value against the experimental one, with the line of equality and the bands of
-relative deviation `bands` (in percent, any list).
+relative deviation `bands` (in percent, any list). With several models (a vector of them, with
+`labels`, as in [`plot_comparison`](@ref)) each one has its colour, and the legend names it.
 
 $PLOT_COMMON
 """
@@ -93,7 +108,9 @@ plot_parity(data; kwargs...) = draw(figure_parity, data; kwargs...)
 
 The distribution of the deviations of each group of points: `kind = :violin` (with the points
 and the quartiles inside), `:box` or `:both`. A group with few points (fewer than $MIN_POINTS_VIOLIN)
-gets a box with its points in place of a violin.
+gets a box with its points in place of a violin. With several models (as in
+[`plot_comparison`](@ref)) their violins stand side by side inside the place of each group, each
+in the colour of its model.
 
 $PLOT_COMMON
 """
