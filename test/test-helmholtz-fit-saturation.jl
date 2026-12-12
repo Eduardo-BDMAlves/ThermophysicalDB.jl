@@ -121,6 +121,28 @@
         gv = Clapeyron.gibbs_free_energy(fit.fluid, pf, T; phase = :vapour)
         @test abs(gl - gv) / (water.properties.Rgas * T) < 1.0e-3
     end
+    # The safety net of the continuation. A poor solution of the saturation line depends on rounding (it appeared
+    # with one BLAS kernel and not with another), so it cannot be produced on purpose here: the decision is
+    # checked on the values that were measured, and the refit is forced with a threshold below the growth of a
+    # good fit (the other rows go from a reduced chi-square of about 1.01 to 1.14 when the saturation rows enter).
+    X = Base.get_extension(ThermophysicalDB, :ThermophysicalDBClapeyronExt)
+    @test X.saturation_degraded(1.01, 164.0, 10.0)           # the poor solution that was seen
+    @test !X.saturation_degraded(1.01, 1.14, 10.0)           # a good one
+    @test !X.saturation_degraded(1.0e-6, 5.0, 10.0)          # exact pseudo-data: measured against 1, not 1e-6
+    @test !X.saturation_degraded(NaN, 5.0, 10.0)             # the saturation rows never came in
+    @test X.saturation_degraded(1.0, NaN, 10.0)
+    forced = @test_logs (:warn, r"gentler continuation") match_mode = :any fit_helmholtz(
+        data,
+        start,
+        water;
+        subset = :all,
+        ridge = 1.0e-8,
+        robust = :none,
+        saturation = SaturationOptions(retry_threshold = 1.05),
+    )
+    @test X.training_chi2(forced) <= X.training_chi2(fit) * 1.01
+    pf, vlf, vvf = Clapeyron.saturation_pressure(forced.fluid, 600.0)
+    @test vvf ≈ sat(600.0)[3] rtol = 2.0e-2
     # without saturation rows the rows of vapor pressure are left out
     @test_logs (:warn, r"left out") fit_helmholtz(
         data,
