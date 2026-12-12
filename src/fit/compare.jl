@@ -156,7 +156,7 @@ same `data` (one `fit_data` result), so that the points, the split, the weights 
 the same for every model; the problem of each model has its own parameters. `kwargs` go to
 [`fit_parameters`](@ref) for all the models, and `options[name]` (a `NamedTuple`) adds to them for
 one model, for example its own `optimizer`. `derivative_free` is a solver without derivatives
-(`BOBYQA()` of `OptimizationPRIMA`, `NelderMead()`) for the models that cannot carry dual
+(`NLopt.LN_BOBYQA()` of `OptimizationNLopt`, `NelderMead()`) for the models that cannot carry dual
 numbers (`differentiation_hint` is `:finite`): it needs no finite differences, which cost one
 evaluation of the model for each parameter at every iteration, and it respects the bounds. A fit that throws is not the end of the
 comparison: its entry has the retcode `:Failed` and the message in `errors`.
@@ -168,7 +168,9 @@ the problems began from them), which shows what fitting gained over the original
 
 The table is made in `subset` (`:test` if the data have test points, `:train` otherwise).
 Equations that carry no dual number (the CPA, the acentric factor and the translation of the
-cubics) need `derivative_free = BOBYQA()` (`using OptimizationPRIMA`) or `using FiniteDiff`.
+cubics) need `derivative_free = NLopt.LN_BOBYQA()` (`using OptimizationNLopt`) or
+`using FiniteDiff`. The `BOBYQA()` of `OptimizationPRIMA` is the same algorithm, but its Linux
+binaries crash on glibc 2.41 and newer (PRIMA.jl issue #25).
 """
 function compare_fits(
     problems;

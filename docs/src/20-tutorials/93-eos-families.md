@@ -111,7 +111,7 @@ The same `data` goes to every family: the points of each subset, the uncertainty
 [`default_parameters`](@ref) gives the parameters to fit, with bounds around the literature values (half to one and a half of them; the diameter, a quarter on each side), and says which ones stay fixed:
 
 ```julia
-using Clapeyron, Optimization, OptimizationOptimJL, OptimizationPRIMA, ForwardDiff
+using Clapeyron, Optimization, OptimizationOptimJL, OptimizationNLopt, ForwardDiff
 
 component = [substance]
 models = [
@@ -134,7 +134,7 @@ The `:optimization` backend takes the gradient of the loss through the whole equ
 1. The parameters of the **CPA** of Clapeyron have a fixed `Float64` type (`CPAParam`), so a dual number cannot be put in them.
 2. The **acentric factor** of the alpha function and the **critical volume** of the translation live in submodels of the equation, which `EstimationModel` of Clapeyron cannot set (it fails with `UndefVarError: recursive_getparam`, a misspelled function in Clapeyron 0.6.29). This package sets them itself, and they have fixed `Float64` fields too.
 
-Both are reported by `differentiation_hint(problem.build)`. For those models the fit uses a **derivative-free** solver, `BOBYQA()` of `OptimizationPRIMA`, which builds a quadratic model of the loss from about ``2n+1`` evaluations and respects the bounds. With ``n`` parameters, finite differences cost ``n+1`` evaluations of the model *at every iteration*: on this problem the five families took more than 25 minutes with finite differences and about three with BOBYQA. Both parameters stay free in the fit, even though fitting them is not the usual practice (``\omega`` is a property of the molecule and the volume translation is normally set from the density at a reference temperature): they are the knobs that make the cubic equations competitive for the liquid, and the comparison shows what they buy.
+Both are reported by `differentiation_hint(problem.build)`. For those models the fit uses a **derivative-free** solver, Powell's BOBYQA (`NLopt.LN_BOBYQA()` of `OptimizationNLopt`), which builds a quadratic model of the loss from about ``2n+1`` evaluations and respects the bounds. With ``n`` parameters, finite differences cost ``n+1`` evaluations of the model *at every iteration*: on this problem the five families took more than 25 minutes with finite differences and about three with BOBYQA. Both parameters stay free in the fit, even though fitting them is not the usual practice (``\omega`` is a property of the molecule and the volume translation is normally set from the density at a reference temperature): they are the knobs that make the cubic equations competitive for the liquid, and the comparison shows what they buy.
 
 ## Fitting and comparing
 
@@ -145,7 +145,7 @@ comparison = fit_families(
     critical,
     loss = HuberLoss(1.0),
     optimizer = OptimizationOptimJL.LBFGS(),   # the equations that carry dual numbers
-    derivative_free = BOBYQA(),                # the ones that do not
+    derivative_free = NLopt.LN_BOBYQA(),       # the ones that do not
     maxiters = 150,
     history = :basic,
 )
@@ -187,7 +187,7 @@ family_names = ["PC-SAFT", "SAFT-VR Mie", "CPA", "PR + Peneloux", "SRK + Penelou
 Main.DocsEosCache.provide_fit!(
     @__MODULE__, "20-tutorials/93-eos-families.md";
     key = "families-" * substance, block = 2, needle = "comparison = fit_families(",
-    packages = (Main.DocsEosCache.FIT_PACKAGES..., "Clapeyron", "OptimizationPRIMA"),
+    packages = (Main.DocsEosCache.FIT_PACKAGES..., "Clapeyron", "OptimizationNLopt"),
     inputs = (:rho_input,),
     results = (summary = 1, by_property = 1, fitted_parameters = 1, calc = 1),
 )
@@ -257,7 +257,7 @@ The parameters of the SAFT equations have a physical size, so they can be compar
 ## In your own code
 
 ```julia
-comparison = fit_families(data, models; critical, derivative_free = BOBYQA(), optimizer = OptimizationOptimJL.LBFGS())
+comparison = fit_families(data, models; critical, derivative_free = NLopt.LN_BOBYQA(), optimizer = OptimizationOptimJL.LBFGS())
 comparison.summary                  # one NamedTuple for each model
 comparison.properties               # one for each model and property
 fitted_models(comparison)           # the models, for plot_comparison, plot_parity, fit_residuals...
