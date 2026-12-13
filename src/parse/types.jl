@@ -182,6 +182,7 @@ struct ParsedMeasurement
     composition_digits::NTuple{MAX_COMPONENTS,UInt8}
     conditions::Union{Nothing,Vector{ParsedCondition}}   # variables without a column
     uncertainties::Union{Nothing,Vector{ParsedUncertainty}}   # of the point, beyond `unc`
+    limit::UInt8            # `value` is a value (0), an upper (1) or a lower (2) limit
 end
 
 """

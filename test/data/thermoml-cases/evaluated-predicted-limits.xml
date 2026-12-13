@@ -1,0 +1,196 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A fictitious ThermoML document for the tests of evaluated and predicted properties and of
+     values given as limits (CriticalEvaluation, Prediction, PropLimit); valid against
+     ThermoML.xsd, the numbers are not data. -->
+<DataReport xmlns="http://www.iupac.org/namespaces/ThermoML">
+  <Version>
+    <nVersionMajor>4</nVersionMajor>
+    <nVersionMinor>0</nVersionMinor>
+  </Version>
+  <Citation>
+    <eType>journal</eType>
+    <sAuthor>Doe, J.</sAuthor>
+    <sPubName>Fictitious Journal of Thermophysics</sPubName>
+    <yrPubYr>2024</yrPubYr>
+    <sTitle>Evaluated, predicted and bounded values</sTitle>
+    <sDOI>10.5555/tdbfixture-provenance</sDOI>
+  </Citation>
+  <Compound>
+    <RegNum>
+      <nOrgNum>1</nOrgNum>
+    </RegNum>
+    <sStandardInChI>InChI=1S/H2O/h1H2</sStandardInChI>
+    <sStandardInChIKey>XLYOFNOQVPJJNP-UHFFFAOYSA-N</sStandardInChIKey>
+    <sCommonName>water</sCommonName>
+    <sFormulaMolec>H2O</sFormulaMolec>
+  </Compound>
+  <PureOrMixtureData>
+    <nPureOrMixtureDataNumber>1</nPureOrMixtureDataNumber>
+    <Component>
+      <RegNum>
+        <nOrgNum>1</nOrgNum>
+      </RegNum>
+    </Component>
+    <eExpPurpose>Principal objective of the work</eExpPurpose>
+    <Property>
+      <nPropNumber>1</nPropNumber>
+      <Property-MethodID>
+        <PropertyGroup>
+          <VaporPBoilingTAzeotropTandP>
+            <ePropName>Vapor or sublimation pressure, kPa</ePropName>
+            <CriticalEvaluation>
+              <EquationOfState>
+                <sEvalEOSName>IAPWS-95</sEvalEOSName>
+                <sEvalEOSDescription>reference equation of state</sEvalEOSDescription>
+                <EvalEOSRef>
+                  <eType>journal</eType>
+                  <sAuthor>Wagner, W.</sAuthor>
+                  <sAuthor>Pruss, A.</sAuthor>
+                  <sPubName>J. Phys. Chem. Ref. Data</sPubName>
+                  <yrPubYr>2002</yrPubYr>
+                  <sTitle>The IAPWS formulation 1995</sTitle>
+                  <sDOI>10.1063/1.1461829</sDOI>
+                  <sVol>31</sVol>
+                </EvalEOSRef>
+              </EquationOfState>
+            </CriticalEvaluation>
+          </VaporPBoilingTAzeotropTandP>
+        </PropertyGroup>
+      </Property-MethodID>
+      <PropPhaseID>
+        <ePropPhase>Liquid</ePropPhase>
+      </PropPhaseID>
+      <ePresentation>Direct value, X</ePresentation>
+    </Property>
+    <Property>
+      <nPropNumber>2</nPropNumber>
+      <Property-MethodID>
+        <PropertyGroup>
+          <VolumetricProp>
+            <ePropName>Mass density, kg/m3</ePropName>
+            <Prediction>
+              <ePredictionType>Group contribution</ePredictionType>
+              <sPredictionMethodName>GC-1</sPredictionMethodName>
+              <sPredictionMethodDescription>a fictitious group contribution</sPredictionMethodDescription>
+              <PredictionMethodRef>
+                <eType>book</eType>
+                <sAuthor>Roe, R.</sAuthor>
+                <yrPubYr>1999</yrPubYr>
+                <sTitle>Groups</sTitle>
+              </PredictionMethodRef>
+            </Prediction>
+          </VolumetricProp>
+        </PropertyGroup>
+      </Property-MethodID>
+      <PropPhaseID>
+        <ePropPhase>Liquid</ePropPhase>
+      </PropPhaseID>
+      <ePresentation>Direct value, X</ePresentation>
+    </Property>
+    <PhaseID>
+      <ePhase>Liquid</ePhase>
+    </PhaseID>
+    <PhaseID>
+      <ePhase>Gas</ePhase>
+    </PhaseID>
+    <Variable>
+      <nVarNumber>1</nVarNumber>
+      <VariableID>
+        <VariableType>
+          <eTemperature>Temperature, K</eTemperature>
+        </VariableType>
+      </VariableID>
+      <VarPhaseID>
+        <eVarPhase>Liquid</eVarPhase>
+      </VarPhaseID>
+    </Variable>
+    <NumValues>
+      <VariableValue>
+        <nVarNumber>1</nVarNumber>
+        <nVarValue>300</nVarValue>
+        <nVarDigits>3</nVarDigits>
+      </VariableValue>
+      <PropertyValue>
+        <nPropNumber>1</nPropNumber>
+        <nPropValue>3.5368</nPropValue>
+        <nPropDigits>5</nPropDigits>
+      </PropertyValue>
+      <PropertyValue>
+        <nPropNumber>2</nPropNumber>
+        <PropLimit>
+          <nPropUpperLimitValue>1000</nPropUpperLimitValue>
+          <nPropLimitDigits>4</nPropLimitDigits>
+        </PropLimit>
+      </PropertyValue>
+    </NumValues>
+    <NumValues>
+      <VariableValue>
+        <nVarNumber>1</nVarNumber>
+        <nVarValue>310</nVarValue>
+        <nVarDigits>3</nVarDigits>
+      </VariableValue>
+      <PropertyValue>
+        <nPropNumber>1</nPropNumber>
+        <PropLimit>
+          <nPropLowerLimitValue>6.2</nPropLowerLimitValue>
+          <nPropLimitDigits>2</nPropLimitDigits>
+        </PropLimit>
+      </PropertyValue>
+      <PropertyValue>
+        <nPropNumber>2</nPropNumber>
+        <nPropValue>993</nPropValue>
+        <nPropDigits>3</nPropDigits>
+      </PropertyValue>
+    </NumValues>
+  </PureOrMixtureData>
+  <PureOrMixtureData>
+    <nPureOrMixtureDataNumber>2</nPureOrMixtureDataNumber>
+    <Component>
+      <RegNum>
+        <nOrgNum>1</nOrgNum>
+      </RegNum>
+    </Component>
+    <eExpPurpose>Principal objective of the work</eExpPurpose>
+    <Property>
+      <nPropNumber>1</nPropNumber>
+      <Property-MethodID>
+        <PropertyGroup>
+          <VolumetricProp>
+            <ePropName>Mass density, kg/m3</ePropName>
+            <eMethodName>Pycnometric method</eMethodName>
+          </VolumetricProp>
+        </PropertyGroup>
+      </Property-MethodID>
+      <PropPhaseID>
+        <ePropPhase>Liquid</ePropPhase>
+      </PropPhaseID>
+      <ePresentation>Direct value, X</ePresentation>
+    </Property>
+    <PhaseID>
+      <ePhase>Liquid</ePhase>
+    </PhaseID>
+    <Variable>
+      <nVarNumber>1</nVarNumber>
+      <VariableID>
+        <VariableType>
+          <eTemperature>Temperature, K</eTemperature>
+        </VariableType>
+      </VariableID>
+      <VarPhaseID>
+        <eVarPhase>Liquid</eVarPhase>
+      </VarPhaseID>
+    </Variable>
+    <NumValues>
+      <VariableValue>
+        <nVarNumber>1</nVarNumber>
+        <nVarValue>300</nVarValue>
+        <nVarDigits>3</nVarDigits>
+      </VariableValue>
+      <PropertyValue>
+        <nPropNumber>1</nPropNumber>
+        <nPropValue>996.5</nPropValue>
+        <nPropDigits>4</nPropDigits>
+      </PropertyValue>
+    </NumValues>
+  </PureOrMixtureData>
+</DataReport>

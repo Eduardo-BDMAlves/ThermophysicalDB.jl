@@ -549,6 +549,8 @@ function ingest!(ds::Dataset, article::ParsedArticle, source::Integer, report::B
             end
             m.uncertainties === nothing ||
                 add_point_uncertainties!(ds, row, m.uncertainties, place)
+            m.limit == 0x00 ||
+                add_extra!(ds, :measurement, row, LIMIT_KEY, LIMIT_TEXTS[m.limit])
         end
         # what a property states once for all its points, such as the rms deviation from a curve
         for u in pe.uncertainties

@@ -340,6 +340,9 @@ counts thirty times a deviation of 1 % even with [`HuberLoss`](@ref). Two keywor
     fit. `missing_uncertainty` says what to do with a point that has no uncertainty:
     `:median` (default) gives it the median weight of its group, `:drop` leaves it out, and a
     number is the relative uncertainty to assume (`0.01` is 1 %).
+  - Only measured values enter a fit: `method_kind = :experimental` (default; a kind or a list of
+    the kinds of [`points`](@ref), or `nothing` for every kind) leaves out the values of a
+    critical evaluation or of a prediction, and a value given only as a limit is always left out.
 """
 function fit_data(
     source,
@@ -356,6 +359,7 @@ function fit_data(
     missing_uncertainty = :median,
     uncertainty_floor::Real = 1.0e-4,
     weight_ratio::Real = 100.0,
+    method_kind = :experimental,
     kwargs...,
 )
     disputed in (:keep, :drop) ||
@@ -370,6 +374,7 @@ function fit_data(
     uncertainty_floor > 0 || throw(ArgumentError("uncertainty_floor must be positive"))
     weight_ratio >= 1 || throw(ArgumentError("weight_ratio must be at least 1"))
     screening = OutlierResult[]
+    source = experimental_values(source, method_kind)
     states = takes_states(model) ? collect(FIT_STATE_COLUMNS) : false
     d = if outliers === nothing
         plotdata(source; kwargs..., states, state_units = nothing)

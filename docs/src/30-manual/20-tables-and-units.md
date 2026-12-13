@@ -122,6 +122,14 @@ table(v; temperature_unit = u"°F", pressure_unit = u"psi")     # Unitful quanti
 
 A temperature scale with an offset is converted as ``y = a x + b`` with exact constants (``-273.15`` for degC, ``5/9`` and ``45967/180`` for degF), and every other temperature or pressure unit, however prefixed or composed (`"mK"`, `"mbar"`, `"N/m2"`, `"lbf/in2"`), is a change of scale. `pressure_unit` cannot be combined with `units = :si`.
 
+The state columns of `states = true` (`mass_density`, `molar_volume`, ...) take other units the same way, by name, with `state_units`; with `quantities` they are quantities in their unit, and [`column_unit`](@ref) gives the unit of any column of the table as text:
+
+```julia
+t = table(v; states = true, quantities = Unitful,
+          state_units = (; mass_density = "g/cm3", molar_volume = u"cm^3/mol"))
+column_unit(t, :mass_density)   # "g/cm3"
+```
+
 ## Who converts: this package or yours
 
 When you give a unit object of Unitful (or another package), the package asks it for its text, for example `"mW m^-1 K^-1"`, and reads it with the exact parser. If every symbol is known, the conversion is done here with rational arithmetic, in one pass over the column, and your package only receives the converted numbers with the unit attached. If a symbol is not known (`erg`, `dyn`, ...), your package computes the factor or converts the numbers itself, and the result is as exact as that package is. DynamicQuantities and FlexUnits store quantities in SI and do not keep the written unit, so they always take the second path.
