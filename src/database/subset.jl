@@ -151,6 +151,8 @@ function subset_dataset(ds::Dataset, keep::Keep)
         rf.pages[ridx],
         rf.authors[ridx],
         rf.source[ridx],
+        rf.version_major[ridx],
+        rf.version_minor[ridx],
         index,
         WorkKeys(),
     )

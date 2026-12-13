@@ -122,6 +122,38 @@ add_reference_data!(db;
 - Functions that join the points of several databases (export, outliers, references) work on one database for now: select with `parts(view)`, or open the archive alone.
 - **Saved with an earlier version of the package.** A saved database records the schema version of its tables. One saved with an earlier version is read and brought to the current schema in memory when it is opened (the columns and tables it did not have start empty; state variables stored as conditions move to the table of states); the file on disk is left as it is, and is written in the current version the next time you call [`save_database`](@ref). The cache of the archive is never migrated: when its version differs it is rebuilt from the archive and replaced. A database of a version that the package cannot read is refused with a message that names both versions.
 
+## [ThermoML files](@id thermoml_files)
+
+Articles published after the archive, or sent by a colleague, often come as ThermoML files: the XML of the standard (TRC publishes one for each article it curates), the JSON of an article as in the archive, or the `.thermoml.json` of [`export_points`](@ref). [`read_thermoml`](@ref) reads a file, or every such file of a folder and its subfolders, into a new dataset, with the parser of the archive, so what the archive keeps is kept:
+
+```julia
+ds = read_thermoml("downloads/10.1016_j.jct.2024.107321.xml")
+points(ds; property = "density")
+```
+
+[`add_thermoml!`](@ref) puts the articles of the files in a database of your own, one reference per article with its experiments and points. An article whose DOI the database already has is refused, unless `on_conflict = :merge` (join its experiments to the reference) or `:skip`; `confirm = false` says what would be added without adding it:
+
+```julia
+add_thermoml!(db, "downloads"; database = "my_lab", confirm = false)   # what would be added
+add_thermoml!(db, "downloads"; database = "my_lab")
+save_database(db, "my_lab")
+```
+
+Reading does not stop at a file that breaks the schema: what the schema does not allow is counted and summarized in a warning, and a file that cannot be read is skipped with a warning. [`check_thermoml`](@ref) gives the details, one [`ThermoMLCheck`](@ref) per article:
+
+- **the structure of the schema**, which the package carries in a table made from ThermoML.xsd 4.0 (the elements each element allows, which repeat, which are numbers, which are required and the values each enumeration accepts): an element the schema does not have, a value that is not a number, a value outside its enumeration, an element repeated where one is allowed, a required element that is missing ([`ThermoMLIssue`](@ref));
+- **what the package reads and does not keep**: the article is read and written back as ThermoML, and every element that comes out fewer times than it went in is listed with how many were lost;
+- **the full validation** of the XML by `xmllint`, when it is installed and you give the schema (`schema = "ThermoML.xsd"`; NIST distributes it with the archive, the package does not).
+
+```julia
+checks = check_thermoml("downloads"; schema = "ThermoML.xsd")
+filter(c -> !isempty(c.not_kept), checks)
+```
+
+What a ThermoML file holds and the package does not keep yet: reactions (`ReactionData`), the auxiliary substances of an experiment, the solvent of a constraint or a variable, properties that were evaluated or predicted rather than measured (`CriticalEvaluation`, `Prediction`), the blocks an equation takes its quantities from when they are other blocks, the attributes of a substance of several components, the samples of its parts, and the organization that numbered the compounds. The tests of the package read synthetic documents that together hold every element of the schema, so this list is checked at each release.
+
+The archive has some values that ThermoML.xsd does not accept where they stand: phases newer than the schema (`"Metastable liquid"`) and methods of one property group used in another. They are read and kept as they are. The ThermoML export writes nothing the schema refuses: such a phase becomes the phase it is a case of (`"Liquid"`), with the value as read as the description of the phase, and such a method becomes free text (`sMethodName`); anything else is left out, and a warning counts both.
+
 ## Removing and emptying a database
 
 [`remove_database!`](@ref) takes a database of your own out of the session and out of `databases_dir()`, and [`clear_database!`](@ref) keeps the database and empties it.

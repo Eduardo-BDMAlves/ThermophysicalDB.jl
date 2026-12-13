@@ -23,10 +23,14 @@ end
 jitems(::Nothing) = ()
 jitems(x::AbstractVector) = x
 jitems(x::AbstractDict) = (x,)
+jitems(x::Union{AbstractString,Real}) = (x,)   # a repeatable value that occurs once
 jitems(x) = ()
 
+# A text, or the first of a list: the schema lets some texts repeat (`urlMathSource` and the
+# method of a property, for example) where the archive writes one.
 function jstr(obj, key::AbstractString)::String
     v = jfield(obj, key)
+    v isa AbstractVector && (v = isempty(v) ? nothing : first(v))
     return v isa AbstractString ? String(v) : ""
 end
 
@@ -38,8 +42,9 @@ function jnum(obj, key::AbstractString)::Float64
     return NaN
 end
 
-function jint(obj, key::AbstractString)::Int
-    v = jfield(obj, key)
+jint(obj, key::AbstractString) = jint_value(jfield(obj, key))
+
+function jint_value(v)::Int
     v isa Bool && return 0
     v isa Integer && return Int(v)
     v isa Real && return isfinite(v) ? round(Int, v) : 0
@@ -51,14 +56,18 @@ function jstrings(x)::Vector{String}
     return String[String(s) for s in jitems(x) if s isa AbstractString]
 end
 
+first_string(x) = (s = jstrings(x); isempty(s) ? "" : s[1])
+
 # `{"RegNum": {"nOrgNum": 3}}` -> 3 (0 when absent)
 jorgnum(obj) = jint(jfield(obj, "RegNum"), "nOrgNum")
 
-# The one non-metadata entry of an object such as {"eTemperature": "...", "tml_elements": [...]}
+# The one non-metadata entry of an object such as {"eTemperature": "...", "tml_elements": [...]}.
+# A `RegNum` is never that entry: some archive files put the component of a property inside its
+# `PropertyGroup`, next to the group (a position the schema does not allow).
 function only_entry(obj)
     obj isa AbstractDict || return (nothing, nothing)
     for (key, value) in pairs(obj)
-        key == "tml_elements" || return (key, value)
+        (key == "tml_elements" || key == "RegNum") || return (key, value)
     end
     return (nothing, nothing)
 end
@@ -149,9 +158,11 @@ function condition_spec(type_obj, id_obj, phase::String, phase_org, orgnums, kin
     label = isempty(text) ? "unrecognised condition" : text
     group = key === nothing ? "" : String(key)
     org = jorgnum(id_obj)
-    if key == "eTemperature" && text == "Temperature, K"
+    # a pressure or temperature of one component (a partial pressure) is not the state of
+    # the system: it stays a condition, with its component
+    if key == "eTemperature" && text == "Temperature, K" && org == 0
         return ConditionSpec(:temperature, 0, group, label, phase, 0, phase_org)
-    elseif key == "ePressure" && text == "Pressure, kPa"
+    elseif key == "ePressure" && text == "Pressure, kPa" && org == 0
         return ConditionSpec(:pressure, 0, group, label, phase, 0, phase_org)
     elseif key == "eComponentComposition"
         slot = something(findfirst(==(org), orgnums), 0)
@@ -243,6 +254,8 @@ function property_extras(p, names)
     extras = ExtraPairs()
     method_id = jfield(p, "Property-MethodID")
     component = jorgnum(method_id)
+    # the misplaced `PropertyGroup/RegNum` of some archive files says the same
+    component == 0 && (component = jorgnum(jfield(method_id, "PropertyGroup")))
     component > 0 &&
         push!(extras, "property_component" => get(names, component, "component $component"))
     solvent = String[
@@ -266,11 +279,13 @@ function property_extras(p, names)
         isempty(detail) || push!(extras, key * "_detail" => detail)
         isempty(bio) || push!(extras, key * "_bio" => bio)
     end
-    for (key, source) in (
-        "reference_temperature_K" => jnum(p, "nRefTemp"),
-        "reference_pressure_kPa" => jnum(p, "nRefPressure"),
-    )
-        isnan(source) || push!(extras, key => source)
+    for (key, tag) in
+        ("reference_temperature" => "nRefTemp", "reference_pressure" => "nRefPressure")
+        x = jnum(p, tag)
+        isnan(x) && continue
+        push!(extras, key * (tag == "nRefTemp" ? "_K" : "_kPa") => x)
+        digits = digits_code(p, tag * "Digits")
+        digits == NO_DIGITS || push!(extras, key * "_digits" => Float64(digits))
     end
     return extras
 end
@@ -313,7 +328,7 @@ function parse_property(p, names)::Union{Nothing,ParsedProperty}
         String(group_key),
         method,
         method_text && !isempty(method),
-        jstr(jfield(p, "PropPhaseID"), "ePropPhase"),
+        jstr(first_item(jfield(p, "PropPhaseID")), "ePropPhase"),
         jnum(uncertainty, "nCombUncertLevOfConfid") / 100,
         jnum(uncertainty, "nCombCoverageFactor"),
         jstr(uncertainty, "eCombUncertEvalMethod"),
@@ -321,7 +336,7 @@ function parse_property(p, names)::Union{Nothing,ParsedProperty}
         jnum(uncertainty, "nCombUncertAssessNum"),
         extras,
         orgs_of(jfield(p, "Solvent")),
-        orgs_of(jfield(p, "PropPhaseID")),
+        orgs_of(first_item(jfield(p, "PropPhaseID"))),
         orgs_of(jfield(p, "RefPhaseID")),
         uncertainty_definitions(p, "Prop"),
     )
@@ -577,8 +592,9 @@ function parse_equations(pm)::Vector{ParsedEquation}
     targets = equation_targets(pm)
     out = ParsedEquation[]
     for q in list
-        standard_name = jstr(q, "eEqName")
-        name = isempty(standard_name) ? jstr(q, "sEqName") : standard_name
+        # the schema repeats both names; the first is the name of the equation
+        standard_name = first_string(jfield(q, "eEqName"))
+        name = isempty(standard_name) ? first_string(jfield(q, "sEqName")) : standard_name
         isempty(name) && continue
         terms = ParsedEquationTerm[]
         for (role, element, number_key, infix) in EQUATION_ELEMENTS
@@ -727,9 +743,83 @@ function parse_article_unchecked(path::String, bytes)::ParsedArticle
     root = JSON.parse(bytes)
     root isa AbstractDict ||
         throw(ArgumentError("the top level of the file is not an object"))
+    return parse_article_tree(path, root)
+end
+
+# The name of a file without its folder and its extension: the archive names its files by DOI.
+function doi_of_path(path::AbstractString)
+    name = String(path)::String
+    for suffix in (".json", ".xml")
+        endswith(lowercase(name), suffix) && return name[1:(end-length(suffix))]
+    end
+    return name
+end
+
+# One article from its tree (the JSON of the archive, or an XML document made into the same
+# tree by `thermoml_xml_tree`).
+# ThermoML 4 lets a document name a compound by `nCompIndex` wherever it can name it by
+# `RegNum`; the reader knows `RegNum` only, so every `nCompIndex` that stands for a compound is
+# turned into the `RegNum` of that compound (a compound with no `nOrgNum` gets one). The tree
+# is changed in place; `ComponentSample` and the parts of a `MulticomponentSubstance` keep
+# their indices, which are read where they are.
+function link_compound_indices!(root::AbstractDict)
+    compounds = collect(jitems(jfield(root, "Compound")))
+    any(c -> c isa AbstractDict && haskey(c, "nCompIndex"), compounds) || return root
+    next = maximum((jorgnum(c) for c in compounds); init = 0)
+    by_index = Dict{Int,Int}()
+    for c in compounds
+        c isa AbstractDict || continue
+        index = jint(c, "nCompIndex")
+        index == 0 && continue
+        org = jorgnum(c)
+        if org == 0
+            org = (next += 1)
+            regnum = jfield(c, "RegNum")
+            if regnum isa AbstractDict
+                regnum["nOrgNum"] = org
+            else
+                c["RegNum"] = Dict{String,Any}("nOrgNum" => org)
+            end
+        end
+        by_index[index] = org
+    end
+    for (key, value) in root
+        key == "Compound" && continue
+        link_indices!(value, by_index)
+    end
+    return root
+end
+
+function link_indices!(x, by_index::Dict{Int,Int})
+    if x isa AbstractVector
+        foreach(v -> link_indices!(v, by_index), x)
+    elseif x isa AbstractDict
+        if haskey(x, "nCompIndex")
+            # a list of solvents can mix both ways of naming a compound
+            linked = Any[
+                Dict{String,Any}("nOrgNum" => get(by_index, jint_value(i), 0)) for
+                i in jitems(x["nCompIndex"])
+            ]
+            if all(r -> r["nOrgNum"] != 0, linked)
+                delete!(x, "nCompIndex")
+                old = collect(Any, jitems(get(x, "RegNum", nothing)))
+                regnums = vcat(old, linked)
+                x["RegNum"] = length(regnums) == 1 ? only(regnums) : regnums
+            end
+        end
+        for (key, value) in x
+            (key == "ComponentSample" || key == "MulticomponentSubstance") && continue
+            link_indices!(value, by_index)
+        end
+    end
+    return nothing
+end
+
+function parse_article_tree(path::String, root::AbstractDict)::ParsedArticle
+    link_compound_indices!(root)
     citation = jfield(root, "Citation")
     doi = jstr(citation, "sDOI")
-    isempty(doi) && (doi = String(chopsuffix(path, ".json")))   # files are named by DOI
+    isempty(doi) && (doi = doi_of_path(path))   # files are named by DOI
     extras = ExtraPairs()
     keywords = jstrings(jfield(citation, "sKeyword"))
     isempty(keywords) || push!(extras, "keywords" => join(keywords, "; "))
@@ -786,6 +876,10 @@ function parse_article_unchecked(path::String, bytes)::ParsedArticle
         jstr(citation, "sVol"),
         jstr(citation, "sPage"),
         jstrings(jfield(citation, "sAuthor")),
+        (
+            jint(jfield(root, "Version"), "nVersionMajor"),
+            jint(jfield(root, "Version"), "nVersionMinor"),
+        ),
         extras,
         compounds,
         experiments,
@@ -805,6 +899,20 @@ processing of the other 11,922. Safe to call from several threads.
 function parse_article(path::AbstractString, bytes::AbstractVector{UInt8})::ParsedArticle
     try
         return parse_article_unchecked(String(path), bytes)
+    catch err
+        err isa InterruptException && rethrow()
+        return failed_article(path, sprint(showerror, err))
+    end
+end
+
+"""
+    parse_article(path, tree::AbstractDict) -> ParsedArticle
+
+Parse one article from its tree (see [`thermoml_xml_tree`](@ref)). Never throws, as above.
+"""
+function parse_article(path::AbstractString, tree::AbstractDict)::ParsedArticle
+    try
+        return parse_article_tree(String(path), tree)
     catch err
         err isa InterruptException && rethrow()
         return failed_article(path, sprint(showerror, err))

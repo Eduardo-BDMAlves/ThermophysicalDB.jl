@@ -42,6 +42,12 @@ mutable struct ThermomlContext
     uncertainty_terms::Dict{Tuple{UInt8,Int32},Vector{Int32}}   # by (scope, row)
     shared_terms::Int          # uncertainties of whole experiments, which have no element
     written_terms::Set{Int32}
+    # the samples of each reference that is written, and how many experiments it has: an
+    # article written whole lists the compounds of its samples that no written block uses
+    reference_samples::Dict{Int32,Vector{Int32}}
+    reference_experiments::Dict{Int32,Int}
+    values_mapped::Int    # enumerated values the schema refuses, written another way
+    values_dropped::Int   # and left out (see `conform_to_schema!`)
 end
 
 function ThermomlContext(view::DataView)
@@ -52,7 +58,7 @@ function ThermomlContext(view::DataView)
     wanted_row = falses(length(m))
     selected_row = falses(length(m))
     wanted_sample = falses(length(ds.samples))
-    seen = Set{NTuple{4,Int32}}()
+    seen = Set{NTuple{5,Int32}}()
     for r in view.rows
         selected_row[r] = true
         e = m.experiment[r]
@@ -64,8 +70,15 @@ function ThermomlContext(view::DataView)
                 s == NO_ID || (wanted_sample[s] = true)
             end
         end
-        key = (e, m.property[r], m.method[r], m.phase[r])
-        key in seen || (push!(seen, key); wanted_row[r] = true)
+        # the extras of one point of each block are enough (those of a property are stored
+        # once for its block); a point outside any block (data of the user) has its own
+        b = m.block[r]
+        if b == NO_ID
+            wanted_row[r] = true
+        else
+            key = (e, m.property[r], m.method[r], m.phase[r], b)
+            key in seen || (push!(seen, key); wanted_row[r] = true)
+        end
     end
 
     context = ThermomlContext(
@@ -82,7 +95,24 @@ function ThermomlContext(view::DataView)
         phase_meanings(view),
         exported_terms(ds, selected_row, wanted_experiment)...,
         Set{Int32}(),
+        Dict{Int32,Vector{Int32}}(),
+        Dict{Int32,Int}(),
+        0,
+        0,
     )
+    for e in eachindex(ex.reference)
+        r = ex.reference[e]
+        wanted_reference[r] && (
+            context.reference_experiments[r] =
+                get(context.reference_experiments, r, 0) + 1
+        )
+    end
+    st = ds.samples
+    for s in eachindex(st.reference)
+        wanted_reference[st.reference[s]] || continue
+        push!(get!(Vector{Int32}, context.reference_samples, st.reference[s]), Int32(s))
+        wanted_sample[s] = true
+    end
     cd = ds.conditions
     for i in eachindex(cd.row)
         row = cd.row[i]
@@ -187,9 +217,10 @@ function thermoml_citation(context::ThermomlContext, ref::Int32)
     text(tag) = extra_string(extras, "citation:" * tag)
     put!(name, value) = isempty(value) || add!(citation, name, value)
     # the TRC reference id needs all four parts in the schema; an incomplete one is left out
+    # (a paper of one author has an empty `sAuthor2`, which the schema accepts)
     trc_parts =
         [text("TRCRefID:" * tag) for tag in ("yrYrPub", "sAuthor1", "sAuthor2", "nAuthorn")]
-    if all(!isempty, trc_parts)
+    if !isempty(trc_parts[1]) && !isempty(trc_parts[2]) && !isempty(trc_parts[4])
         year, author1, author2, count = trc_parts
         add!(
             citation,
@@ -252,7 +283,8 @@ function method_lists!(
     text::String,
 )
     isempty(names) || add!(o, enum_name, Any[n for n in names])
-    isempty(text) || add!(o, text_name, Any[text])
+    # several texts are kept joined by "; " (see the parser)
+    isempty(text) || add!(o, text_name, Any[String(t) for t in split(text, "; ")])
     return o
 end
 
@@ -333,19 +365,16 @@ function thermoml_purity_step(context::ThermomlContext, i::Integer)
         add!(step, name * "Digits", digits_or_derived!(context, stored, percent))
         return nothing
     end
-    # the stored count belongs to the first purity the step states (mass, mole, volume,
-    # unspecified, as the parser reads them); the schema lists mole before mass
-    stated = (ps.mass[i], ps.mole[i], ps.volume[i], ps.unknown[i])
-    first_stated = something(findfirst(!isnan, stated), 0)
-    kept(kind) = kind == first_stated ? ps.digits[i] : NO_DIGITS
-    put!("nPurityMol", ps.mole[i], kept(2))
-    put!("nPurityMass", ps.mass[i], kept(1))
-    put!("nPurityVol", ps.volume[i], kept(3))
-    put!("nUnknownPerCent", ps.unknown[i], kept(4))
-    put!("nWaterMassPerCent", ps.water_mass[i], NO_DIGITS)
-    put!("nWaterMolPerCent", ps.water_mole[i], NO_DIGITS)
-    put!("nHalideMolPerCent", ps.halide_mole[i], NO_DIGITS)
-    put!("nHalideMassPerCent", ps.halide_mass[i], NO_DIGITS)
+    # the digits are in the order of `PURITY_DIGIT_FIELDS`; the schema lists mole before mass
+    d = ps.digits
+    put!("nPurityMol", ps.mole[i], d[2][i])
+    put!("nPurityMass", ps.mass[i], d[1][i])
+    put!("nPurityVol", ps.volume[i], d[3][i])
+    put!("nUnknownPerCent", ps.unknown[i], d[4][i])
+    put!("nWaterMassPerCent", ps.water_mass[i], d[5][i])
+    put!("nWaterMolPerCent", ps.water_mole[i], d[6][i])
+    put!("nHalideMolPerCent", ps.halide_mole[i], d[8][i])
+    put!("nHalideMassPerCent", ps.halide_mass[i], d[7][i])
     analysis = pool_strings(ds.analyses, ps.analysis[i])
     analysis_text = pool_string(ds.extra_texts, ps.analysis_text[i])
     method_lists!(step, "eAnalMeth", "sAnalMeth", analysis, analysis_text)
@@ -377,6 +406,47 @@ end
 # ----------------------------------------------------------------------------------
 
 "One ThermoML `Property` of an experiment: the identifying key and what the block needs."
+# The extras of a point that describe its property rather than the point (`property_extras`
+# and `property_extras_with_ids` of the parser): two points that differ in one of them belong
+# to two properties of the block (the mole fraction of component 1 and of component 2 in one
+# phase, for example).
+const PROPERTY_EXTRA_KEYS = (
+    "property_component",
+    "property_name",
+    "presentation",
+    "solvent",
+    "solvent_ids",
+    "standard_state",
+    "reference_state",
+    "reference_phase",
+    "reference_phase_ids",
+    "reference_phase_detail",
+    "reference_phase_bio",
+    "reference_temperature_K",
+    "reference_temperature_digits",
+    "reference_pressure_kPa",
+    "reference_pressure_digits",
+    "phase_ids",
+    "phase_detail",
+    "phase_bio",
+    "uncertainty_evaluation_text",
+    "uncertainty_method",
+    "uncertainty_evaluator",
+    "uncertainty_level",
+    "uncertainty_coverage",
+    "uncertainty_assessment",
+)
+
+function property_signature(extras::Union{Nothing,ExtraPairs})
+    extras === nothing && return ""
+    io = IOBuffer()
+    for key in PROPERTY_EXTRA_KEYS
+        value = extra_value(extras, key)
+        value === nothing || print(io, key, '=', value, '\x1f')
+    end
+    return String(take!(io))
+end
+
 struct PropertyVariant
     property::Int32
     method::Int32
@@ -506,14 +576,14 @@ function thermoml_property(
     add!(p, "ePresentation", isempty(presentation) ? "Direct value, X" : presentation)
     reference_state = extra_string(extras, "reference_state")
     isempty(reference_state) || add!(p, "eRefStateType", reference_state)
-    for (key, name) in (
-        ("reference_temperature_K", "nRefTemp"),
-        ("reference_pressure_kPa", "nRefPressure"),
-    )
-        x = extra_value(extras, key)
+    for (key, name) in
+        (("reference_temperature", "nRefTemp"), ("reference_pressure", "nRefPressure"))
+        x = extra_value(extras, key * (name == "nRefTemp" ? "_K" : "_kPa"))
         if x isa Float64
             add!(p, name, x)
-            add!(p, name * "Digits", digits_or_derived!(context, NO_DIGITS, x))
+            d = extra_value(extras, key * "_digits")
+            stored = d isa Float64 ? UInt8(d) : NO_DIGITS
+            add!(p, name * "Digits", digits_or_derived!(context, stored, x))
         end
     end
     reference_phase = extra_string(extras, "reference_phase")
@@ -535,7 +605,22 @@ function thermoml_property(
     unc_method = pool_string(ds.unc_methods, variant.unc_method)
     column = assessment_number(ds.measurements.assessment[variant.row])
     u = nothing
-    if isempty(unc_method)
+    defined = extra_string(extras, "uncertainty_method")
+    if isempty(unc_method) && !isempty(defined)
+        # a combined uncertainty that none of the points has (see the parser)
+        number = extra_value(extras, "uncertainty_assessment")
+        u = JObject("nCombUncertAssessNum" => number isa Float64 ? round(Int, number) : 1)
+        evaluator = extra_string(extras, "uncertainty_evaluator")
+        isempty(evaluator) || add!(u, "sCombUncertEvaluator", evaluator)
+        add!(u, "eCombUncertEvalMethod", defined)
+        text = extra_string(extras, "uncertainty_evaluation_text")
+        isempty(text) || add!(u, "sCombUncertEvalMethod", text)
+        k = extra_value(extras, "uncertainty_coverage")
+        k isa Float64 && add!(u, "nCombCoverageFactor", k)
+        level = extra_value(extras, "uncertainty_level")
+        level isa Float64 &&
+            add!(u, "nCombUncertLevOfConfid", round(100 * level; sigdigits = 12))
+    elseif isempty(unc_method)
         # the schema ties the level of confidence and the coverage factor to the method
         isnan(variant.level) && isnan(variant.coverage) ||
             (context.levels_without_method += 1)
@@ -781,13 +866,28 @@ function thermoml_experiment(
         isempty(value) || add!(block, name, value)
     end
 
-    # properties: one per (property, method, phase), split further when the evaluation of
-    # the uncertainty differs between the points
+    # properties: one per (property, method, phase, what the source said of the property:
+    # its component, solvent, presentation, ...), split further when the evaluation of the
+    # uncertainty differs between the points
     variants = PropertyVariant[]
-    by_key = Dict{NTuple{3,Int32},Vector{Int}}()
+    by_key = Dict{NTuple{4,Int32},Vector{Int}}()
+    signatures = Dict{String,Int32}()
+    signature_id(extras) =
+        get!(signatures, property_signature(extras), Int32(length(signatures) + 1))
+    block_signature = Dict{Int32,Int32}()   # the extras of a block are on one of its points
+    for r in rs
+        b = m.block[r]
+        (b == NO_ID || haskey(block_signature, b)) && continue
+        own = get(context.row_extras, r, nothing)
+        own === nothing || (block_signature[b] = signature_id(own))
+    end
     variant_of_row = Vector{Int}(undef, length(rs))
     for (j, r) in enumerate(rs)
-        key = (m.property[r], m.method[r], m.phase[r])
+        b = m.block[r]
+        sig =
+            b == NO_ID ? signature_id(get(context.row_extras, r, nothing)) :
+            get(() -> signature_id(nothing), block_signature, b)
+        key = (m.property[r], m.method[r], m.phase[r], sig)
         list = get!(Vector{Int}, by_key, key)
         has_unc = !isnan(m.unc[r])
         found = 0
@@ -1314,6 +1414,19 @@ function thermoml_article(context::ThermomlContext, ref::Int32, rows::AbstractVe
             s in list || push!(list, s)
         end
     end
+    # the whole article: also the compounds of its samples that no block uses (a compound
+    # of a reaction, or one the source listed and did not measure)
+    if length(order) == get(context.reference_experiments, ref, -1)
+        for s in get(context.reference_samples, ref, Int32[])
+            c = ds.samples.compound[s]
+            if !haskey(local_number, c)
+                push!(compound_order, c)
+                local_number[c] = length(compound_order)
+            end
+            list = get!(Vector{Int32}, samples_of, c)
+            s in list || push!(list, s)
+        end
+    end
     kinds = compound_kind_rows(ds)
     # the parts of a mixture of fixed composition are compounds of the article too
     k = 1
@@ -1367,6 +1480,11 @@ function thermoml_article(context::ThermomlContext, ref::Int32, rows::AbstractVe
         thermoml_experiment(context, e, by_experiment[e], k, local_number) for
         (k, e) in enumerate(order)
     ]
+    # the version of the file the reference was read from, else the one the export follows
+    rf = ds.references
+    version =
+        (ref != NO_ID && rf.version_major[ref] > 0) ?
+        (rf.version_major[ref], rf.version_minor[ref]) : THERMOML_VERSION
     article = JObject(
         "Version" => JObject(
             "nVersionMajor" => THERMOML_VERSION[1],
@@ -1376,7 +1494,7 @@ function thermoml_article(context::ThermomlContext, ref::Int32, rows::AbstractVe
     )
     add!(article, "Compound", compounds)
     add!(article, "PureOrMixtureData", blocks)
-    return article
+    return conform_to_schema!(context, article)
 end
 
 function articles_of(view::DataView)
@@ -1428,6 +1546,16 @@ function warn_thermoml(context::ThermomlContext)
         "ThermoML export: some state variables were left out, because the schema has no " *
         "element for them (only densities, volumes and the molar entropy)",
         states = context.states_not_exported,
+    )
+    context.values_mapped > 0 && @warn(
+        "ThermoML export: some values that ThermoML.xsd does not accept where they stand " *
+        "(phases newer than the schema, a method of another property group) were written " *
+        "as the description of the phase or as free text",
+        values = context.values_mapped,
+    )
+    context.values_dropped > 0 && @warn(
+        "ThermoML export: some values that ThermoML.xsd does not accept were left out",
+        values = context.values_dropped,
     )
     context.levels_without_method > 0 && @warn(
         "ThermoML export: the level of confidence or the coverage factor of some " *

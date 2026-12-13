@@ -5,7 +5,7 @@
 # confusing way: a different `SCHEMA_VERSION` simply triggers a rebuild. Lookup
 # dictionaries are not stored; they are rebuilt from the columns on load.
 
-const SCHEMA_VERSION = 10
+const SCHEMA_VERSION = 11
 const POOL_NAMES = (
     :sources,
     :groups,
@@ -165,7 +165,7 @@ function restore_dataset(source; lazy_path::AbstractString = "")
         # an earlier database of the user: read whole (the migration needs the conditions),
         # then brought to the current schema
         ds = read_dataset_columns(migration_source(source, version), "", lazy_path)
-        migrate_states!(ds)
+        version < 10 && migrate_states!(ds)
         validate(ds)
         return ds
     end

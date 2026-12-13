@@ -470,19 +470,36 @@ robust_threshold(o::RobustOptions) =
     o.loss === :cauchy ? 2.385 : o.loss === :tukey ? 4.685 : 1.345
 
 """
-    SaturationOptions(; enabled, initial_weight, weight_ratio, extra_iterations)
+    SaturationOptions(; enabled, initial_weight, weight_ratio, extra_iterations, retry, retry_threshold)
 
 Vapor pressures and saturated densities in [`fit_helmholtz`](@ref): `enabled = false` leaves those rows
 out. They come in after the other rows have converged, with a weight that starts at `initial_weight` and is
 multiplied by `weight_ratio` each iteration up to 1 (a continuation, because the rows are strongly nonlinear
 in the coefficients), and the budget grows by `extra_iterations`.
+
+The continuation can still end on a poor solution: the saturation line of the equation jumps between
+solutions for small changes of the coefficients, and a change of rounding (another processor, another BLAS
+kernel) is enough to land on one where the rest of the data is far worse. With `retry = true`, the
+reduced chi-square of the rows that are not saturation rows is compared before the saturation rows come in
+and at the end; when it grew by more than `retry_threshold` times (against at least 1, the uncertainty of the
+data), the fit is made again with a gentler continuation (`initial_weight / 10`, `sqrt(weight_ratio)`, twice
+the `extra_iterations`), the one of lower training cost is kept and a warning says so.
 """
 Base.@kwdef struct SaturationOptions <: AbstractFitOptions
     enabled::Bool = true
     initial_weight::Float64 = 1.0e-3
-    weight_ratio::Float64 = 10.0
+    weight_ratio::Float64 = 3.0
     extra_iterations::Int = 30
-    function SaturationOptions(enabled, initial_weight, weight_ratio, extra_iterations)
+    retry::Bool = true
+    retry_threshold::Float64 = 10.0
+    function SaturationOptions(
+        enabled,
+        initial_weight,
+        weight_ratio,
+        extra_iterations,
+        retry,
+        retry_threshold,
+    )
         0 < initial_weight <= 1 ||
             throw(ArgumentError("`initial_weight` of SaturationOptions is in (0, 1]"))
         weight_ratio > 1 ||
@@ -493,7 +510,16 @@ Base.@kwdef struct SaturationOptions <: AbstractFitOptions
             extra_iterations;
             strict = false,
         )
-        return new(enabled, initial_weight, weight_ratio, extra_iterations)
+        retry_threshold > 1 ||
+            throw(ArgumentError("`retry_threshold` of SaturationOptions must exceed 1"))
+        return new(
+            enabled,
+            initial_weight,
+            weight_ratio,
+            extra_iterations,
+            retry,
+            retry_threshold,
+        )
     end
 end
 

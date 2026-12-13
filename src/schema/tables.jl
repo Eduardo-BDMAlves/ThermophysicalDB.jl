@@ -44,7 +44,9 @@ WorkKeys() = WorkKeys(Union{Nothing,WorkKey}[], ReentrantLock())
 """
     ReferenceTable()
 
-One row per publication. Rows are deduplicated by DOI when a DOI is known.
+One row per publication. Rows are deduplicated by DOI when a DOI is known. `version_major` and
+`version_minor` are the version of the ThermoML file the reference was read from (0 and 0
+when it was not read from one).
 """
 struct ReferenceTable
     doi::Vector{String}
@@ -55,6 +57,8 @@ struct ReferenceTable
     pages::Vector{String}
     authors::Vector{Vector{String}}
     source::Vector{Int32}
+    version_major::Vector{Int16}
+    version_minor::Vector{Int16}
     index::Dict{String,Int32}
     works::WorkKeys
 end
@@ -69,6 +73,8 @@ function ReferenceTable()
         String[],
         Vector{String}[],
         Int32[],
+        Int16[],
+        Int16[],
         Dict{String,Int32}(),
         WorkKeys(),
     )
@@ -86,6 +92,7 @@ function add_reference!(
     pages::AbstractString = "",
     authors::AbstractVector{<:AbstractString} = String[],
     source::Integer = NO_ID,
+    version::Tuple{Integer,Integer} = (0, 0),
 )
     if !isempty(doi)
         existing = get(t.index, doi, NO_ID)
@@ -99,6 +106,8 @@ function add_reference!(
     push!(t.pages, pages)
     push!(t.authors, String.(authors))
     push!(t.source, Int32(source))
+    push!(t.version_major, Int16(version[1]))
+    push!(t.version_minor, Int16(version[2]))
     id = Int32(length(t.doi))
     isempty(doi) || (t.index[String(doi)] = id)
     return id
@@ -534,8 +543,9 @@ One row per purification step of a sample (`purity` element of a ThermoML `Sampl
 Amounts are fractions (the archive gives per cent): `mass`, `mole`, `volume` and `unknown`
 are the purity on that basis (`NaN` when the step does not state it; `unknown` is a purity
 with no stated basis), `water_mass`/`water_mole` and `halide_mass`/`halide_mole` the water
-and halide contents. `digits` is the number of significant digits of the stated purity
-([`NO_DIGITS`](@ref) when not given). `analysis` and `purification` list the methods
+and halide contents. `digits` holds the number of significant digits of each of these eight
+amounts, in the order of `PURITY_DIGIT_FIELDS` ([`NO_DIGITS`](@ref) when not given);
+[`stated_digits`](@ref) gives those of the stated purity. `analysis` and `purification` list the methods
 (pools `analyses` and `purifications`); `analysis_text` and `purification_text` are the
 free-text descriptions (pool `extra_texts`).
 """
@@ -546,7 +556,7 @@ struct PurityStepTable
     mole::Vector{Float64}
     volume::Vector{Float64}
     unknown::Vector{Float64}
-    digits::Vector{UInt8}
+    digits::NTuple{8,Vector{UInt8}}
     water_mass::Vector{Float64}
     water_mole::Vector{Float64}
     halide_mass::Vector{Float64}
@@ -565,7 +575,7 @@ function PurityStepTable()
         Float64[],
         Float64[],
         Float64[],
-        UInt8[],
+        ntuple(_ -> UInt8[], 8),
         Float64[],
         Float64[],
         Float64[],
@@ -579,6 +589,23 @@ end
 
 Base.length(t::PurityStepTable) = length(t.sample)
 
+"The amounts of a purity step whose significant digits `PurityStepTable.digits` holds, in order."
+const PURITY_DIGIT_FIELDS =
+    (:mass, :mole, :volume, :unknown, :water_mass, :water_mole, :halide_mass, :halide_mole)
+
+"""
+    stated_digits(t::PurityStepTable, i) -> UInt8
+
+The significant digits of the purity that step `i` states first (by mass, mole, volume or with
+no basis), or [`NO_DIGITS`](@ref).
+"""
+function stated_digits(t::PurityStepTable, i::Integer)
+    for (k, column) in enumerate((t.mass, t.mole, t.volume, t.unknown))
+        isnan(column[i]) || return t.digits[k][i]
+    end
+    return NO_DIGITS
+end
+
 function add_purity_step!(
     t::PurityStepTable;
     sample::Integer,
@@ -587,7 +614,7 @@ function add_purity_step!(
     mole::Real = NaN,
     volume::Real = NaN,
     unknown::Real = NaN,
-    digits::Integer = NO_DIGITS,
+    digits::Union{Integer,NTuple{8,Integer}} = NO_DIGITS,
     water_mass::Real = NaN,
     water_mole::Real = NaN,
     halide_mass::Real = NaN,
@@ -603,7 +630,12 @@ function add_purity_step!(
     push!(t.mole, Float64(mole))
     push!(t.volume, Float64(volume))
     push!(t.unknown, Float64(unknown))
-    push!(t.digits, UInt8(digits))
+    # an integer is the digits of the stated purity
+    stated = digits isa Integer ? findfirst(!isnan, (mass, mole, volume, unknown)) : nothing
+    for k = 1:8
+        d = digits isa Integer ? (k === stated ? digits : NO_DIGITS) : digits[k]
+        push!(t.digits[k], UInt8(d))
+    end
     push!(t.water_mass, Float64(water_mass))
     push!(t.water_mole, Float64(water_mole))
     push!(t.halide_mass, Float64(halide_mass))

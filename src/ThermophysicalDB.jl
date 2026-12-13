@@ -37,6 +37,7 @@ using TOML: TOML
 using Tables: Tables
 using Tar: Tar
 using Unicode: Unicode
+using XML: XML
 using UUIDs: UUIDs
 using YAML: YAML
 
@@ -67,8 +68,11 @@ include("parse/types.jl")
 include("parse/uncertainty.jl")
 include("parse/purity.jl")
 include("parse/article.jl")
+include("parse/xsd_table.jl")
+include("parse/xml.jl")
 include("parse/ingest.jl")
 include("parse/build.jl")
+include("parse/read.jl")
 include("query/table.jl")
 include("query/states.jl")
 include("query/pointtable.jl")
@@ -96,6 +100,8 @@ include("export/points.jl")
 include("export/phases.jl")
 include("export/thermoml.jl")
 include("export/thermoml_uncertainty.jl")
+include("export/thermoml_conform.jl")
+include("export/thermoml_check.jl")
 include("export/conditions.jl")
 include("outliers/stats.jl")
 include("outliers/esd.jl")
@@ -124,6 +130,7 @@ include("database/user.jl")
 include("database/share.jl")
 include("database/subset.jl")
 include("database/remove.jl")
+include("database/thermoml_files.jl")
 include("database/conflicts.jl")
 include("database/edit.jl")
 include("database/template.jl")
@@ -321,6 +328,7 @@ export AbstractLoss,
     experiment_names,
     move_reference!,
     move_experiments!,
+    add_thermoml!,
     publish!,
     publication,
     CompositionConversion,
@@ -407,6 +415,11 @@ export AbstractLoss,
     esd,
     expanded_uncertainty,
     export_points,
+    read_thermoml,
+    check_thermoml,
+    ThermoMLCheck,
+    ThermoMLIssue,
+    thermoml_files,
     export_template,
     fetch_pubchem!,
     find_compounds,

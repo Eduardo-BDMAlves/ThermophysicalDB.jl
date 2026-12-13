@@ -186,7 +186,18 @@ end
 function column_lengths(t::ReferenceTable)
     return map(
         length,
-        (t.doi, t.title, t.journal, t.year, t.volume, t.pages, t.authors, t.source),
+        (
+            t.doi,
+            t.title,
+            t.journal,
+            t.year,
+            t.volume,
+            t.pages,
+            t.authors,
+            t.source,
+            t.version_major,
+            t.version_minor,
+        ),
     )
 end
 
@@ -250,7 +261,7 @@ function column_lengths(t::PurityStepTable)
             t.mole,
             t.volume,
             t.unknown,
-            t.digits,
+            t.digits...,
             t.water_mass,
             t.water_mole,
             t.halide_mass,

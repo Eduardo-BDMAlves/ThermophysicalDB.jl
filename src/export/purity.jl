@@ -194,7 +194,7 @@ function purity_step_table(
         mole = ps.mole[rows],
         volume = ps.volume[rows],
         unknown = ps.unknown[rows],
-        digits = digits_column(ps.digits[rows]),
+        digits = digits_column(UInt8[stated_digits(ps, i) for i in rows]),
         water_mass = ps.water_mass[rows],
         water_mole = ps.water_mole[rows],
         halide_mass = ps.halide_mass[rows],

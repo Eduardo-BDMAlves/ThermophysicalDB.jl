@@ -94,14 +94,18 @@ end
     phases = [get(p, "ePhase") for p in get(block, "PhaseID")]
     @test sort(phases) == ["Gas", "Liquid"]
 
-    # A phase of the standard, and the one the archive has that the schema does not list, are
-    # written as they are, without a description.
-    for name in ("Gas", "Metastable liquid")
-        ds.measurements.phase[view.rows] .= T.intern!(ds.phases, name)
-        block = first(get(article_of(view), "PureOrMixtureData"))
-        id = get(first(get(block, "Property")), "PropPhaseID")
-        @test first.(id.pairs) == ["ePropPhase"] && get(id, "ePropPhase") == name
-    end
+    # A phase of the standard is written as it is, without a description; the one the archive
+    # has that the schema does not list becomes the phase it is a case of, described.
+    ds.measurements.phase[view.rows] .= T.intern!(ds.phases, "Gas")
+    block = first(get(article_of(view), "PureOrMixtureData"))
+    id = get(first(get(block, "Property")), "PropPhaseID")
+    @test first.(id.pairs) == ["ePropPhase"] && get(id, "ePropPhase") == "Gas"
+    ds.measurements.phase[view.rows] .= T.intern!(ds.phases, "Metastable liquid")
+    block = first(get(article_of(view), "PureOrMixtureData"))
+    id = get(first(get(block, "Property")), "PropPhaseID")
+    @test first.(id.pairs) == ["ePropPhase", "sPhaseDescription"]
+    @test get(id, "ePropPhase") == "Liquid"
+    @test get(id, "sPhaseDescription") == "Metastable liquid"
 
     # The files carry the description, and a phase without an equivalent is refused first.
     ds.measurements.phase[view.rows] .= T.intern!(ds.phases, "Liquid (saturated)")

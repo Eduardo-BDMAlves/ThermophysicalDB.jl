@@ -36,13 +36,28 @@ end
 
 const DI = Optimization.OptimizationBase.DifferentiationInterface
 
-# The solvers of PRIMA (`BOBYQA`, `LINCOA`, ...) need the first trust-region radius `rhobeg` to be
-# at most half of the narrowest bound interval. The default (1, in the units of the search) is
-# larger than that for bounds around the literature values, and PRIMA prints a warning and
-# corrects it; the radius is given here instead, a quarter of the narrowest interval.
+# Keywords that some solvers need to behave well on a fit, unless the user gives them.
+#
+# - The solvers of PRIMA (`BOBYQA`, `LINCOA`, ...) need the first trust-region radius `rhobeg` to
+#   be at most half of the narrowest bound interval. The default (1, in the units of the search)
+#   is larger than that for bounds around the literature values, and PRIMA prints a warning and
+#   corrects it; the radius is given here instead, a quarter of the narrowest interval. (The Linux
+#   binaries of PRIMA crash on glibc 2.41 and newer, PRIMA.jl issue #25, so the documentation
+#   uses the BOBYQA of NLopt.)
+# - The algorithms of NLopt (`NLopt.LN_BOBYQA()`, ...) have no stopping tolerance by default and
+#   always spend `maxiters` evaluations, returning `MaxIters` even when the search has converged.
+#   A relative tolerance on the loss gives them the stop that PRIMA has through `rhoend`; on the
+#   families of the tutorial it gives the same losses, in a fraction of the evaluations.
 const PRIMA_SOLVERS = (:BOBYQA, :LINCOA, :COBYLA, :UOBYQA, :NEWUOA)
+const NLOPT_RELTOL = 1.0e-10
 
-function prima_radius(solver, lower, upper, use_bounds, kwargs)
+is_nlopt(solver) = nameof(parentmodule(typeof(solver))) === :NLopt
+
+function solver_defaults(solver, lower, upper, use_bounds, kwargs)
+    if is_nlopt(solver)
+        haskey(kwargs, :reltol) && return (;)
+        return (; reltol = NLOPT_RELTOL)
+    end
     (use_bounds && nameof(typeof(solver)) in PRIMA_SOLVERS && !haskey(kwargs, :rhobeg)) ||
         return (;)
     widths = filter(isfinite, upper .- lower)
@@ -57,7 +72,7 @@ function finite_difference_ad()
     catch err
         throw(
             ErrorException(
-                "this model cannot carry dual numbers (for example the CPA of Clapeyron), so the fit needs a derivative-free solver (`optimizer = BOBYQA()` of OptimizationPRIMA, the best choice, or `NelderMead()`), or finite differences (`using FiniteDiff`; one evaluation of the model per parameter at every iteration) ($(sprint(showerror, err)))",
+                "this model cannot carry dual numbers (for example the CPA of Clapeyron), so the fit needs a derivative-free solver (`optimizer = NLopt.LN_BOBYQA()` after `using OptimizationNLopt`, the best choice, or `NelderMead()`), or finite differences (`using FiniteDiff`; one evaluation of the model per parameter at every iteration) ($(sprint(showerror, err)))",
             ),
         )
     end
@@ -264,7 +279,7 @@ function ThermophysicalDB.fit_backend(
             solver;
             maxiters = remaining,
             callback = cb,
-            prima_radius(solver, lower ./ s, upper ./ s, use_bounds, kwargs)...,
+            solver_defaults(solver, lower ./ s, upper ./ s, use_bounds, kwargs)...,
             kwargs...,
         )
         u = solution.u

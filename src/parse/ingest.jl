@@ -105,8 +105,15 @@ function ids_text(orgs::AbstractVector{Int}, compound_ids)
     return join(ids, ",")
 end
 
-function property_extras_with_ids(p::ParsedProperty, compound_ids)
+function property_extras_with_ids(p::ParsedProperty, compound_ids; definition::Bool = false)
     extras = copy(p.extras)
+    if definition && !isempty(p.unc_method)
+        push!(extras, "uncertainty_method" => p.unc_method)
+        isempty(p.evaluator) || push!(extras, "uncertainty_evaluator" => p.evaluator)
+        isnan(p.level) || push!(extras, "uncertainty_level" => p.level)
+        isnan(p.coverage) || push!(extras, "uncertainty_coverage" => p.coverage)
+        isnan(p.assessment) || push!(extras, "uncertainty_assessment" => p.assessment)
+    end
     for (key, orgs) in (
         "solvent_ids" => p.solvent_orgs,
         "phase_ids" => p.phase_orgs,
@@ -344,6 +351,7 @@ function ingest!(ds::Dataset, article::ParsedArticle, source::Integer, report::B
         pages = article.pages,
         authors = article.authors,
         source,
+        version = article.version,
     )
     for (key, value) in article.extras
         add_extra!(ds, :reference, reference, key, value)
@@ -468,9 +476,17 @@ function ingest!(ds::Dataset, article::ParsedArticle, source::Integer, report::B
         phase_ids = Int32[intern!(ds.phases, p.phase) for p in pe.properties]
         unc_method_ids = Int32[intern!(ds.unc_methods, p.unc_method) for p in pe.properties]
         evaluator_ids = Int32[intern!(ds.evaluators, p.evaluator) for p in pe.properties]
+        # the combined uncertainty of a property is stored with the points that have one; a
+        # property none of whose points has one keeps how it was evaluated as extras
+        with_unc = falses(length(pe.properties))
+        for m in pe.measurements
+            isnan(m.unc) || (with_unc[m.property] = true)
+        end
         prepared = [
-            prepare_extras(ds, property_extras_with_ids(p, compound_ids)) for
-            p in pe.properties
+            prepare_extras(
+                ds,
+                property_extras_with_ids(p, compound_ids; definition = !with_unc[k]),
+            ) for (k, p) in enumerate(pe.properties)
         ]
 
         block_row = zeros(Int32, length(pe.properties))   # first point of each block

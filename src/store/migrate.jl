@@ -15,9 +15,14 @@
 # Version 9 -> 10: version 9 was the schema of the development of the above, whose files may lack
 # any of the columns that version 8 lacks; each column that such a file does not have is read as
 # for version 8, and those it has are read as they are.
+#
+# Version 10 -> 11: the references gain the version of the ThermoML file they were read from
+# (0.0, not known, for the rows of version 10), and the purity steps keep the significant digits
+# of each amount instead of those of the stated purity alone: the digits of version 10 go to the
+# stated purity and the other amounts have none.
 
 "Schema versions of a database of the user that are read and brought to `SCHEMA_VERSION`."
-const MIGRATABLE_VERSIONS = (8, 9)
+const MIGRATABLE_VERSIONS = (8, 9, 10)
 
 # Keys that version 8 does not have, with their empty columns.
 const V8_MISSING = (
@@ -71,7 +76,9 @@ const V8_UNCERTAINTY_DEFAULTS = (
 function migration_source(source, version::Integer)
     version in MIGRATABLE_VERSIONS ||
         throw(ArgumentError("no migration from schema version $version"))
-    defaults = v8_defaults(source)
+    defaults = v10_defaults(source)
+    version == 10 && return key -> haskey(defaults, key) ? defaults[key] : source(key)
+    merge!(defaults, v8_defaults(source))
     version == 8 && return key -> haskey(defaults, key) ? defaults[key] : source(key)
     return function (key)
         key == "schema_version" && return SCHEMA_VERSION
@@ -83,6 +90,32 @@ function migration_source(source, version::Integer)
             return defaults[key]
         end
     end
+end
+
+# The columns that version 10 does not have, for the rows of `source`; `schema_version` and
+# the old column of purity digits are answered for every version up to 10.
+function v10_defaults(source)
+    defaults = Dict{String,Any}("schema_version" => SCHEMA_VERSION)
+    nreferences = length(source("references/doi"))
+    defaults["references/version_major"] = zeros(Int16, nreferences)
+    defaults["references/version_minor"] = zeros(Int16, nreferences)
+    old = try
+        source("purity_steps/digits")
+    catch err
+        err isa KeyError || rethrow()
+        return defaults   # a file written with the columns of version 11
+    end
+    amounts =
+        [source("purity_steps/$name") for name in ("mass", "mole", "volume", "unknown")]
+    digits = ntuple(_ -> fill(NO_DIGITS, length(old)), 8)
+    for i in eachindex(old)
+        k = findfirst(a -> !isnan(a[i]), amounts)
+        k === nothing || (digits[k][i] = old[i])
+    end
+    for k = 1:8
+        defaults["purity_steps/digits/$k"] = digits[k]
+    end
+    return defaults
 end
 
 # The columns that version 8 does not have, for the rows of `source`.

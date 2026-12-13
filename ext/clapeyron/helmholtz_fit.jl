@@ -955,7 +955,63 @@ function select_structure(data, terms, template, opts, robust_weights)
     )
 end
 
+# Reduced chi-square of the rows of `sys` that are not on the saturation line, in units of their standard
+# uncertainty (the deviations of `HelmholtzFit.groups`, without the robust and group weights of the solver).
+function rest_chi2(sys, rows::HelmholtzRows)
+    s, n = 0.0, 0
+    @inbounds for (j, i) in enumerate(sys.keep)
+        rows.kind[i] in SATURATION_KINDS && continue
+        s += abs2(sys.r[j] / sys.sigma[j])
+        n += 1
+    end
+    return n == 0 ? NaN : s / n
+end
+
+# Whether the saturation rows made the rest of the fit much worse: the reduced chi-square of the other rows
+# grew by more than `threshold` times, against at least 1 (the uncertainty of the data), so that a fit of
+# exact pseudo-data, whose chi-square is far below 1 before the saturation rows, is not taken for a poor one.
+saturation_degraded(before::Real, after::Real, threshold::Real) =
+    isfinite(before) && (!isfinite(after) || after > threshold * max(before, 1.0))
+
+# One fit, with the safety net of `SaturationOptions(retry = true)`: when the saturation rows degraded the rest
+# of the fit, the continuation landed on a poor solution of the saturation line (it jumps between solutions for
+# small changes of the coefficients, so that a change of rounding can be enough); the fit is made again with a
+# gentler continuation and the one of lower training cost is kept.
 function helmholtz_fit_once(data, terms, template, opts, robust_weights)
+    fit, before, after = helmholtz_fit_core(data, terms, template, opts, robust_weights)
+    s = opts.saturation
+    (s.retry && saturation_degraded(before, after, s.retry_threshold)) || return fit
+    gentle = ThermophysicalDB.SaturationOptions(;
+        enabled = s.enabled,
+        initial_weight = s.initial_weight / 10,
+        weight_ratio = sqrt(s.weight_ratio),
+        extra_iterations = 2 * s.extra_iterations,
+        retry = false,
+        retry_threshold = s.retry_threshold,
+    )
+    second = try
+        first(
+            helmholtz_fit_core(
+                data,
+                terms,
+                template,
+                ThermophysicalDB.update_options(opts; saturation = gentle),
+                robust_weights,
+            ),
+        )
+    catch err
+        @warn "fit_helmholtz: the saturation rows raised the reduced chi-square of the other rows from $(round(before; sigdigits = 3)) to $(round(after; sigdigits = 3)), and the refit with a gentler continuation failed" exception =
+            err
+        return fit
+    end
+    kept = training_chi2(second) < training_chi2(fit) ? second : fit
+    @warn "fit_helmholtz: the saturation rows raised the reduced chi-square of the other rows from $(round(before; sigdigits = 3)) to $(round(after; sigdigits = 3)); refitted with a gentler continuation (initial_weight = $(gentle.initial_weight), weight_ratio = $(round(gentle.weight_ratio; sigdigits = 3))), training chi-square $(round(training_chi2(fit); sigdigits = 3)) -> $(round(training_chi2(second); sigdigits = 3)); kept the $(kept === second ? "refit" : "first fit")"
+    return kept
+end
+
+# The iterations of one fit. Returns the fit and the reduced chi-square of the rows that are not saturation rows
+# just before the saturation rows came in and at the end (`NaN` before when they never came in).
+function helmholtz_fit_core(data, terms, template, opts, robust_weights)
     (; subset, ridge, iterations, tolerance, default_uncertainty) = opts.solver
     robust = opts.robust.loss
     robust_threshold = ThermophysicalDB.robust_threshold(opts.robust)
@@ -1073,6 +1129,7 @@ function helmholtz_fit_once(data, terms, template, opts, robust_weights)
     stable_count = 0
     restored = false          # whether the start was checked against the constraints
     stop = :budget
+    chi2_before_saturation = NaN          # reduced chi-square of the other rows when the saturation rows come in
     # the saturation rows come in after the others have converged and take their own iterations
     budget = saturation_on ? iterations : iterations + opts.saturation.extra_iterations
     gl.adaptive_ridge && (budget += gl.max_rejections)
@@ -1233,6 +1290,7 @@ function helmholtz_fit_once(data, terms, template, opts, robust_weights)
         end
         if stalled && !saturation_on && n_saturation > 0
             # the rest cannot be lowered any more: the saturation rows come in
+            chi2_before_saturation = rest_chi2(sys, rows)
             saturation_on = true
             sse_previous = Inf
             ridge = ridge0
@@ -1309,6 +1367,7 @@ function helmholtz_fit_once(data, terms, template, opts, robust_weights)
         if hit
             if !saturation_on && any(in(SATURATION_KINDS), rows.kind)
                 # the rest has converged: the saturation rows start from an equation that already has a saturation line
+                chi2_before_saturation = rest_chi2(sys, rows)
                 saturation_on = true
                 sse_previous = Inf
                 continue
@@ -1368,7 +1427,7 @@ function helmholtz_fit_once(data, terms, template, opts, robust_weights)
             ),
         )
     end
-    return ThermophysicalDB.HelmholtzFit(
+    fit = ThermophysicalDB.HelmholtzFit(
         current,
         fluid,
         done,
@@ -1391,6 +1450,7 @@ function helmholtz_fit_once(data, terms, template, opts, robust_weights)
         (T = :fitted, p = :fitted, rho = :fitted),
         optimality,
     )
+    return fit, chi2_before_saturation, rest_chi2(sys, rows)
 end
 
 # The fitted equation as a model of the package, so that the statistics evaluate it at the points of the data.

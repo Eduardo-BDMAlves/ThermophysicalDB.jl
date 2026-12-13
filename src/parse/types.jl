@@ -13,7 +13,7 @@ struct ParsedPurityStep
     mole::Float64
     volume::Float64
     unknown::Float64        # purity without a stated basis
-    digits::UInt8           # significant digits of the stated purity, `NO_DIGITS` if none
+    digits::NTuple{8,UInt8} # significant digits, in the order of `PURITY_DIGIT_FIELDS`
     water_mass::Float64
     water_mole::Float64
     halide_mass::Float64
@@ -268,6 +268,7 @@ struct ParsedArticle
     volume::String
     pages::String
     authors::Vector{String}
+    version::Tuple{Int,Int} # of the ThermoML file, (0, 0) when it does not say
     extras::ExtraPairs
     compounds::Vector{ParsedCompound}
     experiments::Vector{ParsedExperiment}
@@ -286,6 +287,7 @@ function failed_article(path::AbstractString, message::AbstractString)
         "",
         "",
         String[],
+        (0, 0),
         ExtraPairs(),
         ParsedCompound[],
         ParsedExperiment[],

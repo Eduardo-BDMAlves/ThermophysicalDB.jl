@@ -113,6 +113,7 @@ function append_subset!(
             pages = rf.pages[i],
             authors = rf.authors[i],
             source = pooled_code(maps, :sources, rf.source[i]),
+            version = (rf.version_major[i], rf.version_minor[i]),
         )
         added_references += length(df) - before
         push!(rmap, id)
@@ -157,7 +158,7 @@ function append_subset!(
         push!(dps.mole, ps.mole[i])
         push!(dps.volume, ps.volume[i])
         push!(dps.unknown, ps.unknown[i])
-        push!(dps.digits, ps.digits[i])
+        foreach((d, s) -> push!(d, s[i]), dps.digits, ps.digits)
         push!(dps.water_mass, ps.water_mass[i])
         push!(dps.water_mole, ps.water_mole[i])
         push!(dps.halide_mass, ps.halide_mass[i])

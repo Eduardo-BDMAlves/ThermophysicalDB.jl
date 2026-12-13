@@ -171,6 +171,17 @@ verify_audit_log
 audit_checkpoint
 ```
 
+## ThermoML files
+
+```@docs
+read_thermoml
+add_thermoml!
+check_thermoml
+thermoml_files
+ThermoMLCheck
+ThermoMLIssue
+```
+
 ## Exporting points
 
 ```@docs
