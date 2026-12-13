@@ -152,6 +152,33 @@ ThermophysicalDB.model_args(::ClapeyronModel, property::AbstractString) =
 ThermophysicalDB.supports_property(::ClapeyronModel, property::AbstractString) =
     haskey(get(ThermophysicalDB.PROPERTY_REGISTRY, FAMILY, ()), property)
 
+# A point that states its density is placed at the pressure of the equation there, p(V, T) explicit.
+ThermophysicalDB.takes_states(::ClapeyronModel) = true
+
+ThermophysicalDB.state_molar_mass(m::ClapeyronModel) =
+    length(m.model) == 1 ? Float64(Clapeyron.molecular_weight(m.model)) : NaN
+
+ThermophysicalDB.state_pressure(m::ClapeyronModel, density, temperature, composition = ()) =
+    state_pressure(m.model, density, temperature, composition)
+
+# The mole numbers of the components from the mole fractions `x1, x2, ...` of the conditions.
+function state_moles(model, composition::Tuple)
+    n = length(model)
+    n == 1 && return [1.0]
+    length(composition) == n - 1 || return nothing
+    return [composition..., 1 - sum(composition)]
+end
+
+function state_pressure(model, density, temperature, composition::Tuple)
+    z = state_moles(model, composition)
+    z === nothing && return NaN
+    return try
+        Clapeyron.pressure(model, 1 / density, temperature, z)
+    catch err
+        numerical_failure(err) ? NaN : rethrow()
+    end
+end
+
 function ThermophysicalDB.evaluate(
     m::ClapeyronModel,
     property::AbstractString,
@@ -498,16 +525,36 @@ function estimation_method(spec, phase)
     return (model, c...) -> (spec.f(model, c...),)
 end
 
+# The method of a group with points that state their density: the last input is that density
+# (`NaN` for a point with its pressure), and the pressure `ip` of such a point is that of the
+# equation at the state, so it follows the parameters.
+function estimation_method(spec, phase, args::Tuple)
+    base = estimation_method(spec, phase)
+    ip = findfirst(==(:pressure), args)
+    it = findfirst(==(:temperature), args)
+    xs = Tuple(j for (j, a) in enumerate(args) if a in (:x1, :x2, :x3))
+    return function (model, c...)
+        conds = Base.front(c)
+        ρ = last(c)
+        isfinite(ρ) || return base(model, conds...)
+        p = state_pressure(model, ρ, conds[it], map(j -> conds[j], xs))
+        return base(model, ntuple(j -> j == ip ? p : conds[j], length(conds))...)
+    end
+end
+
 function group_estimation_data(g::FitGroup, range, loss, mean::Bool, balance::Real)
     spec = property_spec(FAMILY, g.property)
     phase = spec.phased ? clapeyron_phase(g.phase) : :stable
     columns = map(c -> collect(view(c, range)), g.conditions)
-    table = merge(NamedTuple{g.args}(columns), (; out_value = g.y[range]))
+    states = ThermophysicalDB.has_states(g, range)
+    inputs = NamedTuple{g.args}(columns)
+    states && (inputs = merge(inputs, (; state_density = g.density[range])))
+    table = merge(inputs, (; out_value = g.y[range]))
     n = length(range)
     weight = balance * g.scale * (mean ? 1 / n : 1.0)
     return Clapeyron.EstimationData(
         table,
-        estimation_method(spec, phase),
+        states ? estimation_method(spec, phase, g.args) : estimation_method(spec, phase),
         loss;
         data_weights = isempty(g.weights) ? fill(weight, n) : weight .* g.weights[range],
         normalize = false,

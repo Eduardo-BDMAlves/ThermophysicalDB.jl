@@ -189,7 +189,7 @@ end
     s = only(methane.samples)
     @test (s.number, s.origin, s.status) == (1, "Commercial source", "")
     step = only(s.steps)
-    @test step.mass ≈ 0.9995 && isnan(step.mole) && step.digits == 0x04
+    @test step.mass ≈ 0.9995 && isnan(step.mole) && step.digits[1] == 0x04
     @test step.water_mass ≈ 2e-5
     sm = T.summarize_purity(s.steps)
     @test sm.purity ≈ 0.9995 && sm.kind == 1 && isnan(sm.initial) && sm.initial_kind == 0

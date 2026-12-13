@@ -45,9 +45,29 @@ const FOREIGN_KEYS = Dict{Tuple{Symbol,Symbol},Symbol}(
     (:conditions, :phase) => :phases,
     (:conditions, :component) => :compounds,
     (:conditions, :phase_component) => :compounds,
+    (:conditions, :detail) => :condition_labels,
+    (:conditions, :bio) => :condition_labels,
     (:measurements, :block) => :measurements,
     (:uncertainties, :row) => :any,
     (:uncertainties, :method) => :unc_methods,
+    (:uncertainties, :method_text) => :method_texts,
+    (:uncertainties, :evaluator) => :evaluators,
+    (:uncertainties, :curve) => :method_texts,
+    (:states, :row) => :measurements,
+    (:states, :unit) => :state_units,
+    (:compound_kinds, :compound) => :compounds,
+    (:compound_kinds, :text) => :extra_texts,
+    (:compound_kinds, :component) => :compounds,
+    (:equations, :experiment) => :experiments,
+    (:equations, :name) => :method_texts,
+    (:equations, :url) => :method_texts,
+    (:equation_terms, :equation) => :equations,
+    (:equation_terms, :symbol) => :condition_labels,
+    (:equation_terms, :target) => :condition_labels,
+    (:equation_terms, :component) => :compounds,
+    (:equation_terms, :indices) => :condition_labels,
+    (:equation_terms, :unit) => :condition_labels,
+    (:equation_covariances, :equation) => :equations,
 )
 
 "`Int32` columns that are numbers and not identifiers."
@@ -55,6 +75,9 @@ const PLAIN_INT32_COLUMNS = Set{Tuple{Symbol,Symbol}}([
     (:experiments, :number),
     (:samples, :number),
     (:purity_steps, :step),
+    (:equation_terms, :number),
+    (:equation_covariances, :first),
+    (:equation_covariances, :second),
 ])
 
 "Columns whose values identify a row, besides its position (the index dictionary of the table)."

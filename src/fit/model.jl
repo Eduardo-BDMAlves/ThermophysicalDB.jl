@@ -39,6 +39,34 @@ properties, such as [`ClapeyronModel`](@ref), answers for it.
 supports_property(::AbstractModel, ::AbstractString) = true
 
 """
+    state_pressure(model, density, temperature, composition = ()) -> Real
+
+The pressure (Pa) that `model` gives at an amount density (mol/m3) and a temperature (K), with
+`composition` the mole fractions `x1, x2, ...` of the conditions of the point (empty for a pure
+fluid). A point that states its density in place of the pressure (see [`StateTable`](@ref)) is
+evaluated at this pressure, so that every property of a model of `(p, T)` can be compared with it.
+The default is `NaN`: the model cannot place such a point, and [`fit_data`](@ref) leaves it out.
+An equation of state, such as [`ClapeyronModel`](@ref), gives `p(ρ, T)` explicitly.
+"""
+state_pressure(::AbstractModel, density, temperature, composition = ()) = NaN
+
+"""
+    state_molar_mass(model) -> Float64
+
+The molar mass (kg/mol) with which a mass density or a specific volume stated for a point becomes
+an amount density for `model`: that of a pure fluid, `NaN` (the default) otherwise.
+"""
+state_molar_mass(::AbstractModel) = NaN
+
+"""
+    takes_states(model) -> Bool
+
+Whether [`state_pressure`](@ref) is defined for `model`: [`fit_data`](@ref) then reads the
+density stated by the points that have no pressure. `false` by default.
+"""
+takes_states(::AbstractModel) = false
+
+"""
     evaluate(model, property, args...; phase = "") -> Real
 
 The value of `property` that `model` gives at one point, in SI (see [`model_args`](@ref) for

@@ -346,7 +346,7 @@ function discover_members(root::AbstractString; taken = String[])
             get(meta, "format", "") == MEMBER_FORMAT ||
                 error("it is not a database of this package")
             version = get(meta, "schema_version", -1)
-            version == SCHEMA_VERSION || error(
+            (version == SCHEMA_VERSION || version in MIGRATABLE_VERSIONS) || error(
                 "it was saved with schema version $version and this version of the package reads $SCHEMA_VERSION",
             )
             kind = Symbol(get(meta, "kind", "user"))
@@ -488,7 +488,7 @@ function resolve_compound(spec; compounds = nothing)
                 isempty(formula) && (formula = rec.formula[i])
             end
         end
-        return CompoundSpec(inchikey, "", unique!(names), formula)
+        return CompoundSpec(inchikey, cas, unique!(names), formula)
     end
     text, by = isempty(cas) ? (isempty(names) ? "" : first(names), :name) : (cas, :cas)
     isempty(text) && throw(
@@ -508,7 +508,9 @@ function resolve_compound(spec; compounds = nothing)
         i = findfirst(==(only(found)), rec.inchikey)
         push!(names, rec.name[i])
         isempty(formula) && (formula = rec.formula[i])
-        return CompoundSpec(only(found), "", unique!(names), formula)
+        # the CAS number that the compound database knows is kept as an identifier
+        known_cas = isempty(cas) ? rec.cas[i] : cas
+        return CompoundSpec(only(found), known_cas, unique!(names), formula)
     end
     if isempty(cas) && !isempty(rec.cas)
         cas = first(c for c in rec.cas if !isempty(c))
@@ -623,7 +625,8 @@ function refresh!(db::Database, m::Member)
     return db
 end
 
-const REFERENCE_FIELDS = (:doi, :title, :journal, :year, :volume, :pages, :authors)
+const REFERENCE_FIELDS =
+    (:doi, :title, :journal, :year, :volume, :pages, :authors, :citation)
 
 function reference_fields(;
     doi = "",
@@ -633,7 +636,14 @@ function reference_fields(;
     volume = "",
     pages = "",
     authors = String[],
+    citation = (;),
 )
+    citation isa NamedTuple || throw(
+        ArgumentError(
+            "`citation` is a NamedTuple, such as (; type = :thesis, degree = \"PhD\"), got $(typeof(citation))",
+        ),
+    )
+    details = citation_extras(citation)
     authors = authors isa AbstractString ? String[authors] : String.(collect(authors))
     doi = normalize_doi(doi)
     (isempty(doi) && isempty(authors) && isempty(strip(title))) && throw(
@@ -652,18 +662,33 @@ function reference_fields(;
         volume = String(volume),
         pages = String(pages),
         authors,
+        citation = details,
     )
 end
 
 """
-    add_reference!(db; database = nothing, doi, title, journal, year, volume, pages, authors)
-        -> ReferenceRef
+    add_reference!(db; database = nothing, doi, title, journal, year, volume, pages, authors,
+                   citation = (;)) -> ReferenceRef
 
 Add the article (or report, or thesis) that the points come from, to the database of your own
 `database` (the only one when there is one). One of `doi`, `authors` or `title` is needed. A DOI
 that is already there gives the same reference again. The reference is what
 [`add_experiment!`](@ref) is given; an experiment is only part of what an article measured, so a
 reference can have as many as the article has.
+
+`citation` gives the details of the ThermoML citation that have no field of their own, written
+back by [`export_points`](@ref) in ThermoML (`format = :thermoml` or `:thermoml_xml`): `type` (`:journal`, `:thesis`, `:book`, `:report`, ... of
+ThermoML `eType`), `source_type`, `origin`, `date` (a `Date`), `language` (`"English"`...),
+`url`, `cas`, `id`, `location`, `keywords` (a list), `abstract`, and the details of one kind of
+document: of a book `chapter`, `edition`, `editors`, `isbn`, `publisher`; of a journal `issn`,
+`issue`, `coden`; of a thesis `degree`, `institution`, `umi`. The enumerated values are checked
+against the schema.
+
+```julia
+add_reference!(db; title = "Thermophysical properties of ...", authors = ["Alves, E."],
+               year = 2027, citation = (; type = :thesis, degree = "PhD",
+                                        institution = "Universidade Federal de Santa Catarina"))
+```
 
 The change is in memory, in the session's database; it becomes permanent only when you call
 [`save_database`](@ref).
@@ -684,7 +709,16 @@ function commit_reference!(db::Database, m::Member, fields)
     ds = member_dataset(m)
     touch!(ds)
     before = catalog_size(ds)
-    id = add_reference!(ds.references; fields..., source = intern!(ds.sources, m.name))
+    n = length(ds.references)
+    (; citation) = fields
+    plain = Base.structdiff(fields, NamedTuple{(:citation,)})
+    id = add_reference!(ds.references; plain..., source = intern!(ds.sources, m.name))
+    # the details of a new reference (a DOI that is already there keeps its own)
+    if length(ds.references) > n
+        for (key, text) in citation
+            add_extra!(ds, :reference, id, key, text)
+        end
+    end
     catalog_size(ds) == before || refresh!(db, m)
     return ReferenceRef(db, m, ds, id)
 end
@@ -1118,6 +1152,48 @@ function store_input_uncertainties!(ds::Dataset, row::Integer, terms)
     return nothing
 end
 
+const NO_STATES = Tuple{UInt8,Float64}[]
+
+# The state variables of a point given by the user (`state = :mass_density => 812.4`, a text
+# with a unit, a quantity of a units package, or a vector of such pairs) as (code, value) in
+# the reference unit of each quantity. With a pressure the state of a single phase would be
+# given twice (phase rule), which is refused.
+function input_states(state, pressure)
+    input_missing(state) && return NO_STATES
+    pairs = state isa Pair ? (state,) : state
+    out = Tuple{UInt8,Float64}[]
+    for p in pairs
+        p isa Pair || throw(
+            ArgumentError(
+                "a state is `quantity => value` (e.g. `:mass_density => 812.4`) or a vector of them, got $(repr(p))",
+            ),
+        )
+        code = state_quantity_code(Symbol(p.first))
+        any(x -> first(x) == code, out) &&
+            throw(ArgumentError("the state :$(p.first) is given twice"))
+        q = STATE_QUANTITIES[code]
+        value = try
+            property_number(p.second, state_spec(q), nothing, false, NaN)
+        catch err
+            err isa ArgumentError || rethrow()
+            throw(ArgumentError("the state :$(q.name): $(err.msg)"))
+        end
+        isfinite(value) ||
+            throw(ArgumentError("the state :$(q.name) must be a finite number"))
+        push!(out, (code, value))
+    end
+    isempty(out) ||
+        isnan(pressure) ||
+        throw(
+            ArgumentError(
+                "a point with a state variable (:$(STATE_QUANTITIES[out[1][1]].name)) has no " *
+                "pressure: together with the temperature either one fixes the state of a single " *
+                "phase, so giving both is contradictory (Gibbs phase rule)",
+            ),
+        )
+    return out
+end
+
 function commit_point!(
     e::ExperimentRef,
     property::AbstractString,
@@ -1133,6 +1209,7 @@ function commit_point!(
     unc_k,
     unc_level,
     terms = (),
+    states = NO_STATES,
 )
     ds = live_dataset(e)
     touch!(ds)
@@ -1158,6 +1235,15 @@ function commit_point!(
         composition,
     )
     store_input_uncertainties!(ds, row, terms)
+    for (code, value) in states
+        add_state!(
+            ds.states;
+            row,
+            quantity = code,
+            value,
+            unit = intern!(ds.state_units, STATE_QUANTITIES[code].unit),
+        )
+    end
     length(ds.properties) == before || refresh!(e.database, e.member)
     return row
 end
@@ -1166,7 +1252,7 @@ end
     add_measurement!(experiment; property, unit = "", value, temperature = NaN, pressure = NaN,
                      composition = (), unc = NaN, unc_k = NaN, unc_level = NaN,
                      unc_temperature = NaN, unc_pressure = NaN, unc_composition = NaN,
-                     group = "", method = "", phase = "") -> Int
+                     group = "", method = "", phase = "", state = nothing) -> Int
 
 Add one point to an experiment of a database of your own and return its row. `property` is the
 name ThermoML uses ("Mass density"), `unit` the unit of a plain `value` and `unc` ("kg/m3"):
@@ -1196,6 +1282,12 @@ of 298.15 K, that is 0.030 K) and, for degF, equally of the rankine scale (the s
 kelvin); of the pressure in kPa; and of the amount as stored. A relative uncertainty of a
 temperature in an offset scale would otherwise depend on where its zero is.
 
+`state` is a state variable that takes the place of the pressure (see [`StateTable`](@ref)):
+`state = :mass_density => 812.4` (a plain number in the reference unit of the quantity, here
+kg/m3), `:mass_density => "0.8124 g/cm3"`, a quantity of a units package, or a vector of such
+pairs. A point with a state has no pressure: the two would fix the state of a single phase
+twice, which is an `ArgumentError`.
+
 The change is in memory, in the session's database; it becomes permanent only when you call
 [`save_database`](@ref).
 """
@@ -1216,6 +1308,7 @@ function add_measurement!(
     group::AbstractString = "",
     method::AbstractString = "",
     phase::AbstractString = "",
+    state = nothing,
 )
     c = convert_point(
         UnitChoices(e.database),
@@ -1246,6 +1339,7 @@ function add_measurement!(
         unc_pressure,
         unc_composition,
     )
+    states = input_states(state, c.p)
     return commit_point!(
         e,
         property,
@@ -1261,6 +1355,7 @@ function add_measurement!(
         unc_k,
         unc_level,
         terms,
+        states,
     )
 end
 
@@ -1284,11 +1379,22 @@ const POINT_COLUMNS = (
     :unc_x1,
     :unc_x2,
     :unc_x3,
+    :state,
 )
 const EXPERIMENT_KEYS = (:components, :composition_scale, :purpose, :number, :compounds)
 
 # One column of an experiment given as a table: a scalar is repeated for every point.
 column_at(column, i) = column isa AbstractVector ? column[i] : column
+
+# The `state` column: one pair (or a vector of pairs) per point, or a single pair for all.
+function state_at(exp, i)
+    haskey(exp, :state) || return nothing
+    column = exp.state
+    column isa Pair && return column
+    column isa AbstractVector || return column
+    isempty(column) && return nothing
+    return column[i]   # one entry per point: a pair or a vector of pairs
+end
 
 function point_count(experiment, number::Integer)
     lengths = Int[
@@ -1318,7 +1424,9 @@ optionally `composition_scale`, `purpose`, `number`, and its points as columns: 
 of the components, `unc`, `unc_k`, `unc_level`, `group`, `method`, `phase`, and the uncertainties
 of the conditions `unc_temperature`, `unc_pressure`, `unc_x1`, `unc_x2`, `unc_x3`, read as in
 [`add_measurement!`](@ref): a plain number is a standard uncertainty, an `UncertaintyTerm` states its
-coverage, and a percentage is taken of the temperature in K and of the pressure in kPa). A column is
+coverage, and a percentage is taken of the temperature in K and of the pressure in kPa), and
+`state`, the state variable that takes the place of the pressure (`:mass_density => 812.4`, or a
+vector of pairs for a point with several, read as in [`add_measurement!`](@ref)). A column is
 a vector with one entry per point, or a single value that is repeated.
 `temperature`, `pressure`, `value` and `unc` are converted as in [`add_measurement!`](@ref): a
 plain number, a text with a unit or a quantity, one by one, so a column may mix them.
@@ -1416,7 +1524,7 @@ function add_reference_data!(
                     ),
                 )
             end
-            c, comp, terms = try
+            c, comp, terms, states = try
                 c = convert_point(
                     choices,
                     col(:property, ""),
@@ -1453,13 +1561,14 @@ function add_reference_data!(
                     col(:unc_pressure, NaN),
                     [col(:unc_x1, NaN), col(:unc_x2, NaN), col(:unc_x3, NaN)][1:length(specs)],
                 )
-                (c, comp, terms)
+                states = input_states(state_at(exp, i), c.p)
+                (c, comp, terms, states)
             catch err
                 err isa ArgumentError &&
                     throw(ArgumentError("experiment $n, point $i: $(err.msg)"))
                 rethrow()
             end
-            (; comp, i, c, terms)
+            (; comp, i, c, terms, states)
         end
         (; exp, specs, scales, points)
     end
@@ -1485,7 +1594,7 @@ function add_reference_data!(
             number = get(exp, :number, 0),
         )
         push!(experiments_added, e)
-        for (; comp, i, c, terms) in points
+        for (; comp, i, c, terms, states) in points
             col(k, default) = haskey(exp, k) ? column_at(exp[k], i) : default
             commit_point!(
                 e,
@@ -1502,6 +1611,7 @@ function add_reference_data!(
                 col(:unc_k, NaN),
                 col(:unc_level, NaN),
                 terms,
+                states,
             )
             total += 1
         end

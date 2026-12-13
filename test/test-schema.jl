@@ -127,8 +127,13 @@ end
         :extras,
         :conditions,
         :uncertainties,
+        :states,
+        :compound_kinds,
+        :equations,
+        :equation_terms,
+        :equation_covariances,
     ]
-    @test length(pools) == 18
+    @test length(pools) == 19
 
     # every column of every table is described, apart from the lookup dictionary
     ds = T.Dataset()

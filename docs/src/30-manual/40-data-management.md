@@ -81,7 +81,7 @@ What makes this fast is a small index that is always in memory (the *registry*):
 - `find_compounds(db, text)` joins the databases: one row for each compound, with the points of all of them, and its result can be given as the `component` of `points`.
 - Functions that join the points of several databases (export, outliers, references) work on one database for now: use `parts(view)`.
 
-## Your own databases
+## [Your own databases](@id data_management_own)
 
 What you measure, or take from an article, goes into a database of your own: a member that starts empty, has the same tables as the archive and never touches it (the functions below refuse the archive). Nothing is written to disk until you call [`save_database`](@ref).
 
@@ -120,6 +120,39 @@ add_reference_data!(db;
 - **The order of the databases** decides which one wins when a point is in several; [`set_priority!`](@ref) changes it, and a saved database remembers it.
 - **Where it is saved**: `<data directory>/databases/<name>/`, see [`databases_dir`](@ref). `database(user_databases = false)` opens the archive alone. To remove a database, see [Removing and emptying a database](@ref).
 - Functions that join the points of several databases (export, outliers, references) work on one database for now: select with `parts(view)`, or open the archive alone.
+- **Saved with an earlier version of the package.** A saved database records the schema version of its tables. One saved with an earlier version is read and brought to the current schema in memory when it is opened (the columns and tables it did not have start empty; state variables stored as conditions move to the table of states); the file on disk is left as it is, and is written in the current version the next time you call [`save_database`](@ref). The cache of the archive is never migrated: when its version differs it is rebuilt from the archive and replaced. A database of a version that the package cannot read is refused with a message that names both versions.
+
+## [ThermoML files](@id thermoml_files)
+
+Articles published after the archive, or sent by a colleague, often come as ThermoML files: the XML of the standard (TRC publishes one for each article it curates), the JSON of an article as in the archive, or the `.thermoml.json` of [`export_points`](@ref). [`read_thermoml`](@ref) reads a file, or every such file of a folder and its subfolders, into a new dataset, with the parser of the archive, so what the archive keeps is kept:
+
+```julia
+ds = read_thermoml("downloads/10.1016_j.jct.2024.107321.xml")
+points(ds; property = "density")
+```
+
+[`add_thermoml!`](@ref) puts the articles of the files in a database of your own, one reference per article with its experiments and points. An article whose DOI the database already has is refused, unless `on_conflict = :merge` (join its experiments to the reference) or `:skip`; `confirm = false` says what would be added without adding it:
+
+```julia
+add_thermoml!(db, "downloads"; database = "my_lab", confirm = false)   # what would be added
+add_thermoml!(db, "downloads"; database = "my_lab")
+save_database(db, "my_lab")
+```
+
+Reading does not stop at a file that breaks the schema: what the schema does not allow is counted and summarized in a warning, and a file that cannot be read is skipped with a warning. [`check_thermoml`](@ref) gives the details, one [`ThermoMLCheck`](@ref) per article:
+
+- **the structure of the schema**, which the package carries in a table made from ThermoML.xsd 4.0 (the elements each element allows, which repeat, which are numbers, which are required and the values each enumeration accepts): an element the schema does not have, a value that is not a number, a value outside its enumeration, an element repeated where one is allowed, a required element that is missing ([`ThermoMLIssue`](@ref));
+- **what the package reads and does not keep**: the article is read and written back as ThermoML, and every element that comes out fewer times than it went in is listed with how many were lost;
+- **the full validation** of the XML by `xmllint`, when it is installed and you give the schema (`schema = "ThermoML.xsd"`; NIST distributes it with the archive, the package does not).
+
+```julia
+checks = check_thermoml("downloads"; schema = "ThermoML.xsd")
+filter(c -> !isempty(c.not_kept), checks)
+```
+
+What a ThermoML file holds and the package does not keep yet: reactions (`ReactionData`), the auxiliary substances of an experiment, the solvent of a constraint or a variable, properties that were evaluated or predicted rather than measured (`CriticalEvaluation`, `Prediction`), the blocks an equation takes its quantities from when they are other blocks, the attributes of a substance of several components, the samples of its parts, and the organization that numbered the compounds. The tests of the package read synthetic documents that together hold every element of the schema, so this list is checked at each release.
+
+The archive has some values that ThermoML.xsd does not accept where they stand: phases newer than the schema (`"Metastable liquid"`) and methods of one property group used in another. They are read and kept as they are. The ThermoML export writes nothing the schema refuses: such a phase becomes the phase it is a case of (`"Liquid"`), with the value as read as the description of the phase, and such a method becomes free text (`sMethodName`); anything else is left out, and a warning counts both.
 
 ## Removing and emptying a database
 
@@ -225,6 +258,7 @@ The workbook has a **Guide**, a **Reference** sheet (the DOI, the authors, and a
 - **A work with more than 25 compounds.** Fill a second file with the same reference (the same DOI) and import both: `import_template(db, ["part1.xlsx", "part2.xlsx"])` joins the compounds by name and the experiments follow one another. Files of different works are refused.
 - **The database** is the one named on the Reference sheet (`database = "name"` overrides it); one that does not exist is created (`create = false` refuses). Everything is checked before anything is added, and all the mistakes come at once.
 - **Uncertainties of the conditions.** The columns `u(x1)`, `u(x2)`, `u(x3)`, `u(T)` and `u(P)` are stored in the uncertainty table ([`uncertainty_table`](@ref)), each with its coverage factor `k`. An absolute value is in the unit of its column and is a difference (0.05 degC is 0.05 K); a relative one (`%`) is taken of the temperature in K (also for degC and degF) and of the pressure in kPa, see [A percentage of a temperature is taken of the absolute scale](@ref).
+- **A density in place of the pressure.** The last column of a PTS-n sheet, **State**, takes a density, a volume or an entropy that fixes the state of a single-phase point instead of the pressure (an isochore, for example; see [`StateTable`](@ref)). Choose its quantity in cell O6 (`Mass density` by default) and its unit in O5; a point fills either P or State, never both (Gibbs phase rule). Files of template format 1, without this column, are read as before.
 - **What is not stored yet.** The data of the samples (purity, supplier), the notes and the place in the article are read but not kept; the import lists them in `ignored` and in a warning, and never drops them in silence.
 - **Names, not addresses.** The importer finds each cell by a name defined in the workbook (`ref_doi`, `exp1_property`, `pts1_table`...), so a file that you filled in stays readable when the layout of the template changes.
 - Paste values only (Paste Special > Values) into the template: a normal paste replaces the menus and the checks of the cells.

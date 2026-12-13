@@ -47,12 +47,20 @@ measured_properties
 DataView
 table
 PointTable
+column_unit
 Base.sort(::ThermophysicalDB.PointTable)
 Base.sort!(::ThermophysicalDB.PointTable)
 Base.sortperm(::ThermophysicalDB.PointTable)
 sample_table
 purity_step_table
 condition_table
+state_table
+state_column
+has_state
+state_of
+compound_kind_table
+cas_text
+equations
 ```
 
 ## Composition scales
@@ -151,6 +159,7 @@ CompoundDB
 ```@docs
 set_uncertainty!
 UncertaintyTerm
+UncertaintyRecord
 uncertainty_table
 expanded_uncertainty
 ```
@@ -161,6 +170,17 @@ expanded_uncertainty
 audit_log
 verify_audit_log
 audit_checkpoint
+```
+
+## ThermoML files
+
+```@docs
+read_thermoml
+add_thermoml!
+check_thermoml
+thermoml_files
+ThermoMLCheck
+ThermoMLIssue
 ```
 
 ## Exporting points
@@ -251,6 +271,9 @@ evaluate
 evaluate!
 model_args
 supports_property
+takes_states
+state_pressure
+state_molar_mass
 ```
 
 ### Data and loss of a fit
@@ -382,6 +405,15 @@ conditioning
 helmholtz_covariance
 fit_uncertainty
 FitUncertainty
+```
+
+### Equations of a fit in ThermoML
+
+```@docs
+EquationSpec
+add_equation!(::ThermophysicalDB.Dataset, ::Integer, ::ThermophysicalDB.EquationSpec)
+add_equation!(::ThermophysicalDB.EquationTable)
+equation_spec
 ```
 
 ### Options and statistics of a fit

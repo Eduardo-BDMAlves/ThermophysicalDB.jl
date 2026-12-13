@@ -97,6 +97,10 @@ function ThermophysicalDB.read_template(path::String)
                 vector(required_name(xf, "pts$(k)_k", path)),
                 Int[POINTS_FIRST + i - 1 for i in keep],
                 cells,
+                # the unit and the quantity of the State column (format 2 on)
+                let state = named(xf, "pts$(k)_state")
+                    state === nothing ? Any[missing, missing] : vector(state)
+                end,
             ),
         )
         k += 1
@@ -238,6 +242,9 @@ function fill_template!(book::Book, data::TD.TemplateData)
         for j in (4, 5, 6, 8, 10, 12)
             fill_cell!(pts, 6, j + 1, e.unc_type[j])
             fill_cell!(pts, 7, j + 1, e.unc_k[j])
+        end
+        for (row, v) in zip((5, 6), e.state)
+            fill_cell!(pts, row, 15, v)
         end
         for (i, r) in enumerate(e.rows), j in axes(e.cells, 2)
             fill_cell!(pts, r, j + 1, e.cells[i, j])

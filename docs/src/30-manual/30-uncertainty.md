@@ -272,7 +272,33 @@ For example, `"0.01 %"` of 25 °C is 0.01 % of 298.15 K, that is 0.0298 K, and t
 The uncertainties of the conditions of a point can be given where the point is added, without `set_uncertainty!`: the keywords `unc_temperature`, `unc_pressure` and `unc_composition` of [`add_measurement!`](@ref), the columns `unc_temperature`, `unc_pressure` and `unc_x1`...`unc_x3` of [`add_reference_data!`](@ref) and the `u(T)`, `u(P)` and `u(x)` columns of the spreadsheet, all with the rules of this section. A plain number is a standard uncertainty (``k = 1``) and `UncertaintyTerm(0.05; k = 2)` states its coverage; the spreadsheet has the coverage factor of each column in its row `k`.
 
 !!! note "What is combined, and what is not"
-    The combination above treats the terms of **one quantity**. The combined uncertainty of a property that you derive this way does not include the contribution of the uncertainty of ``T``, ``P`` and composition, which depends on the model: ``u_c^2(y) = u^2_{\text{own}} + \sum_i (\partial y/\partial x_i)^2 u^2(x_i)``. For a liquid density near ambient conditions the term in ``T`` usually dominates, since ``\partial\rho/\partial T`` is large and ``\partial\rho/\partial P`` small. The archive's combined uncertainty is supposed to include these contributions, but only 129,519 of its roughly 2.7 million uncertainties say that they were obtained by propagation. This is why the separate terms are kept: you can propagate them with your own model. In the ThermoML formats only the expanded uncertainty of the property is written, as the standard has it; the separate terms are in the `.json` of [`export_points`](@ref) and in [`uncertainty_table`](@ref).
+    The combination above treats the terms of **one quantity**. The combined uncertainty of a property that you derive this way does not include the contribution of the uncertainty of ``T``, ``P`` and composition, which depends on the model: ``u_c^2(y) = u^2_{\text{own}} + \sum_i (\partial y/\partial x_i)^2 u^2(x_i)``. For a liquid density near ambient conditions the term in ``T`` usually dominates, since ``\partial\rho/\partial T`` is large and ``\partial\rho/\partial P`` small. The archive's combined uncertainty is supposed to include these contributions, but only 129,519 of its roughly 2.7 million uncertainties say that they were obtained by propagation. This is why the separate terms are kept: you can propagate them with your own model. The terms are in [`uncertainty_table`](@ref), in the `.json` of [`export_points`](@ref) and, where the standard has an element for them, in the ThermoML formats (see the next section).
+
+### The uncertainty model of ThermoML
+
+ThermoML 4.0 can say much more about an uncertainty than its expanded value, and the table keeps all of it. A property, a variable or a constraint states once how each kind was evaluated (who evaluated it, the method, the coverage factor, the level of confidence), and each point states its values. Every value is a row of the table that carries the fields of its definition, so a row is complete by itself:
+
+| Element of ThermoML | Kind | Fields kept besides the value |
+| :-- | :-- | :-- |
+| `CombinedUncertainty` (`nCombStdUncertValue`, `nCombExpandUncertValue`, `AsymComb...`) | `combined`, `expanded` | assessment, evaluator, method (`eCombUncertEvalMethod`) and its text, ``k``, level, the negative side when asymmetric |
+| `PropUncertainty`, `VarUncertainty`, `ConstrUncertainty` | `assessment` | assessment, evaluator, method in words, standard (``k = 1``) or expanded with ``k`` and level, asymmetric |
+| `PropRepeatability`, `VarRepeatability`, `ConstrRepeatability` | `statistical` | number of repetitions, method (standard deviation of a single value, biased or unbiased, or of the mean) |
+| `PropDeviceSpec`, `nPropDeviceSpecValue`, `VarDeviceSpec`, `ConstrDeviceSpec` | `device` | method (manufacturer, third party, experimentalist), level of confidence |
+| `CurveDev` (`nCurveDevValue`, `nCurveRmsDevValue`, `nCurveRmsRelativeDevValue`) | `curve_deviation` | the curve (`sCurveSpec`), assessment; the rms of the block, absolute or relative |
+
+A term is attached to a point (the property, the temperature, the pressure or a composition), to a condition without a column, to a state (an isochore, see [`StateTable`](@ref)) or to the block of a property (the rms deviation from a curve). The expanded combined uncertainty of the first assessment of a property is still the `unc` column, which every function reads; the fits keep reading it as the expanded uncertainty of a normal distribution at ``k = 2``. A source that states one side of an asymmetric uncertainty, or a device specification without a level of confidence, is kept as it is: its coverage factor is then `NaN` and such a term is not combined.
+
+The archive of 2020 states only `nCombExpandUncertValue`, so the table of a database built from it is empty; the other elements come from newer ThermoML files and from your data. A row of the table is an [`UncertaintyRecord`](@ref):
+
+```julia
+u = ds.uncertainties
+r = u[1]                    # an UncertaintyRecord, built from the columns without allocating
+r.kind, r.value, r.k, r.repetitions
+count(r -> r.kind == 0x01, u)   # iterating gives the records
+u.k                         # a column is still a vector, for fast filters
+```
+
+The table is stored by columns, as every table of the package, because a search reads only the columns it tests: on four million terms, filtering by three fields took 1.0 ms by columns and 9.0 ms as a vector of records. The ThermoML export writes every term the schema has a place for; it leaves out, with a warning, a term of a whole experiment, a repeatability without its number of repetitions, a device specification without its method and an asymmetric uncertainty of a variable.
 
 ## Sources of the data
 

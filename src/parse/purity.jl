@@ -115,19 +115,20 @@ function digits_code(obj, key)
     return (jfield(obj, key) === nothing || v < 0 || v >= NO_DIGITS) ? NO_DIGITS : UInt8(v)
 end
 
+# The digits elements of a purity step, in the order of `PURITY_DIGIT_FIELDS`.
+const PURITY_DIGIT_TAGS = (
+    "nPurityMassDigits",
+    "nPurityMolDigits",
+    "nPurityVolDigits",
+    "nUnknownPerCentDigits",
+    "nWaterMassPerCentDigits",
+    "nWaterMolPerCentDigits",
+    "nHalideMassPerCentDigits",
+    "nHalideMolPerCentDigits",
+)
+
 function parse_purity_step(p)::ParsedPurityStep
-    digits = NO_DIGITS
-    for (value, d) in (
-        ("nPurityMass", "nPurityMassDigits"),
-        ("nPurityMol", "nPurityMolDigits"),
-        ("nPurityVol", "nPurityVolDigits"),
-        ("nUnknownPerCent", "nUnknownPerCentDigits"),
-    )
-        if !isnan(jnum(p, value))
-            digits = digits_code(p, d)
-            break
-        end
-    end
+    digits = map(tag -> digits_code(p, tag), PURITY_DIGIT_TAGS)
     return ParsedPurityStep(
         jint(p, "nStep"),
         percent(p, "nPurityMass"),

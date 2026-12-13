@@ -8,7 +8,7 @@ module SchemaDiagrams
 
 using ThermophysicalDB: ThermophysicalDB
 
-export SchemaFigure, provenance, meaning, purity, storage
+export SchemaFigure, provenance, meaning, purity, storage, point_states, equations_and_kinds
 
 struct SchemaFigure
     svg::String
@@ -29,6 +29,11 @@ const COLORS = Dict(
     :extras => "#ffd36b",
     :conditions => "#7cf0c8",
     :uncertainties => "#ff9a5c",
+    :states => "#9dffb0",
+    :compound_kinds => "#b6ff3c",
+    :equations => "#ff5c8a",
+    :equation_terms => "#ff8fb0",
+    :equation_covariances => "#ffc2d4",
 )
 const BADGE_COLORS =
     Dict("PK" => "#ffd36b", "UQ" => "#58ff7a", "FK" => "#ff8a4c", "FK*" => "#ff8a4c")
@@ -48,6 +53,11 @@ const NOTES = Dict(
     :extras => "one row per extra field",
     :conditions => "one row per condition, phase or constraint",
     :uncertainties => "one row per uncertainty term",
+    :states => "one row per state variable of a point",
+    :compound_kinds => "one row per field of the kind of a compound",
+    :equations => "one row per equation of an experiment",
+    :equation_terms => "one row per symbol of an equation",
+    :equation_covariances => "one row per covariance of two parameters",
 )
 
 const ROW_HEIGHT = 22.0
@@ -191,6 +201,7 @@ function draw_legend(io, y)
         "PK" => "row number: position of the row, identifies it",
         "UQ" => "natural key: rows are deduplicated by it",
         "FK" => "row number of another table, or of a string pool",
+        "FK*" => "row number of the table that the column `scope` names",
     )
     for (badge, text) in items
         w = draw_badge(io, 20, y, badge)
@@ -315,6 +326,93 @@ function purity()
         height,
         String(take!(io)),
         "From an experiment to the purity of its samples",
+    )
+end
+
+"""
+    point_states()
+
+What a point says besides its columns: the state variable that takes the place of its pressure,
+and the uncertainty terms of its quantities.
+"""
+function point_states()
+    width, bw, x0 = 760.0, 380.0, 60.0
+    measurements = box(
+        :measurements,
+        x0,
+        20,
+        bw;
+        show = (:experiment, :value, :temperature, :pressure, :unc),
+    )
+    states = box(:states, x0, measurements.y + measurements.h + 54, bw)
+    uncertainties = box(
+        :uncertainties,
+        x0,
+        states.y + states.h + 54,
+        bw;
+        show = (:scope, :row, :quantity, :kind, :value, :k, :level),
+    )
+    io = IOBuffer()
+    for b in (measurements, states, uncertainties)
+        draw_box(io, b)
+        draw_note(io, b, x0 + bw + 26)
+    end
+    draw_arrow(io, states, :row, measurements, :left, :left; xm = x0 - 18)
+    draw_arrow(io, uncertainties, :row, measurements, :left, :left; xm = x0 - 42)
+    height = draw_legend(io, uncertainties.y + uncertainties.h + 30)
+    return wrap(width, height, String(take!(io)), "What a point states besides its columns")
+end
+
+"""
+    equations_and_kinds()
+
+The equations of an experiment, with their symbols and covariances, and the kinds of the
+compounds (polymer, ion, biomaterial, mixture of fixed composition).
+"""
+function equations_and_kinds()
+    width, bw, gap, x0 = 760.0, 330.0, 60.0, 30.0
+    xr = x0 + bw + gap
+    experiments = box(:experiments, x0, 20, bw; show = (:reference, :components))
+    equations = box(:equations, x0, experiments.y + experiments.h + 40, bw)
+    terms = box(
+        :equation_terms,
+        x0,
+        equations.y + equations.h + 40,
+        bw;
+        show = (:equation, :role, :symbol, :target, :component, :value),
+    )
+    covariances = box(
+        :equation_covariances,
+        x0,
+        terms.y + terms.h + 40,
+        bw;
+        show = (:equation, :first, :second, :value),
+    )
+    compounds = box(
+        :compounds,
+        xr,
+        20,
+        bw - 20;
+        show = (:key, :inchikey, :cas, :pubchem, :smiles, :iupac),
+    )
+    kinds = box(:compound_kinds, xr, compounds.y + compounds.h + 40, bw - 20)
+    io = IOBuffer()
+    for b in (experiments, equations, terms, covariances, compounds, kinds)
+        draw_box(io, b)
+    end
+    draw_arrow(io, equations, :experiment, experiments, :left, :left; xm = x0 - 12)
+    draw_arrow(io, terms, :equation, equations, :left, :left; xm = x0 - 20)
+    draw_arrow(io, covariances, :equation, equations, :left, :left; xm = x0 - 28)
+    draw_arrow(io, experiments, :components, compounds, :right, :left)
+    draw_arrow(io, terms, :component, compounds, :right, :left; xm = xr - 22)
+    draw_arrow(io, kinds, :compound, compounds, :right, :right; xm = xr + bw - 20 + 14)
+    draw_arrow(io, kinds, :component, compounds, :right, :right; xm = xr + bw - 20 + 24)
+    height = draw_legend(io, max(covariances.y + covariances.h, kinds.y + kinds.h) + 30)
+    return wrap(
+        width,
+        height,
+        String(take!(io)),
+        "The equations of an experiment and the kinds of compounds",
     )
 end
 

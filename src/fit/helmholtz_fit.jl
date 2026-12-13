@@ -596,12 +596,13 @@ function fit_uncertainty(
     C = fit.covariance[1:N, 1:N]
     rows = NamedTuple[]
     k = options.coverage
+    model = helmholtz_model(fit)
     for (ig, g) in enumerate(data.groups)
         ip = findfirst(==(:pressure), g.args)
         it = findfirst(==(:temperature), g.args)
         (ip === nothing || it === nothing) && continue
         range = 1:length(g.y)
-        conds = statistics_conditions(g, range, context)
+        conds = statistics_conditions(g, range, context, model)
         res = helmholtz_gradients(fit, g, conds[it], conds[ip])
         res === nothing && continue
         G, relative = res
@@ -632,11 +633,12 @@ function fit_uncertainty(
         c === nothing && continue
         push!(rows, c)
         if options.by_region && context !== nothing
+            region_p = region_pressure(g, conds, ip, range)
             regions = [
                 classify_region(
                     options.regions,
                     conds[it][j],
-                    g.conditions[ip][j],
+                    region_p[j],
                     context;
                     phase = g.phase,
                 ) for j in range

@@ -31,6 +31,9 @@ table; asking for rows (a range, a vector, a mask, `:`) gives a copy. An index o
 table is a `BoundsError`; a column that does not exist is an `ArgumentError` that lists the
 columns.
 
+[`column_unit`](@ref) gives the unit of the columns `temperature`, `pressure`, of the state
+columns (`mass_density`, ...) and of `value`, `unc` and `unc_k2`, as text.
+
 Showing the table prints a summary (number of points, references, years, systems, ranges of the
 conditions and of the values of each property) computed at that moment from the columns, then
 the first points.
@@ -41,19 +44,27 @@ struct PointTable{NT<:NamedTuple}
     pressure_unit::String
     # Points the selection left out because they were detected as duplicates (see `points`).
     omitted::Int
+    # The unit of each state column of the table (`table(...; states)`), by its name.
+    state_units::Dict{Symbol,String}
     function PointTable(
         columns::NT,
         temperature_unit::AbstractString = "K",
         pressure_unit::AbstractString = "kPa",
         omitted::Integer = 0,
+        state_units::AbstractDict{Symbol,<:AbstractString} = Dict{Symbol,String}(),
     ) where {NT<:NamedTuple}
         allequal(map(length, values(columns))) ||
             throw(ArgumentError("the columns of a table must have the same length"))
+        # only the state columns the table has: a table of some of the columns drops the others
+        kept = Dict{Symbol,String}(
+            name => String(unit) for (name, unit) in state_units if haskey(columns, name)
+        )
         return new{NT}(
             columns,
             String(temperature_unit),
             String(pressure_unit),
             Int(omitted),
+            kept,
         )
     end
 end
@@ -70,11 +81,52 @@ with_columns(t::PointTable, columns::NamedTuple) = PointTable(
     getfield(t, :temperature_unit),
     getfield(t, :pressure_unit),
     getfield(t, :omitted),
+    getfield(t, :state_units),
 )
 
 # The same table, told how many points the selection left out as duplicates.
-with_omitted(t::PointTable, n::Integer) =
-    PointTable(parent(t), getfield(t, :temperature_unit), getfield(t, :pressure_unit), n)
+with_omitted(t::PointTable, n::Integer) = PointTable(
+    parent(t),
+    getfield(t, :temperature_unit),
+    getfield(t, :pressure_unit),
+    n,
+    getfield(t, :state_units),
+)
+
+"""
+    column_unit(t::PointTable, name::Symbol) -> String
+
+The unit of the column `name` of `t`, as text: the one `table` was asked for (`temperature_unit`,
+`pressure_unit`, `state_units`, `unit`) or the reference one. `value`, `unc` and `unc_k2` have
+the unit of the `unit` column, which must be the same for every point; a column without a unit
+(`doi`, `x1`, ...) is an `ArgumentError`.
+
+```julia
+t = table(points(db; state = :mass_density => (0, Inf)); states = true,
+          state_units = (; mass_density = "g/cm3"))
+column_unit(t, :mass_density)   # "g/cm3"
+column_unit(t, :pressure)       # "kPa"
+```
+"""
+function column_unit(t::PointTable, name::Symbol)
+    column(t, name)   # an unknown column is an error that lists the columns
+    name === :temperature && return getfield(t, :temperature_unit)
+    name === :pressure && return getfield(t, :pressure_unit)
+    units = getfield(t, :state_units)
+    haskey(units, name) && return units[name]
+    if name in (:value, :unc, :unc_k2) && haskey(t, :unit)
+        present = unique(column(t, :unit))
+        length(present) == 1 && return only(present)
+        throw(
+            ArgumentError(
+                "the points of the table have different units: " *
+                join(map(repr, present), ", ") *
+                "; the `unit` column gives the unit of each point",
+            ),
+        )
+    end
+    throw(ArgumentError("the column `$name` has no unit"))
+end
 
 # The line that tells that points are missing, for what is printed.
 function print_omitted(io::IO, n::Integer)
@@ -99,13 +151,17 @@ end
 # Two tables are equal when they have the same columns and units.
 same_units(a::PointTable, b::PointTable) =
     getfield(a, :temperature_unit) == getfield(b, :temperature_unit) &&
-    getfield(a, :pressure_unit) == getfield(b, :pressure_unit)
+    getfield(a, :pressure_unit) == getfield(b, :pressure_unit) &&
+    getfield(a, :state_units) == getfield(b, :state_units)
 Base.:(==)(a::PointTable, b::PointTable) = parent(a) == parent(b) && same_units(a, b)
 Base.isequal(a::PointTable, b::PointTable) =
     isequal(parent(a), parent(b)) && same_units(a, b)
 Base.hash(t::PointTable, h::UInt) = hash(
     parent(t),
-    hash(getfield(t, :temperature_unit), hash(getfield(t, :pressure_unit), h)),
+    hash(
+        getfield(t, :temperature_unit),
+        hash(getfield(t, :pressure_unit), hash(getfield(t, :state_units), h)),
+    ),
 )
 
 Base.keys(t::PointTable) = keys(parent(t))

@@ -4,7 +4,9 @@ shrink!(v::Vector) = (sizehint!(v, length(v); shrink = true); v)
 shrink!(v::PooledFloats) = (shrink!(v.codes); shrink!(v.pool); v)
 shrink!(::Any) = nothing
 
-function shrink!(table::Union{MeasurementTable,ExtraTable,ConditionTable,UncertaintyTable})
+function shrink!(
+    table::Union{MeasurementTable,ExtraTable,ConditionTable,UncertaintyTable,StateTable},
+)
     for name in fieldnames(typeof(table))
         value = getfield(table, name)
         value isa Tuple ? foreach(shrink!, value) : shrink!(value)
@@ -19,7 +21,7 @@ Release the spare capacity of the large columns (measurements, extras, condition
 uncertainties) after the dataset is complete. The values do not change.
 """
 function compact!(ds::Dataset)
-    for table in (ds.measurements, ds.extras, ds.conditions, ds.uncertainties)
+    for table in (ds.measurements, ds.extras, ds.conditions, ds.uncertainties, ds.states)
         shrink!(table)
     end
     return ds

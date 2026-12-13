@@ -220,7 +220,7 @@ end
     store = Dict{String,Any}()
     T.write_dataset((key, value) -> (store[key] = value; nothing), ds)
     back = T.restore_dataset(key -> store[key])
-    @test T.uncertainty_table(back) == T.uncertainty_table(ds)
+    @test isequal(T.uncertainty_table(back), T.uncertainty_table(ds))
     # corrupt the table: a coverage factor that is zero
     push!(ds.uncertainties.scope, 2)
     push!(ds.uncertainties.row, 2)
@@ -231,5 +231,14 @@ end
     push!(ds.uncertainties.k, 0.0)
     push!(ds.uncertainties.level, NaN)
     push!(ds.uncertainties.method, T.NO_ID)
+    push!(ds.uncertainties.negative, NaN)
+    push!(ds.uncertainties.side, 1)
+    push!(ds.uncertainties.distribution, 0)
+    push!(ds.uncertainties.method_text, T.NO_ID)
+    push!(ds.uncertainties.evaluator, T.NO_ID)
+    push!(ds.uncertainties.curve, T.NO_ID)
+    push!(ds.uncertainties.assessment, 0)
+    push!(ds.uncertainties.repetitions, 0)
+    push!(ds.uncertainties.relative, false)
     @test_throws ArgumentError T.validate(ds)
 end
