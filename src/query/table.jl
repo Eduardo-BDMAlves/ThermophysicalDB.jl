@@ -88,7 +88,12 @@ a unit object; `pressure_unit` cannot be combined with `units = :si`.
 in place of the pressure (see [`StateTable`](@ref)), named after the quantity
 (`mass_density`, `molar_volume`, ...) and in its reference unit (`kg/m3`, `m3/mol`, ...; SI
 with `units = :si`), `NaN` where a point does not state it; `states = :mass_density` or a
-vector of names adds those columns whether the points have them or not.
+vector of names adds those columns whether the points have them or not. `state_units` gives
+other units to these columns, as `temperature_unit` and `pressure_unit` do to theirs: a
+`NamedTuple` or pairs from the name of the column to the unit, as text understood by the exact
+parser (`(; mass_density = "g/cm3", molar_volume = "cm3/mol")`) or a unit of a units package; it
+cannot be combined with `units = :si`. With `quantities`, the state columns are quantities in
+their unit too, and [`column_unit`](@ref) gives the unit of each column as text.
 
 `sortby` sorts the points: a column name (`sortby = :temperature`), a pair with a direction
 (`:unc_k2 => :desc`) or a list of them, the first being the most important
@@ -121,6 +126,7 @@ function table(
     fetch_molar_mass::Bool = false,
     strict::Bool = false,
     states = false,
+    state_units = nothing,
 )
     units in TABLE_UNITS ||
         throw(ArgumentError("units must be one of $(TABLE_UNITS), got :$units"))
@@ -130,6 +136,12 @@ function table(
     pressure_unit === nothing ||
         units === :native ||
         throw(ArgumentError("give `pressure_unit` or `units = :si`, not both"))
+    state_units === nothing ||
+        units === :native ||
+        throw(ArgumentError("give `state_units` or `units = :si`, not both"))
+    state_units === nothing ||
+        states !== false ||
+        throw(ArgumentError("`state_units` needs the state columns: give `states` too"))
     ds = view.dataset
     m, ex, rf, pr = ds.measurements, ds.experiments, ds.references, ds.properties
     rows = view.rows
@@ -143,6 +155,7 @@ function table(
     p_choice =
         pressure_unit === nothing ? nothing :
         choose_native_unit(NativePressure(), pressure_unit, backend)
+    s_choices = choose_state_units(state_units, backend)
 
     factor = ones(length(pr))
     offset = zeros(length(pr))
@@ -268,7 +281,17 @@ function table(
         unc_k2,
     )
     details && (columns = merge(columns, detail_columns(ds, rows)))
-    states === false || (columns = merge(columns, state_columns(view, states, units)))
+    state_unit_of = Dict{Symbol,String}()
+    if states !== false
+        state_cols = state_columns(view, states, units, s_choices)
+        columns = merge(columns, state_cols)
+        for name in keys(state_cols)
+            code = Int(state_code_of(name))
+            state_unit_of[name] =
+                haskey(s_choices, code) ? s_choices[code].text :
+                units === :si ? STATE_UNIT_SPECS[code].si : STATE_UNIT_SPECS[code].native
+        end
+    end
     if composition !== nothing
         converted = convert_composition(
             view,
@@ -312,23 +335,77 @@ function table(
             ),
         )
     end
-    for choice in (chosen, t_choice, p_choice)
+    for choice in Iterators.flatten(((chosen, t_choice, p_choice), values(s_choices)))
         backend === nothing && choice !== nothing && (backend = choice.backend)
     end
     temperature_unit = t_choice === nothing ? "K" : t_choice.text
     pressure_unit = p_choice !== nothing ? p_choice.text : units === :si ? "Pa" : "kPa"
-    result =
-        backend === nothing ? PointTable(columns, temperature_unit, pressure_unit) :
-        PointTable(
-            attach_units(columns, units, backend, chosen, t_choice, p_choice),
-            temperature_unit,
-            pressure_unit,
-        )
+    if backend !== nothing
+        columns = attach_units(columns, units, backend, chosen, t_choice, p_choice)
+        columns = attach_state_units(columns, units, backend, s_choices)
+    end
+    result = PointTable(columns, temperature_unit, pressure_unit, 0, state_unit_of)
     return finish_sort(result, sortby, rev, presorted)
 end
 
+# The units of `STATE_QUANTITIES`; the catalog has those of the archive, where no property is
+# given in kJ/kg.
+const STATE_UNIT_SPECS = map(
+    q -> something(
+        unit_spec(q.unit),
+        UnitSpec(q.unit, q.unit, replace(q.unit, "kJ" => "J")),
+    ),
+    STATE_QUANTITIES,
+)
+
+# The entries of `state_units`: a `NamedTuple`, a dictionary, a pair or a vector of pairs.
+state_unit_entries(x::NamedTuple) = pairs(x)
+state_unit_entries(x::AbstractDict) = x
+state_unit_entries(x::Pair) = (x,)
+state_unit_entries(x::AbstractVector{<:Pair}) = x
+state_unit_entries(x) = throw(
+    ArgumentError(
+        "state_units is a NamedTuple or pairs from a state column to its unit, got $(typeof(x))",
+    ),
+)
+
+# The unit asked for each state column, by the code of its quantity: the conversion of the
+# column from the reference unit of the quantity, as for `value` (see `choose_unit`).
+function choose_state_units(state_units, backend)
+    choices = Dict{Int,Any}()
+    state_units === nothing && return choices
+    for (name, unit) in state_unit_entries(state_units)
+        code = Int(state_code_of(Symbol(name)))
+        haskey(choices, code) &&
+            throw(ArgumentError("state_units gives the unit of `$name` twice"))
+        choices[code] = spec_choice(STATE_UNIT_SPECS[code], unit, backend)
+    end
+    return choices
+end
+
+# The state columns as quantities: each one has the unit asked for or its reference unit (SI
+# with `units = :si`), so each is one broadcast through a function barrier.
+function attach_state_units(columns::NamedTuple, units::Symbol, backend, s_choices)
+    attached = map(keys(columns)) do name
+        column = columns[name]
+        name in STATE_QUANTITY_NAMES || return column
+        code = Int(state_code_of(name))
+        spec = STATE_UNIT_SPECS[code]
+        choice = get(s_choices, code, nothing)
+        tag = if choice === nothing
+            parse_unit(backend, units === :si ? spec.si : spec.unitful)
+        elseif choice.tag === nothing   # text, given before the units package was known
+            parse_text_unit(backend, choice.text)
+        else
+            choice.tag
+        end
+        return attach_unit(backend, column, tag)
+    end
+    return NamedTuple{keys(columns)}(attached)
+end
+
 # The columns of `table(...; states)`, in the order of `STATE_QUANTITIES`.
-function state_columns(view::DataView, states, units::Symbol)
+function state_columns(view::DataView, states, units::Symbol, s_choices = Dict{Int,Any}())
     codes = if states === true
         st = view.dataset.states
         present = falses(length(STATE_QUANTITIES))
@@ -344,10 +421,12 @@ function state_columns(view::DataView, states, units::Symbol)
     names = Symbol[STATE_QUANTITIES[c].name for c in codes]
     columns = map(codes) do c
         column = state_column(view, c)
-        if units === :si
-            q = STATE_QUANTITIES[c]
-            to = parse_exact_unit(q.unit)
-            f = exact_float(to.scale)
+        choice = get(s_choices, c, nothing)
+        if choice !== nothing
+            f = choice.factor
+            column = f == 1.0 ? column : clean_floats!(column .* f)
+        elseif units === :si
+            f = STATE_UNIT_SPECS[c].to_si
             f == 1.0 || (column = clean_floats!(column .* f))
         end
         column
@@ -367,7 +446,7 @@ function choose_native_unit(kind, unit, backend)
     if unit isa Union{AbstractString,Symbol}
         text = String(unit)
         affine = FloatAffine(inv(named_unit(kind, text)))
-        tag = backend === nothing ? nothing : parse_unit(backend, text)
+        tag = backend === nothing ? nothing : parse_text_unit(backend, text)
         return (; affine, text, backend = nothing, tag)
     end
     owner = backend === nothing ? backend_of(unit) : backend
@@ -403,6 +482,21 @@ function choose_unit(view::DataView, unit, backend)
             "so it cannot be converted",
         ),
     )
+    return spec_choice(spec, unit, backend)
+end
+
+# A unit given as text in the syntax of the exact parser (`"g/cm3"`, `"mPa s"`), as a unit of
+# the units package, whose parser wants the exponents and the products written out
+# (`"g/cm^3"`, `"mPa*s"`).
+parse_text_unit(backend, text::AbstractString) = parse_unit(backend, uparse_syntax(text))
+
+function uparse_syntax(text::AbstractString)
+    out = replace(strip(text), r"(?<=[A-Za-zµμΩ])(-?\d+)" => s"^\1")
+    return replace(out, r"\s*\*\s*|\s+" => "*")
+end
+
+# The conversion of a column in the unit of `spec` into `unit`.
+function spec_choice(spec::UnitSpec, unit, backend)
     if unit isa Union{AbstractString,Symbol}
         text = String(unit)
         affine = quantity_affine(spec, text)
@@ -411,7 +505,7 @@ function choose_unit(view::DataView, unit, backend)
                 "cannot read \"$text\" as a unit; the manual lists the symbols the package knows",
             ),
         )
-        tag = backend === nothing ? nothing : parse_unit(backend, text)
+        tag = backend === nothing ? nothing : parse_text_unit(backend, text)
         return property_choice(spec, affine, text, nothing, tag)
     end
     owner = backend === nothing ? backend_of(unit) : backend
@@ -567,6 +661,18 @@ function display_columns(cols)
             name = first(entry)
             name === :temperature ? (name => temperature_label) :
             name === :pressure ? (name => pressure_label) : entry
+        end
+        # the state columns, after the conditions, with their units
+        states = sort!(
+            [
+                name => string(name, " [", unit, "]") for
+                (name, unit) in getfield(cols, :state_units)
+            ];
+            by = entry -> state_code_of(first(entry)),
+        )
+        if !isempty(states)
+            at = findfirst(entry -> first(entry) === :pressure, labelled)
+            labelled = (labelled[1:at]..., states..., labelled[(at+1):end]...)
         end
     end
     if all(entry -> haskey(cols, first(entry)), labelled)

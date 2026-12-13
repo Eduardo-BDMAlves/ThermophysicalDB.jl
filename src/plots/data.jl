@@ -147,8 +147,8 @@ point error): text (`"MPa"`, `"degC"`, `"mPa s"`), or a unit of Unitful or FlexU
 read as text; the columns of a figure are always plain numbers. `calc` is a vector of calculated values in the unit of the table, one per point,
 for a figure to compare with; for several models give a `NamedTuple` or a `Dict` of such vectors
 (`calc = (literature = v1, fitted = v2)`, the names are the labels of the legend), a vector of
-`label => values` pairs or a vector of vectors. `states` adds the state columns of the points, as
-in [`table`](@ref). Building it once and giving it to several figures
+`label => values` pairs or a vector of vectors. `states` adds the state columns of the points, and
+`state_units` chooses their units, as in [`table`](@ref). Building it once and giving it to several figures
 saves the work of the table.
 """
 function plotdata(
@@ -160,6 +160,7 @@ function plotdata(
     sortby = [:doi, :temperature],
     this_work = :auto,
     states = false,
+    state_units = nothing,
     kwargs...,
 )
     if source isa PlotData
@@ -170,6 +171,10 @@ function plotdata(
     unit = plot_unit(unit)
     temperature_unit = plot_unit(temperature_unit)
     pressure_unit = plot_unit(pressure_unit)
+    state_units === nothing || (
+        state_units =
+            [name => plot_unit(u) for (name, u) in state_unit_entries(state_units)]
+    )
     if source isa PointTable
         isempty(kwargs) || throw(
             ArgumentError(
@@ -180,9 +185,18 @@ function plotdata(
     end
     view = isempty(kwargs) ? source : points(source; kwargs...)
     t = if view isa DatabaseView && this_work !== :auto
-        table(view; unit, temperature_unit, pressure_unit, sortby, this_work, states)
+        table(
+            view;
+            unit,
+            temperature_unit,
+            pressure_unit,
+            sortby,
+            this_work,
+            states,
+            state_units,
+        )
     else
-        table(view; unit, temperature_unit, pressure_unit, sortby, states)
+        table(view; unit, temperature_unit, pressure_unit, sortby, states, state_units)
     end
     return PlotData(t, calc, reference_infos(view))
 end

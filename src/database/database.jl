@@ -817,6 +817,8 @@ function joined_table(
         merge(merged, (; database = names)),
         getfield(first_table, :temperature_unit),
         getfield(first_table, :pressure_unit),
+        0,
+        getfield(first_table, :state_units),
     )
     return finish_sort(result, sortby, rev, false)
 end

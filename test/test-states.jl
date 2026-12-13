@@ -345,7 +345,80 @@ end
         @test r.points == 2
         w = T.points(db; doi = "10.5555/Mine-states-2")
         @test T.state_column(w, :mass_density) == [996.5, 993.3]
+        # the table of a selection of both databases keeps the unit of its state columns
+        u = T.points(db; component = "water")
+        @test count(!isempty, u.parts) == 2
+        t = T.table(u; states = true, state_units = (; mass_density = "g/cm3"))
+        @test haskey(t, :database) && T.column_unit(t, :mass_density) == "g/cm3"
+        @test sort(filter(!isnan, t.mass_density)) ≈ [0.9933, 0.9933, 0.9965, 0.9965]
     end
+end
+
+@testitem "the state columns of a table take the unit asked for, as quantities too" setup =
+    [StatesFixture] tags = [:unit, :fast] begin
+    using Unitful: Unitful, @u_str, ustrip, unit
+    T = ThermophysicalDB
+    ds = StatesFixture.dataset()
+    v = T.DataView(ds)
+    # without a units package: plain numbers, and the unit kept by the table
+    t = T.table(v; states = true)
+    @test T.column_unit(t, :mass_density) == "kg/m3"
+    @test T.column_unit(t, :amount_density) == "mol/m3"
+    @test (T.column_unit(t, :temperature), T.column_unit(t, :pressure)) == ("K", "kPa")
+    t = T.table(v; states = true, state_units = (; mass_density = "g/cm3"))
+    @test isequal(t[:mass_density], [0.7853, 0.7853, NaN, NaN, NaN])
+    @test isequal(t[:amount_density], [NaN, NaN, 8000.0, 9000.0, NaN])
+    @test T.column_unit(t, :mass_density) == "g/cm3"
+    @test T.column_unit(t[[:temperature, :mass_density]], :mass_density) == "g/cm3"
+    @test !haskey(getfield(t[[:temperature]], :state_units), :mass_density)
+    @test occursin("mass_density [g/cm3]", sprint(show, MIME"text/plain"(), t))
+    t = T.table(v; states = [:molar_volume], state_units = [:molar_volume => "cm3/mol"])
+    @test T.column_unit(t, :molar_volume) == "cm3/mol"
+    t = T.table(v; states = true, units = :si)
+    @test T.column_unit(t, :mass_density) == "kg/m^3"
+    @test_throws ArgumentError T.column_unit(t, :doi)
+
+    # with quantities, every state column is a column of quantities of one concrete type (the
+    # last point is of another property, in another unit)
+    v = T.DataView(ds, Int32[1, 2, 3, 4])
+    t = T.table(v; states = true, quantities = Unitful)
+    @test isconcretetype(eltype(t[:mass_density]))
+    @test unit(first(t[:mass_density])) == u"kg/m^3"
+    @test unit(t[:amount_density][3]) == u"mol/m^3"
+    @test isnan(ustrip(t[:mass_density][3]))
+    t = T.table(
+        v;
+        states = true,
+        quantities = Unitful,
+        state_units = (; mass_density = "g/cm3"),
+    )
+    @test unit(first(t[:mass_density])) == u"g/cm^3" &&
+          ustrip(first(t[:mass_density])) ≈ 0.7853
+    # a unit object chooses the units package by itself
+    t = T.table(v; states = true, state_units = (; amount_density = u"mol/L"))
+    @test unit(t[:amount_density][3]) == u"mol/L" && ustrip(t[:amount_density][3]) ≈ 8.0
+    @test unit(first(t[:mass_density])) == u"kg/m^3"
+    t = T.table(v; states = true, units = :si, quantities = Unitful)
+    @test unit(first(t[:mass_density])) == u"kg/m^3"
+
+    @test_throws ArgumentError T.table(v; state_units = (; mass_density = "g/cm3"))
+    @test_throws ArgumentError T.table(
+        v;
+        states = true,
+        units = :si,
+        state_units = (; mass_density = "g/cm3"),
+    )
+    @test_throws ArgumentError T.table(
+        v;
+        states = true,
+        state_units = (; mass_density = "kPa"),
+    )
+    @test_throws ArgumentError T.table(
+        v;
+        states = true,
+        state_units = (; density = "g/cm3"),
+    )
+    @test_throws ArgumentError T.table(v; states = true, state_units = "g/cm3")
 end
 
 @testitem "a fit reads the density of a point given at (rho, T)" setup =

@@ -47,6 +47,7 @@ measured_properties
 DataView
 table
 PointTable
+column_unit
 Base.sort(::ThermophysicalDB.PointTable)
 Base.sort!(::ThermophysicalDB.PointTable)
 Base.sortperm(::ThermophysicalDB.PointTable)

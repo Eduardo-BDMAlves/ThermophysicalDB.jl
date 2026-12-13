@@ -372,7 +372,7 @@ function fit_data(
     screening = OutlierResult[]
     states = takes_states(model) ? collect(FIT_STATE_COLUMNS) : false
     d = if outliers === nothing
-        plotdata(source; states, kwargs...)
+        plotdata(source; kwargs..., states, state_units = nothing)
     else
         selection, screening = screen_outliers(source, outliers, disputed; kwargs...)
         plotdata(selection; states, (k => v for (k, v) in kwargs if k in PLOTDATA_KEYS)...)
