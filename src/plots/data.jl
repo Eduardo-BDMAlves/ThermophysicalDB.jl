@@ -15,23 +15,65 @@ const RefKey = Tuple{String,String,Int16}
     PlotData
 
 The points of a selection prepared for the figures, from [`plotdata`](@ref): a
-[`PointTable`](@ref) (`table`), the calculated values (`calc`, when they were given) and the
-values that the models gave, which are kept so that a model runs once for each set of
+[`PointTable`](@ref) (`table`), the calculated values (`calc`, a vector of series, with their
+`calc_labels`, when they were given) and the values that the models gave, which are kept so that a model runs once for each set of
 conditions. Every `plot_*` function takes one, or builds it from a selection.
 """
 struct PlotData
     table::PointTable
-    calc::Union{Nothing,Vector{Float64}}
+    calc::Union{Nothing,Vector{Vector{Float64}}}
+    calc_labels::Vector{String}
     cache::Dict{Any,Vector{Float64}}
     refs::Dict{RefKey,RefInfo}
 end
 
-PlotData(t::PointTable, calc = nothing, refs = Dict{RefKey,RefInfo}()) = PlotData(
-    t,
-    calc === nothing ? nothing : Vector{Float64}(calc),
-    Dict{Any,Vector{Float64}}(),
-    refs,
-)
+function PlotData(t::PointTable, calc = nothing, refs = Dict{RefKey,RefInfo}())
+    series, labels = calc_series(calc, length(t))
+    return PlotData(t, series, labels, Dict{Any,Vector{Float64}}(), refs)
+end
+
+# The calculated values that `plotdata` is given as a list of series with their labels: one
+# vector (label "calc"), a vector of vectors, a `NamedTuple` or a `Dict` of vectors, or a vector of
+# `label => values` pairs. Every series has one value for each point.
+function calc_series(calc, n::Integer)
+    calc === nothing && return nothing, String[]
+    entries = if calc isa AbstractVector{<:Real}
+        ["calc" => calc]
+    elseif calc isa NamedTuple
+        [string(k) => v for (k, v) in pairs(calc)]
+    elseif calc isa AbstractDict
+        [string(k) => v for (k, v) in calc]
+    elseif calc isa AbstractVector{<:Pair}
+        [string(k) => v for (k, v) in calc]
+    elseif calc isa AbstractVector{<:AbstractVector{<:Real}}
+        [(length(calc) == 1 ? "calc" : "calc $i") => v for (i, v) in enumerate(calc)]
+    else
+        throw(
+            ArgumentError(
+                "`calc` is a vector of values, a vector of them, a NamedTuple or a Dict of vectors, or a vector of `label => values`, got $(typeof(calc))",
+            ),
+        )
+    end
+    for (label, v) in entries
+        length(v) == n || throw(
+            DimensionMismatch(
+                "the calculated values $(repr(label)) have $(length(v)) values, the data have $n points",
+            ),
+        )
+    end
+    return [Vector{Float64}(v) for (_, v) in entries],
+    unique_labels([l for (l, _) in entries])
+end
+
+# The same labels, with a number after the ones that repeat ("PCSAFT", "PCSAFT (2)").
+function unique_labels(labels::AbstractVector{<:AbstractString})
+    seen = Dict{String,Int}()
+    return map(labels) do l
+        k = get(seen, l, 0) + 1
+        seen[l] = k
+        k == 1 ? String(l) : string(l, " (", k, ")")
+    end
+end
 
 Base.length(d::PlotData) = length(d.table)
 Base.parent(d::PlotData) = d.table
@@ -103,8 +145,10 @@ Prepare the points for the figures. `source` is a selection ([`DataView`](@ref),
 `temperature_unit` and `pressure_unit` are the ones of [`table`](@ref) (exact, without floating
 point error): text (`"MPa"`, `"degC"`, `"mPa s"`), or a unit of Unitful or FlexUnits, which is
 read as text; the columns of a figure are always plain numbers. `calc` is a vector of calculated values in the unit of the table, one per point,
-for a figure to compare with. Building it once and giving it to several figures saves the
-work of the table.
+for a figure to compare with; for several models give a `NamedTuple` or a `Dict` of such vectors
+(`calc = (literature = v1, fitted = v2)`, the names are the labels of the legend), a vector of
+`label => values` pairs or a vector of vectors. Building it once and giving it to several figures
+saves the work of the table.
 """
 function plotdata(
     source;
@@ -116,7 +160,11 @@ function plotdata(
     this_work = :auto,
     kwargs...,
 )
-    source isa PlotData && return source
+    if source isa PlotData
+        # Data that are ready are used as they are; `calc` adds calculated values to them.
+        calc === nothing && return source
+        return PlotData(source.table, calc, source.refs)
+    end
     unit = plot_unit(unit)
     temperature_unit = plot_unit(temperature_unit)
     pressure_unit = plot_unit(pressure_unit)
@@ -140,7 +188,8 @@ end
 # The part of the data in a mask (a table with those rows, the calculated values of them).
 function subset_data(d::PlotData, mask::AbstractVector{Bool})
     t = d.table[mask]
-    return PlotData(t, d.calc === nothing ? nothing : d.calc[mask], d.refs)
+    calc = d.calc === nothing ? nothing : [v[mask] for v in d.calc]
+    return PlotData(t, calc, d.calc_labels, Dict{Any,Vector{Float64}}(), d.refs)
 end
 
 # One data set per property, for the facets.
@@ -208,35 +257,148 @@ end
 The values that `model` gives at the conditions of the points: `model(args...)` for each point,
 with `:temperature` in kelvin, `:pressure` in pascal and `:x1`, `:x2`, `:x3` as they are in the
 table (`model(p, T)` is the default; `args = (:temperature,)` is `model(T)` for a property on
-the saturation line, `(:temperature, :x1)` is `model(T, x)`). It must return the value in the
-unit of the points. The values are kept in the data: the same model with the same arguments
-runs once. A `DomainError` is a `NaN` (a model that is not defined at a point), any other error
+the saturation line, `(:temperature, :x1)` is `model(T, x)`). It must return the value in SI
+(kg/m3, Pa, ...): the values are converted to the unit of the points here. The values are kept in the data: the same model with the same arguments
+runs once. A model of type [`AbstractModel`](@ref) is evaluated for all the points at once with
+[`evaluate!`](@ref), by phase, and the data must have one property. A `DomainError` is a `NaN` (a model that is not defined at a point), any other error
 goes up.
 """
 function model_values(d::PlotData, model; args::Tuple = (:pressure, :temperature))
     return get!(d.cache, (model, args)) do
         columns = map(a -> conditions_si(d, a), args)
         out = Vector{Float64}(undef, length(d))
-        for i in eachindex(out)
-            out[i] = try
-                Float64(model(map(c -> c[i], columns)...))
-            catch err
-                err isa DomainError ? NaN : rethrow()
+        if model isa AbstractModel
+            evaluate_points!(out, d, model, columns)
+        else
+            for i in eachindex(out)
+                out[i] = try
+                    Float64(model(map(c -> c[i], columns)...))
+                catch err
+                    err isa DomainError ? NaN : rethrow()
+                end
             end
         end
-        out
+        from_si!(out, d)
     end
 end
 
-# The calculated values of the figure: those of `model`, or the ones given to `plotdata`.
-function calculated(d::PlotData, model, args)
-    model === nothing || return model_values(d, model; args)
+# The values of a model, which are in SI, in the unit of each point.
+function from_si!(out::Vector{Float64}, d::PlotData)
+    units = column(d, :unit)
+    isempty(units) && return out
+    if allequal(units)
+        factor = unit_si_factor(units[1])
+        factor == 1.0 || (out ./= factor)
+    else
+        factors = Dict{String,Float64}()
+        for i in eachindex(out)
+            out[i] /= get!(() -> unit_si_factor(units[i]), factors, units[i])
+        end
+    end
+    return out
+end
+
+# The values of a model of type `AbstractModel` at the points of the data, which are of one
+# property; the points of each phase are evaluated together, since a model may have a root for
+# each phase.
+function evaluate_points!(out::Vector{Float64}, d::PlotData, model::AbstractModel, columns)
+    property = only_property(d)
+    phases = column(d, :phase)
+    kinds = unique(phases)
+    if length(kinds) == 1
+        return evaluate!(out, model, property, columns; phase = kinds[1])
+    end
+    for phase in kinds
+        rows = findall(==(phase), phases)
+        part = Vector{Float64}(undef, length(rows))
+        evaluate!(part, model, property, map(c -> c[rows], columns); phase)
+        out[rows] .= part
+    end
+    return out
+end
+
+"""
+    model_label(model) -> String
+
+The name that the figures give to `model` in the legend when several models are compared and no
+`labels` are given: the name of the type for an [`AbstractModel`](@ref) (a [`ClapeyronModel`](@ref)
+gives the name of its equation, `"PCSAFT"`), `"model"` for any other. Define a method for a model
+of your own to name it everywhere; the `labels` keyword of a figure, or a `label => model` pair or
+a `NamedTuple` of models, name them in one figure.
+"""
+model_label(::Any) = "model"
+model_label(m::AbstractModel) = string(nameof(typeof(m)))
+
+# The models of the keyword `model` of a figure as a list of `(label, model)`: one model, a vector
+# or a tuple of them, a vector of `label => model`, or a `NamedTuple` or a `Dict` of models. The
+# `labels` keyword names them when the models carry no name; models that share a name get a number.
+function model_entries(model, labels)
+    named = nothing
+    models = if model isa NamedTuple
+        named = [string(k) for k in keys(model)]
+        collect(values(model))
+    elseif model isa AbstractDict
+        named = [string(k) for k in keys(model)]
+        collect(values(model))
+    elseif model isa AbstractVector{<:Pair} || model isa Tuple{Vararg{Pair}}
+        named = [string(first(p)) for p in model]
+        [last(p) for p in model]
+    elseif model isa AbstractVector || model isa Tuple
+        collect(model)
+    else
+        [model]
+    end
+    isempty(models) && throw(ArgumentError("`model` is an empty list of models"))
+    given = labels === nothing ? nothing : [string(l) for l in labels]
+    given === nothing ||
+        length(given) == length(models) ||
+        throw(
+            ArgumentError(
+                "`labels` has $(length(given)) names for $(length(models)) models",
+            ),
+        )
+    names = if given !== nothing
+        given
+    elseif named !== nothing
+        named
+    elseif length(models) == 1 && !(model isa AbstractVector || model isa Tuple)
+        ["model"]
+    else
+        [model_label(m) for m in models]
+    end
+    return collect(zip(unique_labels(names), models))
+end
+
+# The calculated values of a figure that draws several models: a `label => values` for each model
+# of the keyword `model`, or each series that was given to `plotdata`.
+function calculated_series(d::PlotData, model, args, labels = nothing)
+    if model !== nothing
+        return [
+            label => model_values(d, m; args) for (label, m) in model_entries(model, labels)
+        ]
+    end
     d.calc === nothing && throw(
         ArgumentError(
-            "this figure compares with a model: give `model = f` or `calc = ...` (in `plotdata`)",
+            "this figure compares with a model: give `model = f` (or a vector of models) or `calc = ...` (in `plotdata`)",
         ),
     )
-    return d.calc
+    names = labels === nothing ? d.calc_labels : unique_labels([string(l) for l in labels])
+    length(names) == length(d.calc) || throw(
+        ArgumentError("`labels` has $(length(names)) names for $(length(d.calc)) series"),
+    )
+    return [n => v for (n, v) in zip(names, d.calc)]
+end
+
+# The calculated values of a figure that draws one model: those of `model`, or the ones given to
+# `plotdata`.
+function calculated(d::PlotData, model, args)
+    series = calculated_series(d, model, args)
+    length(series) == 1 || throw(
+        ArgumentError(
+            "this figure draws one model, got $(length(series)); use `plot_comparison`, `plot_parity` or `plot_residuals` to compare several",
+        ),
+    )
+    return last(only(series))
 end
 
 # ----------------------------------------------------------------------------------

@@ -157,6 +157,18 @@ function model_line(
     )
 end
 
+# The colour and the line of model `k` of `n` in a figure that compares several models. With one
+# model the colour is the one that the figures always had; the lines differ as well, so that the
+# models can be told apart in black and white.
+const MODEL_COLOR_ORDER = (5, 4, 3, 6, 9, 2, 8, 10)
+const MODEL_LINESTYLES = (:solid, :dash, :dot, :dashdot)
+function model_color(style::PlotStyle, k::Integer, n::Integer)
+    n == 1 && return style.palette[min(5, end)]
+    return style.palette[mod1(MODEL_COLOR_ORDER[mod1(k, end)], length(style.palette))]
+end
+model_linestyle(k::Integer, n::Integer) =
+    n == 1 ? :solid : MODEL_LINESTYLES[mod1(k, length(MODEL_LINESTYLES))]
+
 # The uncertainty of the points as the deviation panel shows it.
 function deviation_uncertainty(spec::DeviationSpec, d::PlotData)
     spec.kind in (:relative, :absolute) || return nothing
@@ -254,6 +266,7 @@ function figure_comparison(
     data;
     x::Symbol = :temperature,
     model = nothing,
+    labels = nothing,
     args::Tuple = (:pressure, :temperature),
     xunit = nothing,
     yunit = nothing,
@@ -276,23 +289,42 @@ function figure_comparison(
     spec = deviation_spec_of(deviation, deviation_unit, absolute_value; alpha, epsilon)
     xs = variable_values(d, x)
     ys = Float64.(column(d, :value))
-    calc = calculated(d, model, args)
-    dev = deviation!(Vector{Float64}(undef, length(d)), ys, calc, spec)
+    series = calculated_series(d, model, args, labels)
+    n = length(series)
+    devs = [
+        deviation!(Vector{Float64}(undef, length(d)), ys, calc, spec) for
+        (_, calc) in series
+    ]
     groups = point_groups(d, o.marker_by; label_style = o.label_style)
     symbol = symbol_of(property)
     unit = value_unit(d, property)
 
-    top = group_layers(o.style, groups, xs, ys)
-    pushfirst!(
-        top,
+    # The lines go first (under the points), in the order of the models, which is the one of the legend.
+    top = Layer[
         model_line(
             xs,
             calc;
-            color = o.style.palette[min(5, end)],
-            label = model === nothing ? "calc" : "model",
-        ),
-    )
-    bottom = group_layers(o.style, groups, xs, dev)
+            color = model_color(o.style, k, n),
+            linestyle = model_linestyle(k, n),
+            label,
+        ) for (k, (label, calc)) in enumerate(series)
+    ]
+    append!(top, group_layers(o.style, groups, xs, ys))
+    # With several models each one has its colour in the deviations, and the markers still tell
+    # the references apart; the uncertainty of the points is then drawn around zero.
+    bottom = Layer[]
+    for (k, dev) in enumerate(devs)
+        append!(
+            bottom,
+            group_layers(
+                o.style,
+                groups,
+                xs,
+                dev;
+                color = n == 1 ? nothing : model_color(o.style, k, n),
+            ),
+        )
+    end
     pushfirst!(
         bottom,
         Layer(;
@@ -305,7 +337,13 @@ function figure_comparison(
     )
     append!(
         bottom,
-        uncertainty_layers(o.uncertainty, xs, dev, deviation_uncertainty(spec, d), o.style),
+        uncertainty_layers(
+            o.uncertainty,
+            xs,
+            n == 1 ? devs[1] : zeros(length(xs)),
+            deviation_uncertainty(spec, d),
+            o.style,
+        ),
     )
 
     xlabel = variable_label(d, x; format = o.format)
@@ -413,7 +451,13 @@ function figure_lines(
     groups = point_groups(sub, o.marker_by; label_style = o.label_style)
     layers = group_layers(o.style, groups, xs[keep], ys[keep]; color = cond_keep)
     if model !== nothing
-        calc = model_values(sub, model; args)
+        entries = model_entries(model, nothing)
+        length(entries) == 1 || throw(
+            ArgumentError(
+                "the lines of a condition are drawn for one model, got $(length(entries)); use `plot_comparison` to compare several",
+            ),
+        )
+        calc = model_values(sub, last(only(entries)); args)
         for c in clusters
             rows = [findfirst(==(i), keep) for i in c]
             push!(
@@ -459,6 +503,7 @@ relative deviation (in percent). See [`plot_parity`](@ref).
 function figure_parity(
     data;
     model = nothing,
+    labels = nothing,
     args::Tuple = (:pressure, :temperature),
     bands::AbstractVector{<:Real} = [1, 5, 10],
     yunit = nothing,
@@ -470,10 +515,31 @@ function figure_parity(
     property = only_property(d)
     unit = value_unit(d, property)
     ys = Float64.(column(d, :value))
-    calc = calculated(d, model, args)
+    series = calculated_series(d, model, args, labels)
+    n = length(series)
     groups = point_groups(d, o.marker_by; label_style = o.label_style)
-    layers = group_layers(o.style, groups, calc, ys)
-    finite = [v for v in vcat(calc, ys) if isfinite(v)]
+    layers = Layer[]
+    for (k, (label, calc)) in enumerate(series)
+        # One colour for each model; the markers still tell the references apart. The legend of a
+        # model with several references is "model: reference".
+        mine = group_layers(
+            o.style,
+            groups,
+            calc,
+            ys;
+            color = n == 1 ? nothing : model_color(o.style, k, n),
+        )
+        if n > 1
+            mine = [
+                Layer(;
+                    (f => getfield(l, f) for f in fieldnames(Layer) if f !== :label)...,
+                    label = length(groups) == 1 ? label : string(label, ": ", l.label),
+                ) for l in mine
+            ]
+        end
+        append!(layers, mine)
+    end
+    finite = [v for (_, calc) in series for v in vcat(calc, ys) if isfinite(v)]
     isempty(finite) && throw(ArgumentError("there are no finite values to compare"))
     lo, hi = extrema(finite)
     span = [lo, hi]
@@ -598,6 +664,7 @@ function figure_residuals(
     by::Symbol = :reference,
     kind::Symbol = :violin,
     model = nothing,
+    labels = nothing,
     args::Tuple = (:pressure, :temperature),
     deviation = nothing,
     deviation_unit = nothing,
@@ -616,8 +683,12 @@ function figure_residuals(
     unit = value_unit(d, property)
     spec = deviation_spec_of(deviation, deviation_unit, absolute_value; alpha, epsilon)
     ys = Float64.(column(d, :value))
-    calc = calculated(d, model, args)
-    dev = deviation!(Vector{Float64}(undef, length(d)), ys, calc, spec)
+    series = calculated_series(d, model, args, labels)
+    n = length(series)
+    devs = [
+        deviation!(Vector{Float64}(undef, length(d)), ys, calc, spec) for
+        (_, calc) in series
+    ]
     groups = point_groups(d, by; label_style = o.label_style)
     layers = Layer[spec.kind === :smape ?
           Layer(; kind = :hline, y = [0.0], color = o.style.foreground, alpha = 0.0) :
@@ -628,19 +699,24 @@ function figure_residuals(
         linestyle = :dash,
         width = 1.0,
     )]
-    for (k, g) in enumerate(groups)
+    # Several models sit side by side inside the place of each group, each in its colour.
+    slot = 0.8 / n
+    for (k, g) in enumerate(groups), (m, dev) in enumerate(devs)
         values = [v for v in dev[g.rows] if isfinite(v)]
         isempty(values) && continue
-        color = if g.highlight
+        center = k + (m - (n + 1) / 2) * slot
+        color = if n > 1
+            model_color(o.style, m, n)
+        elseif g.highlight
             o.style.highlight
         else
             o.style.palette[mod1(k, length(o.style.palette))]
         end
         if length(values) >= MIN_POINTS_VIOLIN && kind !== :box
-            append!(layers, violin_layers(k, values, color))
-            kind === :both && append!(layers, box_layers(k, values, 0.08, color))
+            append!(layers, violin_layers(center, values, color; width = 0.4 / n))
+            kind === :both && append!(layers, box_layers(center, values, 0.08 / n, color))
         else
-            append!(layers, box_layers(k, values, 0.25, color))
+            append!(layers, box_layers(center, values, 0.25 / n, color))
         end
         if show_points
             marker, filled, _ = group_look(o.style, g, k)
@@ -648,14 +724,30 @@ function figure_residuals(
                 layers,
                 Layer(;
                     kind = :scatter,
-                    x = [k + jitter(i, 0.3) for i in eachindex(values)],
+                    x = [center + jitter(i, 0.3 / n) for i in eachindex(values)],
                     y = values,
                     color,
                     marker,
                     filled,
                     size = max(o.style.markersize - 3, 3.0),
                     alpha = 0.7,
-                    label = g.label,
+                    label = n == 1 ? g.label : "",
+                ),
+            )
+        end
+    end
+    # The names of the models, with their colours, when there are several.
+    if n > 1
+        for (m, (label, _)) in enumerate(series)
+            push!(
+                layers,
+                Layer(;
+                    kind = :scatter,
+                    x = [NaN],
+                    y = [NaN],
+                    color = model_color(o.style, m, n),
+                    label,
+                    size = o.style.markersize,
                 ),
             )
         end
@@ -665,7 +757,7 @@ function figure_residuals(
         layers,
         ylabel = deviation_label(spec, symbol, unit; format = o.format),
         xticks = (Float64.(1:length(groups)), [g.label for g in groups]),
-        legend = false,
+        legend = n > 1,
         colormap = o.style.colormap,
     )
     return FigureSpec(;

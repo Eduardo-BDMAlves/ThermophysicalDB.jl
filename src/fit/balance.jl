@@ -1,0 +1,153 @@
+# The balance of the groups of a fit: how much each property and phase counts in the loss, made
+# from the uncertainty of the measurements and from how far the model is from the data.
+
+# ----------------------------------------------------------------------------------
+# The balance of the groups
+# ----------------------------------------------------------------------------------
+
+"""
+    group_scales(problem, θ; subset = :train) -> NamedTuple
+
+The two parts of the relative scale of each group (`σ²` of its points) that the balance of
+[`fit_parameters`](@ref) uses, at the parameters `θ`:
+
+  - `measurement`: the standard uncertainty of the measurements, the median of the relative
+    uncertainty of the points divided by `k = 2` (`NaN` when the data have none);
+  - `model`: how far the model is from the data, `1.4826` times the median of `|log(calculated /
+    measured)|` (`NaN` for a group with fewer than $BALANCE_MIN_POINTS points, where it would be an estimate of a
+    handful of numbers).
+
+The median of the absolute value is a robust scale: a few outliers do not change it, and, being
+taken from the logarithm, a deviation of `+20 %` and one of `-20 %` weigh the same. It keeps the
+offset of the model (a model that is `20 %` high everywhere has a model scale of about `0.2`),
+which the spread around the median would hide.
+"""
+function group_scales(p::FitProblem, θ::AbstractVector{<:Real}; subset::Symbol = :train)
+    model = build_model(p, θ)
+    n = length(p.data.groups)
+    measurement = fill(NaN, n)
+    modelled = fill(NaN, n)
+    for (i, g) in enumerate(p.data.groups)
+        range = subset_range(g, subset)
+        isempty(range) && continue
+        known = filter(isfinite, g.uncertainty[range])
+        isempty(known) || (measurement[i] = median!(known) / 2)
+        length(range) >= BALANCE_MIN_POINTS || continue
+        calc = group_calculated(g, model, range, Float64)
+        logs = Float64[]
+        for (j, c) in zip(range, calc)
+            y = g.y[j]
+            isfinite(c) && c > 0 && y > 0 && push!(logs, abs(log(c / y)))
+        end
+        length(logs) >= BALANCE_MIN_POINTS && (modelled[i] = 1.4826 * median!(logs))
+    end
+    return (; measurement, model = modelled)
+end
+
+# The balance that the scales ask for: `1 / σ²` of each group, with `σ² = u² + s²` (`u` the
+# measurement part, `s` the model part, either one when the other is missing), at least the floor,
+# normalized to a geometric mean of 1 after being kept within `[1/sqrt(R), sqrt(R)]`, so that the
+# weights of two groups are at most a factor `R` apart. A group with no scale at all keeps 1.
+function balance_target(scales, ratio::Real)
+    n = length(scales.measurement)
+    sigma = fill(NaN, n)
+    for i = 1:n
+        u, s = scales.measurement[i], scales.model[i]
+        parts = (isfinite(u) ? u^2 : 0.0) + (isfinite(s) ? s^2 : 0.0)
+        (isfinite(u) || isfinite(s)) && (sigma[i] = max(sqrt(parts), BALANCE_SIGMA_FLOOR))
+    end
+    known = findall(isfinite, sigma)
+    target = ones(n)
+    isempty(known) && return target
+    logs = -2 .* log.(sigma[known])
+    centre = sum(logs) / length(logs)
+    half = log(ratio) / 2
+    # Clamped to [1/sqrt(R), sqrt(R)] and normalized again, so that the geometric mean is 1.
+    clamped = clamp.(logs .- centre, -half, half)
+    target[known] .= exp.(clamped .- sum(clamped) / length(clamped))
+    return target
+end
+
+# The ratio of the option `balance_ratio`.
+function balance_ratio_of(ratio)
+    ratio === :auto && return BALANCE_AUTOMATIC_RATIO
+    (ratio isa Real && ratio > 1) || throw(
+        ArgumentError(
+            "balance_ratio is :auto or a number larger than 1, got $(repr(ratio))",
+        ),
+    )
+    return Float64(ratio)
+end
+
+"""
+    balance_report(result::FitResult) -> Vector{NamedTuple}
+
+The balance of the groups that [`fit_parameters`](@ref) used in each round (`balance = :auto`): for
+each round and group, the `property`, the `phase`, the number of training points `n`, the `weight`
+(the multiplier that the balance put on the loss of the group, a geometric mean of 1 over
+the groups; round 0 is the fit without balance) and the two parts of the scale it came from,
+`sigma_measurement` and `sigma_model` (relative, see [`group_scales`](@ref); `NaN` when a part
+was not available). The multipliers of `fit_data(...; group_weights = ...)` are on top of the
+balance and are not in this table.
+"""
+function balance_report(r::FitResult)
+    h = r.history
+    h === nothing && throw(ArgumentError("this result has no history of the fit"))
+    rows = NamedTuple[]
+    for k in eachindex(h.weights), (i, (property, phase)) in enumerate(h.groups)
+        group = r.problem.data.groups[i]
+        push!(
+            rows,
+            (;
+                round = k - 1,
+                property,
+                phase,
+                n = length(subset_range(group, :train)),
+                weight = h.weights[k][i],
+                sigma_measurement = h.sigma_measurement[k][i],
+                sigma_model = h.sigma_model[k][i],
+            ),
+        )
+    end
+    return rows
+end
+
+# The losses of each group (before the balance, but with the multipliers of the groups) at `θ`.
+function group_loss_vector(p::FitProblem, θ::AbstractVector{<:Real}, subset::Symbol)
+    model = build_model(p, θ)
+    return [
+        group_loss(
+            g,
+            model,
+            p.loss,
+            subset_range(g, subset),
+            p.deviation,
+            p.penalty,
+            p.data.mean,
+            Float64,
+        ) for g in p.data.groups
+    ]
+end
+
+"""
+    with_balance(problem, weights) -> FitProblem
+
+The same problem with `weights` (one number for each group) multiplying the loss of the groups,
+over the multipliers of the data. [`fit_parameters`](@ref) does it by itself with `balance = :auto`.
+"""
+function with_balance(p::FitProblem, weights::AbstractVector{<:Real})
+    length(weights) == length(p.data.groups) || throw(
+        DimensionMismatch(
+            "$(length(weights)) weights for $(length(p.data.groups)) groups of the data",
+        ),
+    )
+    return FitProblem(
+        p.data,
+        p.build,
+        p.space,
+        p.loss,
+        p.deviation,
+        p.penalty,
+        Vector{Float64}(weights),
+    )
+end

@@ -1130,3 +1130,131 @@ end
     @test filter(!in(("bubble (x)", "dew (y)")), legend(fig)) ⊆ names
     @test_throws ArgumentError plot_pxy(d; label_style = :nope, spec = true)
 end
+
+@testitem "figures compare several models, named by labels, pairs, keys or model_label" setup =
+    [PlotSamples] tags = [:unit] begin
+    using ThermophysicalDB
+    d = PlotSamples.data()
+    truth = PlotSamples.truth
+    biased(p, T) = truth(p, T) * 1.01
+    n = length(d)
+
+    # The names: labels, pairs, a NamedTuple, a Dict, the type of an AbstractModel and "model".
+    entries = ThermophysicalDB.model_entries
+    @test first.(entries(truth, nothing)) == ["model"]
+    @test first.(entries([truth, biased], nothing)) == ["model", "model (2)"]
+    @test first.(entries([truth, biased], ["a", "b"])) == ["a", "b"]
+    @test first.(entries(["x" => truth, "y" => biased], nothing)) == ["x", "y"]
+    @test first.(entries((; first = truth, second = biased), nothing)) ==
+          ["first", "second"]
+    @test first.(entries(Dict("only" => truth), nothing)) == ["only"]
+    @test first.(entries((truth, biased), ["a", "b"])) == ["a", "b"]
+    @test_throws ArgumentError entries([truth, biased], ["one"])
+    @test_throws ArgumentError entries(Any[], nothing)
+    fm = FunctionModel("Mass density" => truth)
+    @test model_label(fm) == "FunctionModel" && model_label(truth) == "model"
+    @test first.(entries([fm, fm], nothing)) == ["FunctionModel", "FunctionModel (2)"]
+
+    # The comparison: one line for each model, its deviations in its colour, one zero line.
+    fig = plot_comparison(
+        d;
+        model = [truth, biased],
+        labels = ["exact", "1 % high"],
+        spec = true,
+    )
+    top, bottom = fig.panels
+    lines = [l for l in top.layers if l.kind === :lines]
+    @test [l.label for l in lines] == ["exact", "1 % high"]       # the order of the models
+    @test length(unique(l.color for l in lines)) == 2
+    @test length(unique(l.linestyle for l in lines)) == 2
+    sc = [l for l in bottom.layers if l.kind === :scatter]
+    @test length(sc) == 6                        # three references, two models
+    @test length(unique(l.color for l in sc)) == 2
+    @test count(l -> l.kind === :hline, bottom.layers) == 1
+    # The deviation of the biased model is 1 % higher than the one of the exact model.
+    by_color = Dict(
+        c => reduce(vcat, [l.y for l in sc if l.color == c]) for
+        c in unique(l.color for l in sc)
+    )
+    means = sort([sum(v) / length(v) for v in values(by_color)])
+    @test means[2] - means[1] ≈ 1.0 atol = 0.05
+    # Uncertainty bars are drawn around zero with several models.
+    bars = only(filter(l -> l.kind === :errorbars, bottom.layers))
+    @test all(==(0.0), bars.y)
+    # One model keeps the figure of before.
+    one = plot_comparison(d; model = truth, spec = true)
+    @test only(filter(l -> l.kind === :lines, one.panels[1].layers)).label == "model"
+    # Calculated values given to the data, one series for each name.
+    dc = plotdata(
+        d;
+        calc = (;
+            exact = truth.(d.table.pressure .* 1.0e3, d.table.temperature),
+            high = biased.(d.table.pressure .* 1.0e3, d.table.temperature),
+        ),
+    )
+    @test dc.calc_labels == ["exact", "high"] && length(dc.calc) == 2
+    figc = plot_comparison(dc; spec = true)
+    @test sort([l.label for l in figc.panels[1].layers if l.kind === :lines]) == ["exact", "high"]
+    @test plot_comparison(dc; labels = ["A", "B"], spec = true).panels[1].layers[1].label in
+          ("A", "B")
+    @test_throws DimensionMismatch plotdata(d; calc = [1.0, 2.0])
+    @test_throws ArgumentError plotdata(d; calc = "nope")
+    @test only(plotdata(d; calc = fill(1.0, n)).calc_labels) == "calc"
+    @test plotdata(d; calc = [fill(1.0, n), fill(2.0, n)]).calc_labels ==
+          ["calc 1", "calc 2"]
+    # A subset keeps every series.
+    sub = ThermophysicalDB.subset_data(dc, [i <= 10 for i = 1:n])
+    @test length(sub) == 10 &&
+          all(v -> length(v) == 10, sub.calc) &&
+          sub.calc_labels == dc.calc_labels
+
+    # Parity: one colour for each model, the legend says the model and the reference.
+    par = only(
+        plot_parity(d; model = [truth, biased], labels = ["exact", "high"], spec = true).panels,
+    )
+    ps = [l for l in par.layers if l.kind === :scatter]
+    @test length(ps) == 6 && length(unique(l.color for l in ps)) == 2
+    @test all(l -> startswith(l.label, "exact: ") || startswith(l.label, "high: "), ps)
+    # Residuals: the violins of the models stand side by side in each group.
+    res = only(
+        plot_residuals(d; model = [truth, biased], labels = ["exact", "high"], spec = true).panels,
+    )
+    @test count(l -> l.kind === :polygon, res.layers) == 6
+    @test res.legend && res.xticks[2] == ["10.1/a", "10.1/b", "10.1/c"]
+    polys = [l for l in res.layers if l.kind === :polygon]
+    centers = [sum(l.x) / length(l.x) for l in polys]
+    @test length(unique(round.(centers; digits = 6))) == 6
+    # The figures that draw one model say so.
+    @test_throws ArgumentError plot_deviation_map(d; model = [truth, biased], spec = true)
+    @test_throws ArgumentError plot_isotherms(d; model = [truth, biased], spec = true)
+end
+
+@testitem "the Makie extension draws the figures of several models" setup = [PlotSamples] tags =
+    [:unit] begin
+    using ThermophysicalDB
+    using CairoMakie
+    d = PlotSamples.data()
+    truth = PlotSamples.truth
+    biased(p, T) = truth(p, T) * 1.01
+    ThermophysicalDB.plot_defaults(backend = :makie)
+    try
+        models = [truth, biased]
+        labels = ["exact", "high"]
+        figures = [
+            plot_comparison(d; model = models, labels),
+            plot_parity(d; model = models, labels),
+            plot_residuals(d; model = models, labels),
+            plot_residuals(d; model = models, labels, kind = :both),
+        ]
+        @test all(f -> f isa CairoMakie.Makie.Figure, figures)
+        mktempdir() do dir
+            for (i, f) in enumerate(figures)
+                path = joinpath(dir, "figure$i.svg")
+                save(path, f)
+                @test filesize(path) > 1000
+            end
+        end
+    finally
+        empty!(ThermophysicalDB.PLOT_DEFAULTS)
+    end
+end

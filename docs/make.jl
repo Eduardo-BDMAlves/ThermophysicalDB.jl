@@ -18,6 +18,7 @@ include("DocsCredits.jl")
 include("DocsEosCache.jl")
 include("DocsTiming.jl")
 include("SchemaDiagrams.jl")
+include("FlowDiagrams.jl")
 
 DocMeta.setdocmeta!(
     ThermophysicalDB,

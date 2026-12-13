@@ -190,6 +190,7 @@ ThermophysicalDB.BibtexReport
 
 ```@docs
 plotdata
+model_label
 reference_label_texts
 plot_comparison
 plot_isotherms
@@ -206,6 +207,7 @@ plot_saturation
 plot_deviation_map
 plot_excess
 plot_ternary
+plot_history
 plot_years
 EquilibriumPoints
 equilibrium
@@ -240,6 +242,59 @@ deviation
 DeviationSpec
 ```
 
+## Models
+
+```@docs
+AbstractModel
+FunctionModel
+evaluate
+evaluate!
+model_args
+supports_property
+```
+
+### Data and loss of a fit
+
+```@docs
+fit_data
+FitData
+FitGroup
+split_by_reference
+AbstractLoss
+SquaredLoss
+HuberLoss
+fit_loss
+fit_residuals
+```
+
+### Parameters and problem of a fit
+
+```@docs
+ParameterSpace
+free_names
+free_initial
+free_lower
+free_upper
+parameter_values
+FitProblem
+build_model
+objective
+subset_losses
+```
+
+### Equations of state as models
+
+```@docs
+ClapeyronModel
+component_molar_mass
+ClapeyronRecipe
+PropertySpec
+register_property!
+register_derived!
+registered_properties
+property_spec
+```
+
 ## Detecting outliers
 
 ```@docs
@@ -265,4 +320,97 @@ These docstrings document the implementation. They are not part of the public in
 Modules = [ThermophysicalDB]
 Public = false
 Filter = x -> !any(y -> x === y, (ThermophysicalDB.Dataset, ThermophysicalDB.TemplateData, ThermophysicalDB.TemplateExperiment, ThermophysicalDB.CompoundMatches, ThermophysicalDB.CompoundLinks, ThermophysicalDB.CompoundRecords, ThermophysicalDB.PubChemError, ThermophysicalDB.ExportReport, ThermophysicalDB.ReferenceSummary, ThermophysicalDB.BibtexReport, ThermophysicalDB.OutlierResult, ThermophysicalDB.Registry, ThermophysicalDB.Catalog, ThermophysicalDB.loaded_tables, ThermophysicalDB.LAZY_FIELDS, Base.union, Base.intersect, Base.setdiff, Base.sort, Base.sort!, Base.sortperm))
+```
+
+### Running a fit
+
+```@docs
+FitResult
+fit_parameters
+fit_backend
+group_report
+fit_report
+FitReport
+property_function
+FittedFunction
+table_string
+bound_report
+balance_report
+group_scales
+with_balance
+FitHistory
+point_loss
+critical_constants
+CriticalConstants
+CriticalValue
+weighted_mean
+default_parameters
+fit_families
+compare_fits
+FitComparison
+fitted_models
+fitted_names
+```
+
+### Empirical Helmholtz equations
+
+```@docs
+HelmholtzTerms
+term_counts
+with_coefficients
+unit_derivatives
+unit_third_derivative
+LinearConstraints
+critical_point_constraints
+constraint_violation
+stability_constraints
+heat_capacity_constraints
+maxwell_row!
+solve_helmholtz_qp
+helmholtz_ideal_row!
+residual_derivatives
+helmholtz_fluid
+unit_matrix!
+helmholtz_row!
+helmholtz_step
+HelmholtzStep
+fit_helmholtz
+refine_helmholtz
+helmholtz_optimality
+HelmholtzFit
+conditioning
+helmholtz_covariance
+fit_uncertainty
+FitUncertainty
+```
+
+### Options and statistics of a fit
+
+```@docs
+AbstractFitOptions
+DataOptions
+ParametersOptions
+HelmholtzOptions
+SolverOptions
+RobustOptions
+SaturationOptions
+IdealOptions
+ConstraintOptions
+SelectionOptions
+GlobalizationOptions
+RefinementOptions
+update_options
+to_dict
+from_dict
+write_options
+read_options
+RegionOptions
+ReportOptions
+FitStatistics
+fit_statistics
+auto_deviation
+positive_property
+classify_region
+region_context
+HelmholtzReport
 ```

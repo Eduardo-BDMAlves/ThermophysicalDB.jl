@@ -14,8 +14,23 @@ using FileWatching: FileWatching
 using JLD2: JLD2
 using JSON: JSON
 using LaTeXStrings: LaTeXStrings
-using LinearAlgebra: I, LAPACK, Symmetric, cholesky!, issuccess, lu
+using LinearAlgebra:
+    Diagonal,
+    I,
+    LAPACK,
+    dot,
+    Symmetric,
+    ColumnNorm,
+    UpperTriangular,
+    cholesky!,
+    issuccess,
+    lu,
+    norm,
+    qr,
+    svd,
+    svdvals
 using Preferences: Preferences
+using PrettyTables: PrettyTables
 using SHA: SHA
 using SpecialFunctions: SpecialFunctions
 using TOML: TOML
@@ -107,6 +122,8 @@ include("database/remove.jl")
 include("database/conflicts.jl")
 include("database/edit.jl")
 include("database/template.jl")
+include("fit/model.jl")
+include("fit/eos.jl")
 include("plots/symbols_table.jl")
 include("plots/labels.jl")
 include("plots/deviation.jl")
@@ -119,9 +136,135 @@ include("plots/builders.jl")
 include("plots/vle.jl")
 include("plots/extra.jl")
 include("plots/api.jl")
+include("fit/data.jl")
+include("fit/critical.jl")
+include("fit/history.jl")
+include("fit/problem.jl")
+include("fit/balance.jl")
+include("fit/compare.jl")
+include("fit/report.jl")
+include("fit/function.jl")
+include("fit/options.jl")
+include("fit/statistics.jl")
+include("fit/helmholtz.jl")
+include("fit/helmholtz_constraints.jl")
+include("fit/uncertainty.jl")
+include("fit/helmholtz_fit.jl")
+include("plots/history.jl")
 include("precompile.jl")
 
-export COMPOSITION_SCALES,
+export AbstractLoss,
+    AbstractModel,
+    FitData,
+    FitGroup,
+    FitProblem,
+    ClapeyronModel,
+    ClapeyronRecipe,
+    default_parameters,
+    FitComparison,
+    compare_fits,
+    fit_families,
+    fitted_models,
+    fitted_names,
+    FitResult,
+    PropertySpec,
+    property_spec,
+    register_derived!,
+    register_property!,
+    registered_properties,
+    fit_backend,
+    fit_parameters,
+    group_report,
+    fit_report,
+    FitReport,
+    property_function,
+    FittedFunction,
+    HelmholtzTerms,
+    term_counts,
+    with_coefficients,
+    unit_derivatives,
+    unit_third_derivative,
+    helmholtz_ideal_row!,
+    residual_derivatives,
+    helmholtz_fluid,
+    LinearConstraints,
+    critical_point_constraints,
+    stability_constraints,
+    heat_capacity_constraints,
+    maxwell_row!,
+    unit_matrix!,
+    helmholtz_row!,
+    helmholtz_step,
+    solve_helmholtz_qp,
+    HelmholtzStep,
+    HelmholtzFit,
+    conditioning,
+    fit_helmholtz,
+    AbstractFitOptions,
+    RegionOptions,
+    ReportOptions,
+    FitUncertainty,
+    fit_uncertainty,
+    helmholtz_covariance,
+    helmholtz_optimality,
+    FitStatistics,
+    fit_statistics,
+    auto_deviation,
+    positive_property,
+    classify_region,
+    region_context,
+    HelmholtzReport,
+    DataOptions,
+    ParametersOptions,
+    SolverOptions,
+    RobustOptions,
+    SaturationOptions,
+    IdealOptions,
+    ConstraintOptions,
+    SelectionOptions,
+    GlobalizationOptions,
+    RefinementOptions,
+    refine_helmholtz,
+    HelmholtzOptions,
+    update_options,
+    to_dict,
+    from_dict,
+    write_options,
+    read_options,
+    table_string,
+    group_scales,
+    balance_report,
+    with_balance,
+    FitHistory,
+    component_molar_mass,
+    model_label,
+    bound_report,
+    point_loss,
+    ParameterSpace,
+    HuberLoss,
+    SquaredLoss,
+    fit_data,
+    critical_constants,
+    CriticalConstants,
+    CriticalValue,
+    weighted_mean,
+    fit_loss,
+    build_model,
+    fit_residuals,
+    free_initial,
+    free_lower,
+    free_names,
+    free_upper,
+    objective,
+    parameter_values,
+    subset_losses,
+    split_by_reference,
+    FunctionModel,
+    evaluate,
+    evaluate!,
+    model_args,
+    supports_property,
+    COMPOSITION_SCALES,
     Database,
     DatabaseView,
     DuplicateReport,
@@ -191,6 +334,7 @@ export COMPOSITION_SCALES,
     plot_excess!,
     plot_ternary,
     plot_ternary!,
+    plot_history,
     plot_years,
     plot_years!,
     plot_by_reference!,
