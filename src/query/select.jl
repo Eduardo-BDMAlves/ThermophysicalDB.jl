@@ -223,6 +223,17 @@ it on a [`DataView`](@ref) refines that view, so filters can be chained.
   `:mass_density => (0.8u"g/cm^3", 0.9u"g/cm^3")`), or a vector of such pairs that must all
   hold. Points without that state are excluded; [`has_state`](@ref) keeps the points that
   have one, and [`STATE_QUANTITIES`](@ref) lists the quantities.
+- `method_kind`: where the values come from: `:experimental` (measured), `:evaluated` (a
+  critical evaluation of the literature, ThermoML `CriticalEvaluation`) or `:predicted` (ab
+  initio, molecular simulation, group contribution, ..., ThermoML `Prediction`), or a list of
+  them; every kind when not given. [`fit_data`](@ref) takes only `:experimental` values unless
+  told otherwise.
+- `limits`: a point given only as an upper or a lower limit of its value (ThermoML `PropLimit`,
+  "the solubility is below 1e-5") is left out (`false`, the default), since it is not a value;
+  `true` keeps it and `:only` keeps only such points. A selection made again from a selection
+  leaves them out too unless `limits` is given again. A table of a selection that has such
+  points (or values that are not experimental) has the column `limit` (`"upper"`, `"lower"` or
+  `""`) and `method_kind`.
 - `relative_uncertainty`: `(low, high)` on the uncertainty at k = 2 divided by the absolute value
   (`(nothing, 0.01)` keeps the points known to 1 % or better, whatever the property). The limits
   of a ratio, here and in `fraction`, may be dimensionless quantities: `(nothing, 2u"percent")`,
@@ -237,7 +248,17 @@ ambiguous text is resolved by asking the user (keyword `choose`).
 """
 points(ds::Dataset; kwargs...) = points(DataView(ds); kwargs...)
 
-function points(
+# Evaluated and predicted values and limits are extras that the archive does not have: they are
+# looked at after the other filters, over the points that are left, and only when some point
+# has them.
+function points(view::DataView; method_kind = nothing, limits = false, kwargs...)
+    chosen = select_points(view; kwargs...)
+    mask = provenance_mask(view.dataset, method_kind, limits)
+    mask === nothing && return chosen
+    return DataView(chosen.dataset, filter(r -> mask[r], chosen.rows))
+end
+
+function select_points(
     view::DataView;
     component = nothing,
     match::Symbol = :any,
@@ -272,14 +293,14 @@ function points(
         chosen[experiments] .= true
         experiment_ok .&= chosen
     end
-    limits = fraction_limits(ds, fraction)
-    composition_ok = composition_mask(ds, limits, xkind)
+    fraction_list = fraction_limits(ds, fraction)
+    composition_ok = composition_mask(ds, fraction_list, xkind)
     composition_ok === nothing || (experiment_ok .&= composition_ok)
     extra = extra_filters(
         ds,
         phase,
         method,
-        limits,
+        fraction_list,
         value,
         uncertainty,
         relative_uncertainty,

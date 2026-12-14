@@ -290,6 +290,101 @@ function property_extras(p, names)
     return extras
 end
 
+# ----------------------------------------------------------------------------------
+# Evaluated and predicted properties (G13), values given as limits (G3)
+# ----------------------------------------------------------------------------------
+
+# Where the values of a property come from (`CriticalEvaluation` and `Prediction` take the place
+# of the method of an experiment), kept as extras of its block under `METHOD_KIND_KEY`; a
+# property without the key is experimental.
+const METHOD_KIND_KEY = "method_kind"
+const METHOD_KINDS = (:experimental, :evaluated, :predicted)
+
+# The three kinds of a critical evaluation, as the schema names them and as the extra says them.
+const EVALUATION_KINDS = (
+    "SingleProp" => "single property",
+    "MultiProp" => "several properties",
+    "EquationOfState" => "equation of state",
+)
+
+# The texts of an evaluation or a prediction: the tag of the schema and the extra it is kept as.
+const PROVENANCE_TEXTS = (
+    "sEvalSinglePropDescription" => "method_description",
+    "sEvalMultiPropList" => "evaluation_properties",
+    "sEvalMultiPropDescription" => "method_description",
+    "sEvalEOSName" => "method_name",
+    "sEvalEOSDescription" => "method_description",
+    "sPredictionMethodName" => "method_name",
+    "sPredictionMethodDescription" => "method_description",
+)
+
+# The citations of the method (`CitationType`), each one kept whole as JSON text.
+const METHOD_REFERENCE_KEY = "method_reference"
+
+"""
+    method_provenance(group) -> (; method, extras)
+
+The evaluation or the prediction of a `PropertyGroup` (`nothing` for an experiment): the name
+that takes the place of the method of an experiment (the name of the equation of state or of
+the prediction, else what was done), and the extras that keep the rest.
+"""
+function method_provenance(group)
+    extras = ExtraPairs()
+    evaluation = jfield(group, "CriticalEvaluation")
+    prediction = jfield(group, "Prediction")
+    details = nothing
+    if evaluation isa AbstractDict
+        push!(extras, METHOD_KIND_KEY => "evaluated")
+        for (tag, label) in EVALUATION_KINDS
+            details = jfield(evaluation, tag)
+            details === nothing && continue
+            push!(extras, "evaluation" => label)
+            break
+        end
+    elseif prediction isa AbstractDict
+        push!(extras, METHOD_KIND_KEY => "predicted")
+        type = jstr(prediction, "ePredictionType")
+        isempty(type) || push!(extras, "prediction_type" => type)
+        details = prediction
+    end
+    details isa AbstractDict || return (; method = "", extras)
+    for (tag, key) in PROVENANCE_TEXTS
+        text = jstr(details, tag)
+        isempty(text) || push!(extras, key => text)
+    end
+    for (tag, value) in details
+        (tag isa AbstractString && endswith(tag, "Ref")) || continue
+        for citation in jitems(value)
+            citation isa AbstractDict &&
+                push!(extras, METHOD_REFERENCE_KEY => JSON.json(citation))
+        end
+    end
+    name = extra_text(extras, "method_name")
+    method =
+        !isempty(name) ? name :
+        prediction isa AbstractDict ? extra_text(extras, "prediction_type") :
+        "Critical evaluation"
+    return (; method, extras)
+end
+
+function extra_text(pairs::ExtraPairs, key::AbstractString)
+    for p in pairs
+        (p.first == key && p.second isa String) && return p.second
+    end
+    return ""
+end
+
+# The value of a `PropertyValue`, its digits and whether it is a limit (`PropLimit`: 1 for an
+# upper limit, 2 for a lower one).
+function property_value(pv)
+    value = jnum(pv, "nPropValue")
+    isnan(value) || return value, digits_code(pv, "nPropDigits"), 0x00
+    limit = jfield(pv, "PropLimit")
+    upper = jnum(limit, "nPropUpperLimitValue")
+    isnan(upper) || return upper, digits_code(limit, "nPropLimitDigits"), 0x01
+    return jnum(limit, "nPropLowerLimitValue"), digits_code(limit, "nPropLimitDigits"), 0x02
+end
+
 # First element of something that may be a list, a lone object or absent.
 function first_item(x)
     for item in jitems(x)
@@ -306,6 +401,8 @@ function parse_property(p, names)::Union{Nothing,ParsedProperty}
     method = jstr(group_obj, "eMethodName")
     method_text = isempty(method)
     method_text && (method = jstr(group_obj, "sMethodName"))
+    provenance = method_provenance(group_obj)
+    isempty(provenance.method) || (method = provenance.method)
     label, spec = split_property_name(raw)
     unit = spec === nothing ? "" : spec.native
     qualifier, keeps_unit = presentation_qualifier(jstr(p, "ePresentation"))
@@ -318,6 +415,7 @@ function parse_property(p, names)::Union{Nothing,ParsedProperty}
         push!(extras, "presentation" => presentation)
         push!(extras, "property_name" => String(raw))
     end
+    append!(extras, provenance.extras)
     evaluator = jstr(uncertainty, "sCombUncertEvaluator")
     evaluation = jstr(uncertainty, "sCombUncertEvalMethod")
     isempty(evaluation) || push!(extras, "uncertainty_evaluation_text" => evaluation)
@@ -494,7 +592,7 @@ function parse_experiment(pm, names, path, skipped)::Union{Nothing,ParsedExperim
         for pv in jitems(jfield(row, "PropertyValue"))
             index = get(property_index, jint(pv, "nPropNumber"), 0)
             index == 0 && continue
-            value = jnum(pv, "nPropValue")
+            value, digits, limit = property_value(pv)
             isnan(value) && continue
             point_uncertainties =
                 property_value_uncertainties(properties[index].uncertainty_definitions, pv)
@@ -515,12 +613,13 @@ function parse_experiment(pm, names, path, skipped)::Union{Nothing,ParsedExperim
                     conditions.temperature,
                     conditions.pressure,
                     conditions.x,
-                    digits_code(pv, "nPropDigits"),
+                    digits,
                     conditions.temperature_digits,
                     conditions.pressure_digits,
                     conditions.x_digits,
                     conditions.others,
                     point_uncertainties,
+                    limit,
                 ),
             )
         end

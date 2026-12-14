@@ -280,6 +280,7 @@ function table(
         unc_level,
         unc_k2,
     )
+    columns = merge(columns, provenance_columns(view))
     details && (columns = merge(columns, detail_columns(ds, rows)))
     state_unit_of = Dict{Symbol,String}()
     if states !== false

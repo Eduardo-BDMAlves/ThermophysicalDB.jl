@@ -810,8 +810,12 @@ function joined_table(
     ]
     isempty(tables) && return table(v.parts[1]; sortby, rev, kwargs...)
     first_table = tables[1][2]
-    cols = keys(first_table)
-    merged = NamedTuple{cols}(map(k -> reduce(vcat, (t[k] for (_, t) in tables)), cols))
+    # a part without evaluated values or limits has no column for them: the others give it
+    cols = Tuple(unique!(collect(Iterators.flatten(keys(t) for (_, t) in tables))))
+    part_column(t, k) = haskey(t, k) ? t[k] : fill(PROVENANCE_BLANKS[k], length(t))
+    merged = NamedTuple{cols}(
+        map(k -> reduce(vcat, (part_column(t, k) for (_, t) in tables)), cols),
+    )
     names = reduce(vcat, [fill(n, length(t[first(cols)])) for (n, t) in tables])
     result = PointTable(
         merge(merged, (; database = names)),

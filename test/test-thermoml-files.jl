@@ -8,6 +8,8 @@
     const SYNTHETIC = joinpath(ROOT, "test", "data", "thermoml")
     # the schema, when the developer has it (it is not distributed; see NOTICE.md)
     const XSD = joinpath(ROOT, "dev", "ThermoML.xsd")
+    # documents written by hand for one case each (valid against the schema)
+    const CASES = joinpath(ROOT, "test", "data", "thermoml-cases")
 
     # What the package reads and does not keep yet, by the gap of the plan that will keep it.
     # A loss outside this list is a regression; a gap that loses nothing any more must leave
@@ -18,9 +20,6 @@
             [r"^DataReport/PureOrMixtureData/AuxiliarySubstance"],
         "G10 solvents of constraints and variables" =>
             [r"^DataReport/PureOrMixtureData/(Constraint|Variable)/Solvent"],
-        "G13 evaluated and predicted properties" => [
-            r"^DataReport/PureOrMixtureData/Property/Property-MethodID/PropertyGroup/\w+/(CriticalEvaluation|Prediction)",
-        ],
         "the blocks an equation takes its quantities from" =>
             [r"^DataReport/PureOrMixtureData/Equation/Eq\w+/nPureOrMixtureDataNumber"],
         "the attributes of a multicomponent substance" =>
@@ -166,7 +165,13 @@ end
     if isfile(ThermoMLFiles.XSD)
         include(joinpath(ThermoMLFiles.ROOT, "test", "tools", "thermoml_fixtures.jl"))
         table = joinpath(ThermoMLFiles.ROOT, "src", "parse", "xsd_table.jl")
-        @test ThermoMLFixtures.XSDTable.source(ThermoMLFiles.XSD) == read(table, String)
+        # compared as code: the formatter of the repository lays the committed file out again
+        code(text) = strip_lines(Meta.parseall(text))
+        strip_lines(e) =
+            e isa Expr ?
+            Expr(e.head, (strip_lines(a) for a in e.args if !(a isa LineNumberNode))...) : e
+        @test code(ThermoMLFixtures.XSDTable.source(ThermoMLFiles.XSD)) ==
+              code(read(table, String))
         mktempdir() do dir
             paths = ThermoMLFixtures.write_fixtures(ThermoMLFiles.XSD, dir)
             committed = ThermophysicalDB.thermoml_files(ThermoMLFiles.SYNTHETIC)
@@ -205,4 +210,57 @@ end
     @test all(==(0), back.references.version_major)
     @test [T.stated_digits(back.purity_steps, i) for i = 1:length(back.purity_steps)] == stated
     @test length(back) == length(ds)
+end
+
+@testitem "evaluated and predicted values and values given as limits are read, selected and written back" setup =
+    [ThermoMLFiles, Fixtures, ThermoMLFixture, TwoDatabases, OwnData] tags = [:unit] begin
+    T = ThermophysicalDB
+    file = joinpath(ThermoMLFiles.CASES, "evaluated-predicted-limits.xml")
+    ds = read_thermoml(file; warn = false)
+    # an evaluated vapor pressure and a predicted density (one value of each is a limit), and a
+    # measured density
+    @test length(T.DataView(ds)) == 5
+    @test length(points(ds)) == 3                       # the limits are not values
+    @test length(points(ds; limits = true)) == 5
+    @test length(points(ds; limits = :only)) == 2
+    @test length(points(ds; method_kind = :experimental)) == 1
+    @test length(points(ds; method_kind = [:evaluated, :predicted], limits = true)) == 4
+    @test_throws ArgumentError points(ds; method_kind = :measured)
+    @test_throws ArgumentError points(ds; limits = :yes)
+    t = table(points(ds; limits = true); sortby = [:method_kind, :temperature])
+    @test t.method_kind ==
+          ["evaluated", "evaluated", "experimental", "predicted", "predicted"]
+    @test t.limit == ["", "lower", "", "upper", ""]
+    @test t.method == ["IAPWS-95", "IAPWS-95", "Pycnometric method", "GC-1", "GC-1"]
+    @test t.value == [3.5368, 6.2, 996.5, 1000.0, 993.0]
+    # a table without such points has neither column
+    @test !haskey(table(points(ds; method_kind = :experimental)), :method_kind)
+    @test !haskey(table(points(ds)), :limit)
+    # what a fit takes: experimental values that are not limits
+    @test length(T.experimental_values(T.DataView(ds), :experimental)) == 1
+    @test length(T.experimental_values(t, :experimental)) == 1
+    @test length(T.experimental_values(t, nothing)) == 3
+    # written back whole: nothing of the document is lost
+    check = only(check_thermoml(file))
+    @test isempty(check.issues) && isempty(check.not_kept)
+    xmllint = Sys.which("xmllint")
+    if isfile(ThermoMLFiles.XSD) && xmllint !== nothing
+        mktempdir() do dir
+            export_points(joinpath(dir, "out"), T.DataView(ds); formats = (:thermoml_xml,))
+            written = only(filter(isdir, readdir(dir; join = true)))
+            @test only(check_thermoml(written; schema = ThermoMLFiles.XSD)).valid === true
+        end
+    end
+    # a selection of two databases, one of which has no such points, has the columns too
+    mktempdir() do dir
+        db = OwnData.archive_only(joinpath(dir, "thermoml"))
+        T.add_database!(db, "lab"; dir = joinpath(dir, "databases"))
+        add_thermoml!(db, file; database = "lab", warn = false)
+        v = points(db; component = "water", limits = true)
+        @test count(!isempty, v.parts) == 2
+        t = table(v)
+        lab = t.database .== "lab"
+        @test sort(t.limit[lab]) == ["", "", "", "lower", "upper"]
+        @test all(==("experimental"), t.method_kind[.!lab]) && all(isempty, t.limit[.!lab])
+    end
 end

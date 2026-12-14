@@ -48,6 +48,8 @@ mutable struct ThermomlContext
     reference_experiments::Dict{Int32,Int}
     values_mapped::Int    # enumerated values the schema refuses, written another way
     values_dropped::Int   # and left out (see `conform_to_schema!`)
+    # the points given as an upper (1) or a lower (2) limit, `nothing` when there are none
+    limits::Union{Nothing,Vector{UInt8}}
 end
 
 function ThermomlContext(view::DataView)
@@ -99,6 +101,7 @@ function ThermomlContext(view::DataView)
         Dict{Int32,Int}(),
         0,
         0,
+        limit_codes(ds),
     )
     for e in eachindex(ex.reference)
         r = ex.reference[e]
@@ -166,6 +169,92 @@ function extra_string(pairs, key)
     value = extra_value(pairs, key)
     return value isa String ? value : ""
 end
+
+# Every text of `key`, in order (a key that repeats, such as the citations of a method).
+function extra_strings(pairs::Union{Nothing,ExtraPairs}, key::AbstractString)
+    pairs === nothing && return String[]
+    return String[p.second for p in pairs if p.first == key && p.second isa String]
+end
+
+# ----------------------------------------------------------------------------------
+# Evaluated and predicted properties
+# ----------------------------------------------------------------------------------
+
+# The `CriticalEvaluation` or the `Prediction` that takes the place of the method of a property
+# (as a pair of its tag and its object), from the extras of its block; `nothing` for an
+# experiment, or for a prediction without its type, which the schema requires.
+function provenance_object(extras)
+    kind = extra_string(extras, METHOD_KIND_KEY)
+    texts(pairs...) = JObject(
+        Pair{String,Any}[
+            tag => extra_string(extras, key) for
+            (tag, key) in pairs if !isempty(extra_string(extras, key))
+        ],
+    )
+    citations =
+        Any[citation_object(text) for text in extra_strings(extras, METHOD_REFERENCE_KEY)]
+    if kind == "evaluated"
+        label = extra_string(extras, "evaluation")
+        k = findfirst(p -> p.second == label, EVALUATION_KINDS)
+        tag = k === nothing ? "SingleProp" : EVALUATION_KINDS[k].first
+        o = if tag == "SingleProp"
+            texts("sEvalSinglePropDescription" => "method_description")
+        elseif tag == "MultiProp"
+            texts(
+                "sEvalMultiPropList" => "evaluation_properties",
+                "sEvalMultiPropDescription" => "method_description",
+            )
+        else
+            texts(
+                "sEvalEOSName" => "method_name",
+                "sEvalEOSDescription" => "method_description",
+            )
+        end
+        isempty(citations) || add!(o, EVALUATION_REFERENCES[tag], citations)
+        return "CriticalEvaluation" => JObject(tag => o)
+    elseif kind == "predicted"
+        type = extra_string(extras, "prediction_type")
+        isempty(type) && return nothing
+        o = JObject("ePredictionType" => type)
+        foreach(
+            p -> add!(o, p.first, p.second),
+            texts(
+                "sPredictionMethodName" => "method_name",
+                "sPredictionMethodDescription" => "method_description",
+            ).pairs,
+        )
+        isempty(citations) || add!(o, "PredictionMethodRef", citations)
+        return "Prediction" => o
+    end
+    return nothing
+end
+
+# The element of the citations of each kind of evaluation.
+const EVALUATION_REFERENCES = Dict(
+    "SingleProp" => "EvalSinglePropRef",
+    "MultiProp" => "EvalMultiPropRef",
+    "EquationOfState" => "EvalEOSRef",
+)
+
+# A citation kept as JSON text, written back in the order of the schema (`CitationType`).
+citation_object(text::AbstractString) = schema_object(JSON.parse(text), CITATION_CONTENT)
+
+const CITATION_CONTENT = XSD_EDGE_CHILD[xsd_edge(XSD_ROOT, "Citation")]
+
+function schema_object(tree::AbstractDict, content::Int16)
+    order(name) = (e = xsd_edge(content, name); e == 0 ? typemax(Int) : Int(e))
+    o = JObject()
+    for name in sort!(collect(String.(keys(tree))); by = order)
+        edge = xsd_edge(content, name)
+        child = edge == 0 ? Int16(0) : XSD_EDGE_CHILD[edge]
+        add!(o, name, schema_value(tree[name], child))
+    end
+    return o
+end
+
+schema_value(x::AbstractVector, child::Int16) = Any[schema_value(v, child) for v in x]
+schema_value(x::AbstractDict, child::Int16) = schema_object(x, child)
+schema_value(x, ::Int16) = x
 
 # ----------------------------------------------------------------------------------
 # Numbers
@@ -435,6 +524,13 @@ const PROPERTY_EXTRA_KEYS = (
     "uncertainty_level",
     "uncertainty_coverage",
     "uncertainty_assessment",
+    METHOD_KIND_KEY,
+    "evaluation",
+    "prediction_type",
+    "method_name",
+    "method_description",
+    "evaluation_properties",
+    METHOD_REFERENCE_KEY,
 )
 
 function property_signature(extras::Union{Nothing,ExtraPairs})
@@ -547,7 +643,10 @@ function thermoml_property(
     isempty(group) && (group = "Property")
     named = JObject("ePropName" => property_name(pr, variant.property, extras))
     method = pool_string(ds.methods, variant.method)
-    if isempty(method)
+    provenance = provenance_object(extras)
+    if provenance !== nothing
+        add!(named, provenance.first, provenance.second)
+    elseif isempty(method)
         # the schema wants a method for every property; say that none was given
         add!(named, "sMethodName", "method not stated")
     else
@@ -1217,11 +1316,23 @@ function thermoml_experiment(
             )
         end
         variant = variants[variant_of_row[j]]
-        pv = JObject(
-            "nPropNumber" => variant.number,
-            "nPropValue" => m.value[r],
-            "nPropDigits" => digits_or_derived!(context, m.digits[r], m.value[r]),
-        )
+        digits = digits_or_derived!(context, m.digits[r], m.value[r])
+        limits = context.limits
+        limit = limits === nothing ? 0x00 : limits[r]
+        pv = if limit == 0x00
+            JObject(
+                "nPropNumber" => variant.number,
+                "nPropValue" => m.value[r],
+                "nPropDigits" => digits,
+            )
+        else
+            bound = limit == 0x02 ? "nPropLowerLimitValue" : "nPropUpperLimitValue"
+            JObject(
+                "nPropNumber" => variant.number,
+                "PropLimit" =>
+                    JObject(bound => m.value[r], "nPropLimitDigits" => digits),
+            )
+        end
         property_value_uncertainties!(
             pv,
             context,
