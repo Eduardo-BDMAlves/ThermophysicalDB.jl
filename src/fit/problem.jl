@@ -337,7 +337,10 @@ number of points `n`, the `weight` that the balance of the groups gave it (1 wit
 [`objective`](@ref)), the mean
 deviation `bias` (signed: an offset of the model), the root mean square `rms`, the mean absolute deviation `mean_abs`, the
 largest one `max_abs` and the number of points where the model gives no value (`missing`), in the
-unit of the deviation of the problem (percent by default). The total loss hides how a fit shares
+unit of the deviation of the problem (percent by default). `estimated` counts the points where the
+model has no value but an estimate of it (a bubble or a dew point outside its phase envelope, see
+[`evaluate_near!`](@ref)): the loss takes the estimate, the statistics leave those points out and
+`missing` counts them. The total loss hides how a fit shares
 the error among the properties: a fit of two properties can lower the total and make one of them
 worse, and this is where it shows. Compare the parameters of the literature with the fitted ones:
 
@@ -362,9 +365,12 @@ function group_report(p::FitProblem, model::AbstractModel; subset::Symbol = :tra
             mean_abs = NaN,
             max_abs = NaN,
             missing = 0,
+            estimated = 0,
         )
-        calc = group_calculated(g, model, range, Float64)
+        estimated = Vector{Bool}(undef, n)
+        calc = group_calculated(g, model, range, Float64; estimated)
         dev = deviation!(Vector{Float64}(undef, n), view(g.y, range), calc, p.deviation)
+        dev[estimated] .= NaN     # the statistics are those of the values of the model
         finite = filter(isfinite, dev)
         k = length(finite)
         (;
@@ -388,6 +394,7 @@ function group_report(p::FitProblem, model::AbstractModel; subset::Symbol = :tra
             mean_abs = k == 0 ? NaN : sum(abs, finite) / k,
             max_abs = k == 0 ? NaN : maximum(abs, finite),
             missing = n - k,
+            estimated = count(estimated),
         )
     end
 end

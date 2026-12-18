@@ -59,6 +59,13 @@ converted to that scale; `solvent`, `molar_mass`, `compounds`, `density`, `fetch
 are those of [`convert_composition`](@ref), `NaN` marks a point that could not be converted
 (`details = true` adds `composition_status` with the reason, and a warning counts them).
 
+`mixture = true` adds what a model of a mixture needs to place each point: `compound1`,
+`compound2`, `compound3` (the InChIKey of each component of the system, in the order of `x1..x3`;
+`""` past the last one), `xphase1`, `xphase2`, `xphase3` (the phase in which the source gives
+the amount of each component, such as `"Liquid"` for the liquid of a bubble point; `""` when it
+does not say) and `property_component` (the component that the property refers to, such as the
+one of a mole fraction in a phase; `""` for the whole system).
+
 With `quantities = Unitful` (or the module of another units package that has an extension,
 such as DynamicQuantities) the columns `temperature`, `pressure`, `value`, `unc` and
 `unc_k2` hold quantities of that package (`temperature` in K, `pressure` in kPa or Pa for
@@ -127,6 +134,7 @@ function table(
     strict::Bool = false,
     states = false,
     state_units = nothing,
+    mixture::Bool = false,
 )
     units in TABLE_UNITS ||
         throw(ArgumentError("units must be one of $(TABLE_UNITS), got :$units"))
@@ -282,6 +290,7 @@ function table(
     )
     columns = merge(columns, provenance_columns(view))
     details && (columns = merge(columns, detail_columns(ds, rows)))
+    mixture && (columns = merge(columns, mixture_columns(ds, rows)))
     state_unit_of = Dict{Symbol,String}()
     if states !== false
         state_cols = state_columns(view, states, units, s_choices)
@@ -347,6 +356,48 @@ function table(
     end
     result = PointTable(columns, temperature_unit, pressure_unit, 0, state_unit_of)
     return finish_sort(result, sortby, rev, presorted)
+end
+
+# The identity of a compound for the columns of a mixture: its InChIKey, or the key of the
+# compound table when it has none.
+compound_identity(t::CompoundTable, c::Integer) =
+    isempty(t.inchikey[c]) ? t.key[c] : t.inchikey[c]
+
+# The columns of `table(...; mixture = true)`: the compound of each component of the system
+# (`compound1..3`), the phase in which the source gives the amount of each component
+# (`xphase1..3`, `""` when it does not say) and the component that the property refers to
+# (`property_component`, a name, `""` for the whole system).
+function mixture_columns(ds::Dataset, rows::AbstractVector{<:Integer})
+    ex, m = ds.experiments, ds.measurements
+    phase_of = ntuple(
+        j -> extra_texts(ds, :experiment, "variable_phase:composition:$j"),
+        MAX_COMPONENTS,
+    )
+    component_of = extra_texts(ds, :measurement, "property_component")
+    n = length(rows)
+    compound = ntuple(_ -> Vector{String}(undef, n), MAX_COMPONENTS)
+    xphase = ntuple(_ -> Vector{String}(undef, n), MAX_COMPONENTS)
+    property_component = Vector{String}(undef, n)
+    for (i, r) in enumerate(rows)
+        e = m.experiment[r]
+        nc = Int(ex.ncomp[e])
+        for j = 1:MAX_COMPONENTS
+            inside = j <= nc && ex.components[j][e] != NO_ID
+            compound[j][i] =
+                inside ? compound_identity(ds.compounds, ex.components[j][e]) : ""
+            xphase[j][i] = inside ? phase_of[j][e] : ""
+        end
+        property_component[i] = component_of[r]
+    end
+    return (;
+        compound1 = compound[1],
+        compound2 = compound[2],
+        compound3 = compound[3],
+        xphase1 = xphase[1],
+        xphase2 = xphase[2],
+        xphase3 = xphase[3],
+        property_component,
+    )
 end
 
 # The units of `STATE_QUANTITIES`; the catalog has those of the archive, where no property is

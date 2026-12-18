@@ -198,6 +198,85 @@ function Base.show(io::IO, m::ClapeyronModel)
     print(io, "ClapeyronModel(", nameof(typeof(m.model)), ", ", m.components, ")")
 end
 
+model_components(m::ClapeyronModel) = m.components
+
+"""
+    PairParameter
+
+A parameter of a pair of components of a [`ClapeyronModel`](@ref) of a mixture, as a
+[`FitProblem`](@ref) fits it: `name` in the [`ParameterSpace`](@ref) (`:k12`, see
+[`pair_parameter`](@ref)), `alias` the kind (`:k`, `:l`, or the name of a pair parameter of the
+equation, such as `:epsilon`), `i` and `j` the components (in the order of the model), `rule` how
+the value is set (`:upstream`, the `set_k!` and `set_l!` of Clapeyron; `:combining`, the factor
+`1 - k` on the value of the combining rule of the equation; `:value`, the value itself;
+`:reciprocal`, the value at `(i, j)` and its inverse at `(j, i)`, the `beta` of a multifluid model;
+`:departure`, the factor `F` inside the departure function of the pair of a multifluid model) and
+`path` the place of the matrix of the parameter in the model (`[:params, :epsilon]`), empty for
+`:upstream`. `symmetric` sets the entry `(j, i)` too.
+"""
+struct PairParameter
+    name::Symbol
+    alias::Symbol
+    i::Int
+    j::Int
+    rule::Symbol
+    path::Vector{Symbol}
+    symmetric::Bool
+end
+
+"""
+    pair_parameter(model, kind, a, b) -> Symbol
+
+The name of the parameter `kind` (`:k`, `:l`, or a pair parameter of the equation such as
+`:epsilon`) of the components `a` and `b` (names, as in the model, or their positions) of a
+[`ClapeyronModel`](@ref) of a mixture, as [`FitProblem`](@ref) and [`default_parameters`](@ref)
+name it: `:k12` is the `k` of the first and the second component (`:k_1_12` past nine
+components). The order of `a` and `b` matters only for a parameter that is not symmetric
+(the parameters of an activity model).
+
+```julia
+m = ClapeyronModel(PR, ["carbon dioxide", "methane"])
+pair_parameter(m, :k, "carbon dioxide", "methane")      # :k12
+```
+"""
+function pair_parameter(model::ClapeyronModel, kind::Symbol, a, b)
+    i, j = component_position(model, a), component_position(model, b)
+    i == j && throw(ArgumentError("a pair parameter is of two different components"))
+    return pair_name(kind, i, j, length(model.components))
+end
+
+pair_name(kind::Symbol, i::Integer, j::Integer, n::Integer) =
+    n <= 9 ? Symbol(kind, i, j) : Symbol(kind, '_', i, '_', j)
+
+function component_position(model::ClapeyronModel, c::Integer)
+    1 <= c <= length(model.components) ||
+        throw(ArgumentError("the model has $(length(model.components)) components, not $c"))
+    return Int(c)
+end
+
+function component_position(model::ClapeyronModel, c::AbstractString)
+    k = findfirst(==(c), model.components)
+    k === nothing && throw(
+        ArgumentError(
+            "$(repr(c)) is not a component of the model; it has $(join(repr.(model.components), ", "))",
+        ),
+    )
+    return k
+end
+
+# The kind and the components of the name of a pair parameter (`:k12`, `:epsilon_2_10`), or
+# `nothing` when the name is not one.
+function parse_pair_name(name::Symbol, n::Integer)
+    s = String(name)
+    m =
+        n <= 9 ? match(r"^([A-Za-z][A-Za-z0-9_]*?)([1-9])([1-9])$", s) :
+        match(r"^([A-Za-z][A-Za-z0-9_]*?)_([0-9]+)_([0-9]+)$", s)
+    m === nothing && return nothing
+    i, j = parse(Int, m.captures[2]), parse(Int, m.captures[3])
+    (i == j || !(1 <= i <= n) || !(1 <= j <= n)) && return nothing
+    return Symbol(m.captures[1]), i, j
+end
+
 """
     ClapeyronRecipe
 
@@ -217,10 +296,16 @@ struct ClapeyronRecipe{T<:ClapeyronModel,E}
     # critical volume of the translation), which Clapeyron's estimation cannot reach: each is
     # the name of the parameter with its path in the model. They come last in `names`.
     own::Vector{Pair{Symbol,Tuple{Symbol,Symbol}}}
+    # The parameters of pairs of components of a mixture (see `PairParameter`): they come after
+    # the others in `names`.
+    pairs::Vector{PairParameter}
 end
 
 ClapeyronRecipe(template, estimation, names) =
     ClapeyronRecipe(template, estimation, names, Pair{Symbol,Tuple{Symbol,Symbol}}[])
+
+ClapeyronRecipe(template, estimation, names, own) =
+    ClapeyronRecipe(template, estimation, names, own, PairParameter[])
 
 Base.show(io::IO, r::ClapeyronRecipe) =
     print(io, "ClapeyronRecipe(", r.template, ", ", r.names, ")")
@@ -236,7 +321,7 @@ carry dual numbers (the parameters of the CPA of Clapeyron have a fixed `Float64
 differentiation_hint(build) = :forward
 
 """
-    default_parameters(model; critical = nothing, free_critical = false, spread = 0.5, free = ())
+    default_parameters(model; critical = nothing, free_critical = false, spread = 0.5, free = (), pairs = nothing)
 
 The parameters to fit of an equation of state, as a `NamedTuple` `(; parameters, fixed)` to give
 to `FitProblem(data, model, parameters; fixed)`; the methods are added by the extension of
@@ -259,6 +344,13 @@ width of the bounds around the initial value (`0.5` is from half to one and a ha
 `free` names parameters that are fixed by default (`:Tc`, `:Pc`, `:acentricfactor`) and that the
 fit may change.
 
+A model of a mixture gives the parameters of its pairs instead (see [`pair_parameter`](@ref)), at
+the values that the model has: the `k` of every pair, or for a multifluid model (GERG-2008,
+EOS-CG-2021) the four parameters of its reducing functions, `beta_T`, `gamma_T`, `beta_v` and
+`gamma_v`, bounded to ``[0.5, 2]``. `pairs` names the kinds (`pairs = (:k, :l)`,
+`pairs = (:beta_T, :gamma_T)`, `pairs = :F` for the factor of the departure function of the
+pairs that have one).
+
 A model that is not an equation of state of Clapeyron has no presets: the call raises an
 `ArgumentError`, and the parameters of each model are given to [`compare_fits`](@ref) instead.
 """
@@ -271,3 +363,56 @@ function default_parameters(model; kwargs...)
         ),
     )
 end
+
+"""
+    with_vle(model::ClapeyronModel, mode::Symbol) -> ClapeyronModel
+
+The same model, with the bubble and dew points of a fit (the points whose measured value is known,
+see [`evaluate_near!`](@ref)) evaluated by `mode`:
+
+  - `:solve` (the default): each point is solved, from the measured value.
+  - `:measured`: from the fugacities at the measured state, without a search of the pressure or
+    the temperature. For a bubble pressure, the fugacity coefficients of the liquid at the
+    measured temperature and pressure, a few successive substitutions for the composition of the
+    vapour at the same pressure, and the pressure ``p \\sum_i x_i K_i`` at which the fugacities
+    would be equal, repeated three times at that pressure; a dew point is the same with the
+    phases swapped, and a bubble or dew temperature comes from the pressures at the measured
+    temperature and next to it (``\\ln p`` linear in ``1/T``). It only solves volumes at a fixed
+    pressure and temperature: it costs a small fraction of a solved point and fails only where a
+    phase does not exist (a point whose two phases have the same volume has no value). Close to
+    the solved value where the model describes the point, it is an approximation away from it.
+
+[`fit_pairs`](@ref) searches with `:measured` and polishes with `:solve`. Without a measured
+value (an [`evaluate`](@ref) of the model) the points are always solved.
+"""
+function with_vle end
+
+"""
+    fit_pairs(problem; optimizer, grid = 7, maxiters = 200, polish = 30, search_penalty = 100.0,
+              kwargs...) -> FitResult
+
+Fit the pair parameters of a [`ClapeyronModel`](@ref) of a mixture (a [`FitProblem`](@ref) of
+pair parameters) in two stages, so that a pair without a good start is fitted in seconds:
+
+ 1. A search with the bubble and dew points taken from the fugacities at the measured state
+    ([`with_vle`](@ref) `:measured`), which costs milliseconds per evaluation of the loss: the
+    loss at the start of the problem and on a grid of `grid` values of each free parameter
+    within its bounds (`grid^n` points for `n ≤ 3`, else `grid^3` points of a Halton sequence),
+    then `optimizer` from the best of them, with at most `maxiters` evaluations. A point without
+    a value at the measured state is one whose phase does not exist there, so it counts as at
+    least `search_penalty` percent: with the low `penalty` that a solved fit needs, the search
+    would rather lose most points (where the model has no bubble point) than fit them.
+ 2. A polish with the points solved (the model as it is), with the bounds narrowed to ± 2 % of
+    their width around its start and at most `polish` evaluations. It starts from the result of the
+    search, or from the start of the problem when that has the lower loss with the points solved
+    (the measured state stands in poorly for dew points close to the critical point of the
+    mixture, for instance): a good start, such as the values of a published model or of a fit to
+    part of the data, is not lost.
+
+The loss of a solved point and of a point at the measured state differ where the model is far
+from the point, which is why the search alone is not the result: the second stage, and the
+reports of the result, use the solved points. Other keywords go to both calls of
+[`fit_parameters`](@ref). `optimizer` is a solver without derivatives, such as
+`NLopt.LN_BOBYQA()`.
+"""
+function fit_pairs end

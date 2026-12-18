@@ -274,6 +274,14 @@ supports_property
 takes_states
 state_pressure
 state_molar_mass
+model_components
+mixture_property
+with_vle
+MultifluidSpec
+MultifluidPure
+MultifluidPair
+multifluid_pairs
+with_fitted_pairs
 ```
 
 ### Data and loss of a fit
@@ -310,7 +318,10 @@ subset_losses
 ```@docs
 ClapeyronModel
 component_molar_mass
+component_inchikey
 ClapeyronRecipe
+PairParameter
+pair_parameter
 PropertySpec
 register_property!
 register_derived!
@@ -350,6 +361,7 @@ Filter = x -> !any(y -> x === y, (ThermophysicalDB.Dataset, ThermophysicalDB.Tem
 ```@docs
 FitResult
 fit_parameters
+fit_pairs
 fit_backend
 group_report
 fit_report

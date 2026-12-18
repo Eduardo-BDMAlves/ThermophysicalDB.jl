@@ -201,6 +201,10 @@ end
         stagnation = (window = 2, tolerance = 0.9999),
     )
     @test ended.retcode === :Stagnated
+    # `maxiters` bounds the whole fit, also inside the box of `Fminbox`, which would otherwise
+    # run that many iterations in each of its outer rounds.
+    capped = fit_parameters(prob; optimizer = OptimizationOptimJL.LBFGS(), maxiters = 3)
+    @test length(capped.history) <= 4
     @test_throws ArgumentError fit_parameters(
         prob;
         optimizer = OptimizationOptimJL.LBFGS(),

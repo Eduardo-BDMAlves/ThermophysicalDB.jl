@@ -65,10 +65,18 @@ function solver_defaults(solver, lower, upper, use_bounds, kwargs)
     return (; rhobeg = min(1.0, minimum(widths) / 4))
 end
 
+# The stop of a fit by finite differences when the caller gives no `stagnation`: the loss fell by
+# less than this (relative) in this many iterations.
+const FINITE_WINDOW = 5
+const FINITE_TOLERANCE = 1.0e-9
+
 # Finite differences for the models that cannot carry dual numbers; they need `using FiniteDiff`.
+# Central differences take their step at the cube root of the machine epsilon (about 6e-6 of the
+# value) instead of its square root (1.5e-8): the error of the solvers inside the loss, about 1e-9
+# of it, then stays far below the change that the step makes.
 function finite_difference_ad()
     try
-        return Optimization.AutoFiniteDiff()
+        return Optimization.AutoFiniteDiff(; fdtype = Val(:central))
     catch err
         throw(
             ErrorException(
@@ -119,6 +127,10 @@ mutable struct Recorder
     segment_iterations::Int
     segment::Int
     stop::Symbol
+    # Iterations of the whole fit and their limit. A solver inside a box (`Fminbox` of Optim) runs
+    # `maxiters` iterations in each of its outer rounds, so the limit is kept here as well.
+    calls::Int
+    maxiters::Int
 end
 
 # One iteration of the solver: record it and say whether to stop (the early stop by validation
@@ -129,6 +141,7 @@ function record!(r::Recorder, state, loss)
     # A new segment starts at the point where the last one ended: it is not recorded twice.
     r.segment > 1 && iteration == 0 && return false
     r.segment_iterations = iteration
+    r.calls += 1
     θ = state.u .* r.scale
     push!(r.segment_losses, loss)
     h = r.history
@@ -167,6 +180,10 @@ function record!(r::Recorder, state, loss)
         r.stop = :validation
         stop = true
     end
+    if r.calls > r.maxiters
+        r.stop = :maxiters
+        stop = true
+    end
     n = length(r.segment_losses)
     if r.window > 0 && n > r.window
         before, now = r.segment_losses[n-r.window], r.segment_losses[n]
@@ -199,7 +216,7 @@ function ThermophysicalDB.fit_backend(
 )
     optimizer === nothing && throw(
         ArgumentError(
-            "give the solver: `optimizer = ...` (for instance `OptimizationOptimJL.LBFGS()` after `using OptimizationOptimJL`)",
+            "give the solver: `optimizer = ...` (for instance `OptimizationOptimJL.LBFGS()` after `using OptimizationOptimJL`; for a model fitted by finite differences, such as the pair parameters of a mixture, `NLopt.LN_BOBYQA()` after `using OptimizationNLopt`)",
         ),
     )
     history in (:full, :basic, :none) ||
@@ -221,13 +238,19 @@ function ThermophysicalDB.fit_backend(
                 "`keep_best = :validation` and `patience` need validation points (`fit_data(...; split = ...)`) and `history = :full`",
             ),
         )
+    hint = differentiation_hint(problem.build)
     window, tolerance = if stagnation === nothing
         (restarts > 0 || fallback !== nothing) && throw(
             ArgumentError(
                 "`restarts` and `fallback` act when the search stagnates: give `stagnation = (window = 25, tolerance = 1e-9)`",
             ),
         )
-        0, 0.0
+        # A loss computed by iterative solvers (bubble and dew points) carries their tolerance as
+        # noise, which a solver that waits for a zero gradient never gets past: the search ends
+        # when the loss stops falling. A derivative-free solver (BOBYQA) reports every evaluation,
+        # most of them trials worse than the best, and has its own stop (`reltol`).
+        hint === :finite && SciMLBase.requiresgradient(optimizer) ?
+        (FINITE_WINDOW, FINITE_TOLERANCE) : (0, 0.0)
     else
         Int(get(stagnation, :window, 25)), Float64(get(stagnation, :tolerance, 1.0e-9))
     end
@@ -235,7 +258,6 @@ function ThermophysicalDB.fit_backend(
     s = parameter_scale(θ0, lower, upper, scale)
     loss(z, _) = objective(problem, z .* s; subset)
     use_bounds = bounds && (any(isfinite, lower) || any(isfinite, upper))
-    hint = differentiation_hint(problem.build)
     function make(solver, u0)
         chosen = automatic_ad(solver, ad, hint)
         f =
@@ -263,6 +285,8 @@ function ThermophysicalDB.fit_backend(
         0,
         1,
         :none,
+        0,
+        Int(maxiters),
     )
     cb = (state, l) -> record!(recorder, state, l)
     solver = optimizer
@@ -283,7 +307,7 @@ function ThermophysicalDB.fit_backend(
             kwargs...,
         )
         u = solution.u
-        remaining -= recorder.segment_iterations
+        remaining = Int(maxiters) - recorder.calls
         (recorder.stop === :stagnation && remaining > 0) || break
         h = recorder.history
         at = h === nothing || isempty(h.iteration) ? 0 : h.iteration[end]
@@ -310,7 +334,10 @@ function ThermophysicalDB.fit_backend(
     retcode = if recorder.stop === :validation
         :EarlyStopped
     elseif recorder.stop === :stagnation
-        :Stagnated
+        # the default stop of a fit by finite differences is its convergence
+        stagnation === nothing ? :Success : :Stagnated
+    elseif recorder.stop === :maxiters
+        :MaxIters
     else
         Symbol(solution.retcode)
     end

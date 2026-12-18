@@ -54,7 +54,7 @@
     )
     @test evaluate(m, "Mass density (test)", p, T; phase = "Liquid") ≈
           2 * mass_density(raw, p, T; phase = :liquid)
-    # A built model, and mixtures that are not supported yet.
+    # A built model.
     @test evaluate(
         ClapeyronModel(raw; molar_mass = :clapeyron),
         "Mass density",
@@ -62,11 +62,6 @@
         T;
         phase = "Liquid",
     ) == evaluate(m, "Mass density", p, T; phase = "Liquid")
-    @test_throws ArgumentError ClapeyronModel(
-        PCSAFT,
-        ["ethanol", "water"];
-        molar_mass = :clapeyron,
-    )
 end
 
 @testitem "ClapeyronModel in the data of a fit and in the loss" tags = [:clapeyron] begin

@@ -148,8 +148,9 @@ read as text; the columns of a figure are always plain numbers. `calc` is a vect
 for a figure to compare with; for several models give a `NamedTuple` or a `Dict` of such vectors
 (`calc = (literature = v1, fitted = v2)`, the names are the labels of the legend), a vector of
 `label => values` pairs or a vector of vectors. `states` adds the state columns of the points, and
-`state_units` chooses their units, as in [`table`](@ref). Building it once and giving it to several figures
-saves the work of the table.
+`state_units` chooses their units, as in [`table`](@ref). `table_options` are other keywords of
+[`table`](@ref) (`(; mixture = true, composition = :mole_fraction)`), for a source that is not a
+table yet. Building it once and giving it to several figures saves the work of the table.
 """
 function plotdata(
     source;
@@ -161,6 +162,7 @@ function plotdata(
     this_work = :auto,
     states = false,
     state_units = nothing,
+    table_options::NamedTuple = (;),
     kwargs...,
 )
     if source isa PlotData
@@ -194,9 +196,19 @@ function plotdata(
             this_work,
             states,
             state_units,
+            table_options...,
         )
     else
-        table(view; unit, temperature_unit, pressure_unit, sortby, states, state_units)
+        table(
+            view;
+            unit,
+            temperature_unit,
+            pressure_unit,
+            sortby,
+            states,
+            state_units,
+            table_options...,
+        )
     end
     return PlotData(t, calc, reference_infos(view))
 end

@@ -318,6 +318,24 @@ order; `shuffle = false` keeps the order of the selection. `group_weights` is
 does not drown one with few), `:sum` (every point counts the same) or a dictionary of property
 names and multipliers of the group (the mean, times that number; 1 for those that are not in it).
 
+# Mixtures
+
+A model of a mixture (one with [`model_components`](@ref), such as a [`ClapeyronModel`](@ref) of
+several components) takes the points of its systems and of their subsystems: for a model of
+carbon dioxide and methane, the points of the binary and of each pure substance. The amounts of
+each point are converted to mole fractions (mass fractions need the molar masses, see
+[`convert_composition`](@ref)) and put in the order of the model, as the conditions `:z1, :z2,
+...`; a point of a system with another compound, or without its amounts, is left out. The
+components of the model are found in the data by their InChIKey ([`component_inchikey`](@ref));
+`component_keys` gives them (InChIKeys or names, in the order of the model) when a name of the
+model is not one that the compound database knows.
+
+A vapor pressure or a boiling temperature of a mixture is a bubble point when the source gives
+the composition of the liquid and a dew point when it gives that of the vapor (the phase of the
+composition, or of the point when the source does not say): the groups are those of the model,
+named after its properties (`"Bubble pressure"`, `"Dew pressure"`, ...; see
+[`mixture_property`](@ref)), and `group_weights` takes those names.
+
 # Outliers and weights of the points
 
 A fit takes the points as they are, and a measurement that is far from all the others (a wrong
@@ -360,6 +378,7 @@ function fit_data(
     uncertainty_floor::Real = 1.0e-4,
     weight_ratio::Real = 100.0,
     method_kind = :experimental,
+    component_keys = nothing,
     kwargs...,
 )
     disputed in (:keep, :drop) ||
@@ -376,11 +395,28 @@ function fit_data(
     screening = OutlierResult[]
     source = experimental_values(source, method_kind)
     states = takes_states(model) ? collect(FIT_STATE_COLUMNS) : false
+    components = model_components(model)
+    mixture = components !== nothing && length(components) > 1
+    table_options = mixture ? (; mixture = true, composition = :mole_fraction) : (;)
     d = if outliers === nothing
-        plotdata(source; kwargs..., states, state_units = nothing)
+        plotdata(source; kwargs..., states, state_units = nothing, table_options)
     else
         selection, screening = screen_outliers(source, outliers, disputed; kwargs...)
-        plotdata(selection; states, (k => v for (k, v) in kwargs if k in PLOTDATA_KEYS)...)
+        plotdata(
+            selection;
+            states,
+            table_options,
+            (k => v for (k, v) in kwargs if k in PLOTDATA_KEYS)...,
+        )
+    end
+    mixture && check_mixture_columns(d)
+    # The mole fractions of the components of a model of a mixture, in its order, and the
+    # property of the model that each point measures (see `mixture_property`).
+    amounts, fitted = if mixture
+        keys_ = model_compound_keys(components, component_keys)
+        mixture_amounts(d, keys_), mixture_properties(d, model)
+    else
+        nothing, nothing
     end
     density_column =
         states === false ? nothing : state_density(d, Float64(state_molar_mass(model)))
@@ -426,42 +462,56 @@ function fit_data(
         end
     end
     conditions = Dict{Symbol,Vector{Float64}}()
-    condition(name) = get!(() -> conditions_si(d, name), conditions, name)
+    condition(name) = get!(conditions, name) do
+        mixture && is_composition_arg(name) ? composition_column(amounts, name) :
+        conditions_si(d, name)
+    end
     entries = Tuple{String,String,Tuple{Vararg{Symbol}},Vector{Int}}[]
     skipped = 0
+    needs_uncertainty = weighted && missing_uncertainty === :drop
     for name in names
-        args = model_args(model, name)
-        columns = map(condition, args)
         in_property = findall(==(name), property_column)
         isempty(in_property) && throw(
             ArgumentError(
                 "the data have no points of $(repr(name)); they have $(join(repr.(properties(d)), ", "))",
             ),
         )
-        needs_uncertainty = weighted && missing_uncertainty === :drop
-        ip = density_column === nothing ? nothing : findfirst(==(:pressure), args)
-        # a point without its pressure counts when it states its density instead
-        conditions_known(i) =
-            ip === nothing ? all(c -> isfinite(c[i]), columns) :
-            all(j -> j == ip || isfinite(columns[j][i]), eachindex(columns)) &&
-            (isfinite(columns[ip][i]) || isfinite(density_column[i]))
-        usable = filter(
-            i ->
-                isfinite(value_column[i]) &&
-                conditions_known(i) &&
-                (!needs_uncertainty || positive_finite(uncertainty_column[i])),
-            in_property,
-        )
-        skipped += length(in_property) - length(usable)
-        for phase in unique(phase_column[usable])
-            rows = filter(i -> phase_column[i] == phase, usable)
-            units = unique(unit_column[rows])
-            length(units) == 1 || throw(
-                ArgumentError(
-                    "the values of $(repr(name)) have several units ($(join(units, ", "))); give `unit = ...` to convert them",
-                ),
+        # A model of a mixture can see several properties in one of the data (the bubble and
+        # the dew pressure in a vapor pressure); a point that it cannot place is left out.
+        targets = mixture ? unique(fitted[in_property]) : [String(name)]
+        for target in targets
+            in_target =
+                mixture ? filter(i -> fitted[i] == target, in_property) : in_property
+            if isempty(target)
+                skipped += length(in_target)
+                continue
+            end
+            args = model_args(model, target)
+            columns = map(condition, args)
+            ip = density_column === nothing ? nothing : findfirst(==(:pressure), args)
+            # a point without its pressure counts when it states its density instead
+            conditions_known(i) =
+                ip === nothing ? all(c -> isfinite(c[i]), columns) :
+                all(j -> j == ip || isfinite(columns[j][i]), eachindex(columns)) &&
+                (isfinite(columns[ip][i]) || isfinite(density_column[i]))
+            usable = filter(
+                i ->
+                    isfinite(value_column[i]) &&
+                    conditions_known(i) &&
+                    (!needs_uncertainty || positive_finite(uncertainty_column[i])),
+                in_target,
             )
-            push!(entries, (name, phase, args, rows))
+            skipped += length(in_target) - length(usable)
+            for phase in unique(phase_column[usable])
+                rows = filter(i -> phase_column[i] == phase, usable)
+                units = unique(unit_column[rows])
+                length(units) == 1 || throw(
+                    ArgumentError(
+                        "the values of $(repr(name)) have several units ($(join(units, ", "))); give `unit = ...` to convert them",
+                    ),
+                )
+                push!(entries, (target, phase, args, rows))
+            end
         end
     end
     isempty(entries) && throw(ArgumentError("there are no points to fit"))
@@ -556,6 +606,134 @@ function fit_data(
 end
 
 positive_finite(x) = isfinite(x) && x > 0
+
+# ---- mixtures ----------------------------------------------------------------------------
+
+# A table made by `fit_data` for a mixture has the compounds of each point; one given as a table
+# of points has to be made with `table(...; mixture = true, composition = :mole_fraction)`.
+function check_mixture_columns(d::PlotData)
+    names = keys(parent(d.table))
+    all(in(names), (:compound1, :xphase1)) || throw(
+        ArgumentError(
+            "a model of a mixture needs the compounds of each point: give a selection " *
+            "(`points(...)`), or a table made with `table(...; mixture = true, " *
+            "composition = :mole_fraction)`",
+        ),
+    )
+    return nothing
+end
+
+const INCHIKEY_PATTERN = r"^[A-Z]{14}-[A-Z]{10}-[A-Z]$"
+
+"""
+    component_inchikey(name; database = nothing, online = true) -> String
+
+The InChIKey of the compound `name` (a name, a CAS number, an InChIKey, ... as
+[`lookup_compounds`](@ref) takes it), from the compound database of the package
+([`compound_database`](@ref)), and from PubChem with `online = true` when the database does not
+have it. [`fit_data`](@ref) uses it to find the components of a model of a mixture in the
+systems of the data. A text that is already an InChIKey is returned as it is.
+"""
+function component_inchikey(
+    name::AbstractString;
+    database::Union{Nothing,CompoundDB} = nothing,
+    online::Bool = true,
+)
+    occursin(INCHIKEY_PATTERN, name) && return String(name)
+    db = database === nothing ? compound_database() : database
+    found = lookup_compounds(db, name; online, choose = :all)
+    exact = findall(k -> k ∉ (:contains, :similar), found.match)
+    keys_ = unique(filter(!isempty, found.inchikey[exact]))
+    isempty(keys_) && throw(
+        ArgumentError(
+            "no compound with an InChIKey is called $(repr(name)) in the compound database" *
+            (online ? " or in PubChem" : "") *
+            "; give the InChIKeys of the components to `fit_data` (`component_keys = [...]`)",
+        ),
+    )
+    length(keys_) == 1 || throw(
+        ArgumentError(
+            "$(repr(name)) is more than one compound ($(join(keys_, ", "))); give the InChIKeys " *
+            "of the components to `fit_data` (`component_keys = [...]`)",
+        ),
+    )
+    return keys_[1]
+end
+
+# The identities of the components of a model, as `table(...; mixture = true)` writes them.
+function model_compound_keys(components::AbstractVector{<:AbstractString}, given)
+    given === nothing && return [component_inchikey(c) for c in components]
+    length(given) == length(components) || throw(
+        DimensionMismatch(
+            "component_keys has $(length(given)) entries and the model $(length(components)) components",
+        ),
+    )
+    return [component_inchikey(String(c)) for c in given]
+end
+
+# The mole fraction of each component of the model at each point, one column per component:
+# the amounts of the system put in the order of the model, `0` for a component that the system
+# does not have and `1` for the one of a pure substance. `NaN` in every column for a point
+# whose system has a compound that the model does not have, or an amount that is not known.
+function mixture_amounts(d::PlotData, keys_::AbstractVector{<:AbstractString})
+    t = parent(d.table)
+    n = length(column(d, :property))
+    position = Dict{String,Int}(k => i for (i, k) in enumerate(keys_))
+    out = [zeros(n) for _ in keys_]
+    compound = (t.compound1, t.compound2, t.compound3)
+    amount = (t.x1, t.x2, t.x3)
+    @inbounds for i = 1:n
+        nc = count(c -> !isempty(c[i]), compound)
+        ok = nc > 0
+        for j = 1:nc
+            k = get(position, compound[j][i], 0)
+            x = nc == 1 ? 1.0 : amount[j][i]
+            if k == 0 || !isfinite(x)
+                ok = false
+                break
+            end
+            out[k][i] = x
+        end
+        if !ok
+            for c in out
+                c[i] = NaN
+            end
+        end
+    end
+    return out
+end
+
+# The column of the condition `:zk` of a mixture.
+function composition_column(amounts, name::Symbol)
+    s = String(name)
+    s[1] == 'z' || throw(
+        ArgumentError(
+            "a model of a mixture takes the composition as :z1, :z2, ... (mole fractions in its order), got $(repr(name))",
+        ),
+    )
+    k = parse(Int, SubString(s, 2))
+    1 <= k <= length(amounts) || throw(
+        ArgumentError("the model has $(length(amounts)) components, not a component $k"),
+    )
+    return amounts[k]
+end
+
+# The property of the model that each point measures (`""` when it cannot place the point): the
+# phase of the composition is the one of the first component whose phase the source gives, and
+# the phase of the point otherwise.
+function mixture_properties(d::PlotData, model)
+    t = parent(d.table)
+    property, phase = column(d, :property), column(d, :phase)
+    xphase = (t.xphase1, t.xphase2, t.xphase3)
+    memo = Dict{Tuple{String,String},String}()
+    return map(eachindex(property)) do i
+        j = findfirst(c -> !isempty(c[i]), xphase)
+        where_ = j === nothing ? phase[i] : xphase[j][i]
+        get!(memo, (property[i], where_)) do
+            something(mixture_property(model, property[i], where_), "")
+        end
+    end
+end
 
 # The keywords of `plotdata` itself (the others select the points).
 # The state columns from which `fit_data` reads the density of a point without its pressure.
@@ -734,12 +912,27 @@ end
 # ----------------------------------------------------------------------------------
 
 # The values of the model at the points of `range` of the group, in the element type `T`.
-function group_calculated(g::FitGroup, model, range::UnitRange{Int}, ::Type{T}) where {T}
+function group_calculated(
+    g::FitGroup,
+    model,
+    range::UnitRange{Int},
+    ::Type{T};
+    estimated::Union{Nothing,AbstractVector{Bool}} = nothing,
+) where {T}
     calc = Vector{T}(undef, length(range))
     conds =
         has_states(g, range) ? model_conditions(g, model, range) :
         map(c -> view(c, range), g.conditions)
-    evaluate!(calc, model, g.property, conds; phase = g.phase)
+    # the measured values start the solvers of the model (a bubble point from the measured pressure)
+    evaluate_near!(
+        calc,
+        model,
+        g.property,
+        conds,
+        view(g.y, range);
+        phase = g.phase,
+        estimated,
+    )
     return calc
 end
 
@@ -756,7 +949,7 @@ function model_conditions(g::FitGroup, model, range::UnitRange{Int})
     it = findfirst(==(:temperature), g.args)
     conds = map(c -> view(c, range), g.conditions)
     (ip === nothing || it === nothing || !has_states(g, range)) && return conds
-    xs = Tuple(j for (j, a) in enumerate(g.args) if a in (:x1, :x2, :x3))
+    xs = Tuple(j for (j, a) in enumerate(g.args) if is_composition_arg(a))
     composition(i) = map(j -> g.conditions[j][i], xs)
     pressure(i) =
         isfinite(g.density[i]) ?
@@ -799,7 +992,9 @@ function group_loss(
 ) where {T}
     n = length(range)
     n == 0 && return zero(T)
-    calc = group_calculated(g, model, range, T)
+    # a point without a value of the model gets its estimate, where the model has one (see
+    # `evaluate_near!`), and the `penalty` otherwise
+    calc = group_calculated(g, model, range, T; estimated = Vector{Bool}(undef, n))
     factor = unit_factor(spec)
     kind, alpha, epsilon = spec.kind, spec.alpha, spec.epsilon
     total = zero(T)

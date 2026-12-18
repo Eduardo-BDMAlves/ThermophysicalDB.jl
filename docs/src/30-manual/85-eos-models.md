@@ -21,7 +21,7 @@ m = ClapeyronModel(SRK, ["toluene"]; alpha = TwuAlpha)      # options go to the 
 m = ClapeyronModel(PCSAFT(["toluene"]))                      # a model that is already built
 ```
 
-One component for now: the mixtures arrive with the composition of the points.
+A list of several components is a model of their mixture, see [Mixtures](#mixtures).
 
 ### The molar mass
 
@@ -110,7 +110,7 @@ problem = FitProblem(
 )
 ```
 
-Each parameter is a tuple `(initial, lower, upper)` (a number alone has no bounds). `sigma` is given in angstrom, because Clapeyron stores it in metre: the factor `1e-10` is the default for `sigma`, and `factors = (name = 1e-3,)` gives another one to any parameter. The same parameters can be given as the dictionaries of the estimation of Clapeyron, a vector of `Dict(:param => :segment, :guess => 2.8, :lower => 1.0, :upper => 5.0)` (`:factor` is the scale); the problem is the same, and the package does not duplicate what a user of Clapeyron already has. A parameter that is a vector or a matrix (a pair of components) belongs to the mixtures, which are not supported yet.
+Each parameter is a tuple `(initial, lower, upper)` (a number alone has no bounds). `sigma` is given in angstrom, because Clapeyron stores it in metre: the factor `1e-10` is the default for `sigma`, and `factors = (name = 1e-3,)` gives another one to any parameter. The same parameters can be given as the dictionaries of the estimation of Clapeyron, a vector of `Dict(:param => :segment, :guess => 2.8, :lower => 1.0, :upper => 5.0)` (`:factor` is the scale); the problem is the same, and the package does not duplicate what a user of Clapeyron already has. A parameter of a pair of components belongs to the mixtures, see [Mixtures](#mixtures).
 
 The problem is run by [`fit_parameters`](@ref) with either backend, with the same problem, bounds, split of the data and result:
 
@@ -235,6 +235,172 @@ result = fit_parameters(
 [`fit_families`](@ref) fits several equations to the *same* [`fit_data`](@ref) (the same split, weights and loss) and returns a [`FitComparison`](@ref): a table by model (parameters, root mean square deviation of the training, validation and test points, AIC and BIC, time, retcode) and by property, and the fitted models for [`plot_comparison`](@ref) (`fitted_models`). [`default_parameters`](@ref) gives the parameters of each family, and [`critical_constants`](@ref) the critical point of the substance from the literature, weighted by the uncertainties, which fixes `Tc` and `Pc` of the cubic equations and of CPA.
 
 The CPA of Clapeyron (fixed `Float64` fields) and the parameters of a submodel (`acentricfactor`, `Vc`) cannot carry the dual numbers of the automatic differentiation: `differentiation_hint` says `:finite`, and `fit_families(...; derivative_free = NLopt.LN_BOBYQA())` (`using OptimizationNLopt`) fits those models without derivatives, which costs far fewer evaluations than finite differences. The `:clapeyron` backend cannot set `acentricfactor` and `Vc` (upstream limitation) and says so. See the [tutorial](@ref tutorial_eos_families).
+
+## Mixtures
+
+A `ClapeyronModel` of several components is a model of their mixture, and the composition of
+each point is one of its conditions: `:z1, :z2, ...`, the mole fractions of the components in
+the order of the model ([`model_args`](@ref) gives `(:pressure, :temperature, :z1, :z2)` for the
+density of a binary). The model gives the homogeneous properties of the mixture (density, molar
+volume, heat capacities, speed of sound, ...), the excess enthalpy and the excess volume (the
+mixture minus its pure components at the same pressure, temperature and phase), and the bubble
+and dew points (`"Bubble pressure"`, `"Dew pressure"`, `"Bubble temperature"`,
+`"Dew temperature"`).
+
+```julia
+using ThermophysicalDB, Clapeyron
+m = ClapeyronModel(PR, ["carbon dioxide", "methane"])
+evaluate(m, "Mass density", 5e6, 240.0, 0.4, 0.6; phase = "Liquid")
+evaluate(m, "Bubble pressure", 230.0, 0.9, 0.1)
+```
+
+[`fit_data`](@ref) places each point in the model: the components of its system are found by
+their InChIKey ([`component_inchikey`](@ref), or `component_keys` of `fit_data` when a name of
+the model is not one the compound database knows), and its amounts are converted to mole
+fractions and put in the order of the model; the points of the pure substances are in it too,
+at a mole fraction of one. A point of a system with another compound is left out. ThermoML
+writes a bubble or a dew point as a vapor pressure or a boiling temperature of the mixture,
+with the phase in which the source gives the composition: the liquid makes it a bubble point
+and the vapor a dew point ([`mixture_property`](@ref)), and the groups of the data are named
+after the property of the model.
+
+A fit of a mixture changes the parameters of the pairs of components, named after their
+positions in the model: `k12` is the `k` of the first and the second component, `l12` its `l`,
+and [`pair_parameter`](@ref) gives the name from the names of the components.
+[`default_parameters`](@ref) gives the `k` of every pair (`pairs = (:k, :l)` adds `l`), starting
+at the value that the parameters of the model imply (those of the database of Clapeyron).
+
+```julia
+data = fit_data(points(db; component = ["carbon dioxide", "methane"], match = :all), m)
+defaults = default_parameters(m)          # (parameters = (k12 = (0.0, -0.5, 0.5),), fixed = ())
+problem = FitProblem(data, m, defaults.parameters)
+using OptimizationNLopt
+result = fit_parameters(problem; optimizer = NLopt.LN_BOBYQA())
+```
+
+How a parameter enters the equation depends on the family:
+
+| equation | `k` | `l` |
+| :-- | :-- | :-- |
+| cubic with the van der Waals one-fluid rule (PR, SRK, ...) | `set_k!` of Clapeyron: a_ij = (1 - k) sqrt(a_i a_j) | `set_l!`: b_ij = (1 - l) (b_i + b_j) / 2 |
+| PC-SAFT and its variants | `set_k!`: epsilon_ij = (1 - k) sqrt(epsilon_i epsilon_j) | `set_l!`: sigma_ij = (1 - l) (sigma_i + sigma_j) / 2 |
+| SAFT-VR Mie, CPA and others without `set_k!` | (1 - k) times the cross energy (`epsilon`, or `a`) of the combining rule of the equation | (1 - l) times the cross size (`sigma`, or `b`) |
+
+A multifluid model (`GERG2008`, `EOS_CG`, `EOS_LNG` of Clapeyron) has no `k`: its mixture is
+the reducing functions of the temperature and the density, each with a `beta` and a `gamma` per
+pair, and a departure function for some pairs, weighted by `F`:
+
+```math
+T_r(x) = \sum_i \sum_j x_i x_j \, \beta_{T,ij} \gamma_{T,ij} \frac{x_i + x_j}{\beta_{T,ij}^2 x_i + x_j} \sqrt{T_{c,i} T_{c,j}}, \qquad
+\alpha^r = \sum_i x_i \alpha^r_{0i}(\delta, \tau) + \sum_i \sum_{j > i} x_i x_j F_{ij} \alpha^r_{ij}(\delta, \tau),
+```
+
+and ``v_r`` the same with ``\beta_v``, ``\gamma_v`` and ``(v_{c,i}^{1/3} + v_{c,j}^{1/3})^3/8``.
+The names are `beta_T12`, `gamma_T12`, `beta_v12`, `gamma_v12` and `F12`, and
+[`default_parameters`](@ref) gives the first four at the published values. `beta` is not
+symmetric (``\beta_{ji} = 1/\beta_{ij}``): Clapeyron keeps both entries and its reducing
+functions read only one of them, so the fit writes both. `F12` is the factor inside the
+departure function of the pair, and only a pair that has one can fit it. What the data can tell
+sets how many to fit: bubble and dew points alone determine `beta_T` and `gamma_T` (for propane +
+carbon dioxide of GERG-2008, a fit of the two from one to the 171 bubble points of the archive
+gives 0.973 and 0.918, against the published 0.967 and 0.909), while `beta_v` and `gamma_v` need
+densities.
+
+### A new fluid in a multifluid model
+
+A [`MultifluidSpec`](@ref) describes a multifluid model as this package keeps it: a published
+model (`base = :EOS_CG`, `:GERG2008`, `:EOS_LNG` or `:none`), the equations of the pure fluids that
+it adds or replaces ([`MultifluidPure`](@ref), in the JSON format of CoolProp) and the reducing
+functions of the pairs that it sets ([`MultifluidPair`](@ref)), each with its origin. A pair that
+neither the base nor the description has gets ``\beta = \gamma = 1`` (origin `:default`), written
+explicitly: the `estimate_mixing = :lb` of Clapeyron 0.6.29 sets ``\gamma_T`` where ``\gamma_v``
+is missing and leaves ``\gamma_v`` without a value. The description is the state of the model:
+`ClapeyronModel(spec)` writes the files that Clapeyron reads from it each time, so a model that is
+fitted, saved and rebuilt does not depend on the format of those files, and
+[`multifluid_pairs`](@ref) lists every pair with its values and where they come from.
+
+```julia
+using Clapeyron, CoolProp    # CoolProp gives the reference equation of propane
+json = Clapeyron.coolprop_json_string("propane")[2]
+propane = MultifluidPure("propane", json; source = "Lemmon et al. (2009), from CoolProp")
+spec = MultifluidSpec(["propane", "carbon dioxide"]; base = :EOS_CG, pures = [propane])
+m = ClapeyronModel(spec)            # propane + carbon dioxide at beta = gamma = 1
+problem = FitProblem(fit_data(v, m), m, default_parameters(m; pairs = (:beta_T, :gamma_T)).parameters;
+                     loss = HuberLoss(1.0), penalty = 10.0)
+result = fit_pairs(problem; optimizer = NLopt.LN_BOBYQA())
+spec = with_fitted_pairs(spec, result)   # the pair is now :fitted, with a note on its data
+```
+
+A pair given in the description replaces the one of the base. Clapeyron fills the other order of
+an asymmetric parameter only when it is missing, and its reducing functions read the entry below
+the diagonal, so the pair is written in both orders (``\beta`` and ``1/\beta``).
+
+### Fitting the pairs of a new fluid
+
+The tutorial [Adding a fluid to a multifluid model](@ref tutorial_multifluid_fit) goes through the
+whole path with propane in EOS-CG-2021: four pairs fitted to the phase equilibria and densities of
+the archive, and compared with GERG-2008.
+
+A fit of the pairs of a new component (propane added to EOS-CG-2021, a pair without published
+parameters) has no good start, and from a poor one it is slow and can end in a wrong minimum: at
+parameters far from the right ones most bubble points of the data have no solution, each solved
+point that fails runs every method before giving up (seconds per evaluation of the loss), and a
+loss where a failed point costs `penalty` can prefer losing the points to fitting them (for propane and
+carbon dioxide from β = γ = 1, 157 of 171 points without a bubble point and a loss lower than
+at the published values). [`fit_pairs`](@ref) fits in two stages: a search in which the bubble and
+dew points come from the fugacities at the measured state ([`with_vle`](@ref) `:measured`, a few
+milliseconds for all the points, where a point without a value is a phase that does not exist and
+counts as at least 100 %), started from the best of a grid of the bounds, and a short polish with
+the points solved.
+
+```julia
+using OptimizationNLopt
+problem = FitProblem(data, m, default_parameters(m; pairs = (:beta_T, :gamma_T)).parameters;
+                     loss = HuberLoss(1.0), penalty = 10.0)
+result = fit_pairs(problem; optimizer = NLopt.LN_BOBYQA())
+```
+
+For propane + carbon dioxide (GERG-2008 with its four parameters set to one, and EOS-CG-2021 with
+the reference equation of propane), `fit_pairs` gives β_T = 0.973 and γ_T = 0.918 in 2 s to 3 s,
+where `fit_parameters` from the same start took 15 minutes for 60 evaluations and ended at
+γ_T = 0.548. With the estimates of the points outside the phase envelope (below), the same
+`fit_parameters` now ends at the minimum of `fit_pairs` too, in about 3 minutes.
+
+Another name is a pair parameter of the equation or of one of its submodels, set to its value:
+`lambda_r12` for SAFT-VR Mie, or the parameters of the activity model of a mixing rule of the
+excess Gibbs energy; `a12` and `a21` are then two parameters, one for each order, of an
+asymmetric parameter. The `l` is set before the `k`, since the combining rule of the energy of
+SAFT-VR Mie uses the cross size. Clapeyron 0.6.29 does not read a `k` for SAFT-VR Mie, so its
+`k` here is the usual (1 - k) factor of that rule.
+
+The parameters of the pure components are those of the model: fit each pure substance first.
+A fit of pairs goes by finite differences (`differentiation_hint` is `:finite`): the bubble and
+dew points are solved at every point, and dual numbers through those solvers cost about a
+thousand times more. The solver recommended for them is BOBYQA, which needs no derivatives
+(`optimizer = NLopt.LN_BOBYQA()` after `using OptimizationNLopt`); a solver that asks for a
+gradient gets central differences, and the search ends when the loss stops falling (the solvers
+leave a noise of about 1e-9 of the loss, which keeps the gradient from reaching zero). In a fit the
+solver of a bubble or a dew point starts from the measured value of the point
+([`evaluate_near!`](@ref)), which finds points that the initial guess of Clapeyron misses; the
+value is still the root of the model. Then the default method of Clapeyron from its own start is
+tried, and its fugacity method.
+
+A point that none of them finds is, almost always, a point outside the phase envelope of the model
+at those parameters: no start finds a root that does not exist, and a continuation from a solved
+neighbour of the same series loses the branch at its first step (propane + oxygen at
+β = γ = 1, where whole isotherms of bubble points have no solution). The loss of a fit then takes
+the estimate of the measured state, the pressure (or temperature) that the fugacities of the
+measured phase give ([`with_vle`](@ref) `:measured`, keeping its last finite step when the next one
+finds no root of the other phase). The estimate is finite, and it moves toward the measurement as
+the parameters bring the envelope to the point, so the loss changes smoothly where a constant
+penalty would have steps. [`group_report`](@ref) counts those points in `estimated` and leaves them
+out of its statistics, and [`fit_residuals`](@ref) gives `NaN` for them: the deviations that are
+reported are always those of solved points. A point without an estimate either (the two phases of
+the measured state with the same volume) counts as the `penalty` of the [`FitProblem`](@ref): lower
+it (`penalty = 10.0`) so that such points do not decide the fit.
+The `:clapeyron` backend does not fit pairs. The tutorial
+[Fitting the interaction parameter of a binary mixture](@ref tutorial_mixture_fit) fits the `k12`
+of methane + ethane.
 
 ## A fit as a ThermoML equation
 
