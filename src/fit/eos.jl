@@ -272,9 +272,11 @@ function parse_pair_name(name::Symbol, n::Integer)
         n <= 9 ? match(r"^([A-Za-z][A-Za-z0-9_]*?)([1-9])([1-9])$", s) :
         match(r"^([A-Za-z][A-Za-z0-9_]*?)_([0-9]+)_([0-9]+)$", s)
     m === nothing && return nothing
-    i, j = parse(Int, m.captures[2]), parse(Int, m.captures[3])
+    # Every group of the patterns takes part in a match, so none of the captures is `nothing`.
+    kind, a, b = (m.captures[k]::SubString{String} for k = 1:3)
+    i, j = parse(Int, a), parse(Int, b)
     (i == j || !(1 <= i <= n) || !(1 <= j <= n)) && return nothing
-    return Symbol(m.captures[1]), i, j
+    return Symbol(kind), i, j
 end
 
 """

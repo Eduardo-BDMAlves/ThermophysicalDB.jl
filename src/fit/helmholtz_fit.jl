@@ -539,9 +539,13 @@ Tables.schema(r::HelmholtzReport) = Tables.schema(r.statistics)
     helmholtz_model(fit::HelmholtzFit)
 
 The fitted equation as a model that the statistics can evaluate (a `ClapeyronModel`); the method is in the
-Clapeyron extension.
+Clapeyron extension (this one, for any argument, says so).
 """
-function helmholtz_model end
+helmholtz_model(fit) = throw(
+    ArgumentError(
+        "`helmholtz_model` is in the Clapeyron extension: load it with `using Clapeyron` and pass a `HelmholtzFit`",
+    ),
+)
 
 """
     fit_report(fit::HelmholtzFit, data::FitData; options = ReportOptions(), name = "") -> HelmholtzReport

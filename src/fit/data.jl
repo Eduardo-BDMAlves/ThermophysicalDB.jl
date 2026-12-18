@@ -413,7 +413,7 @@ function fit_data(
     # The mole fractions of the components of a model of a mixture, in its order, and the
     # property of the model that each point measures (see `mixture_property`).
     amounts, fitted = if mixture
-        keys_ = model_compound_keys(components, component_keys)
+        keys_ = model_compound_keys(components::Vector{String}, component_keys)
         mixture_amounts(d, keys_), mixture_properties(d, model)
     else
         nothing, nothing

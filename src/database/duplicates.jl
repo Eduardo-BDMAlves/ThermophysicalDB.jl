@@ -3,8 +3,9 @@
 # database with the lower priority. Two points are the same when they come from the same work and
 # agree in the conditions and the value (see `DuplicateRules`). A work is told by its DOI, or by its
 # first author and year (and the title, when both have one): with no information on where a point
-# comes from, two points are never taken for the same, however close they are. Points of one
-# database are never compared with each other, and the archive is never changed.
+# comes from, two points are never taken for the same, however close they are. Inside one database
+# (the archive too) a series that its first author published again in a later work, under another
+# DOI, is also a repeat: the points of the later work are left out. No database is ever changed.
 
 function surname_of(author::AbstractString)
     s = strip(author)
@@ -168,6 +169,265 @@ function ignored_text(bits::UInt8)
 end
 
 # ----------------------------------------------------------------------------------
+# Series published again by the same first author, inside one dataset
+# ----------------------------------------------------------------------------------
+
+# The point at row `r` of experiment `e`, in the numbers of its own dataset (local compounds,
+# properties and scales: the comparison stays inside the dataset).
+function local_point(ds::Dataset, e::Integer, r::Integer)
+    m, ex = ds.measurements, ds.experiments
+    n = Int(ex.ncomp[e])
+    ids = ntuple(i -> i <= n ? Int32(ex.components[i][e]) : typemax(Int32), 3)
+    order = sortperm(collect(ids))      # the absent ones (typemax) go last
+    comp = ntuple(i -> i <= n ? ids[order[i]] : Int32(0), 3)
+    kind_of(i) = (id = ex.kinds[i][e]; id == NO_ID ? Int32(0) : Int32(id))
+    kind = ntuple(i -> i <= n ? kind_of(order[i]) : Int32(0), 3)
+    amount = ntuple(i -> i <= n ? m.composition[order[i]][r] : NaN, 3)
+    return Point(
+        1,
+        Int32(e),
+        Int32(r),
+        comp,
+        Int32(m.property[r]),
+        m.temperature[r],
+        m.pressure[r],
+        m.value[r],
+        amount,
+        kind,
+    )
+end
+
+# The order in which the works of one author were published: the year (a work without one goes
+# last), then the order in which the references were added.
+publication_order(key::WorkKey, ref::Integer) =
+    (key.year > 0 ? key.year : typemax(Int), ref)
+
+"""
+    find_republished(ds, rules) -> (kept, dropped, ignored)
+
+The points of `ds` that repeat a point of an earlier work of the same first author, as pairs of rows
+(see `RepublishedSeries`). The experiments are put together by the surname of the first author of
+their reference and by their compounds, so only the experiments of one author on one system are
+compared; two experiments are a series published again when they are of different works and share
+at least `rules.republished` points (of the later one) that are the same by the tolerances of
+`rules`. Each pair is in the order of publication.
+"""
+function find_republished(ds::Dataset, rules::DuplicateRules)
+    kept, dropped, ignored = Int32[], Int32[], UInt8[]
+    rules.republished > 0 || return (kept, dropped, ignored)
+    m, ex = ds.measurements, ds.experiments
+    nexp = length(ex.reference)
+    nrows = length(m)
+    # The rows of each experiment, without copying the table (rows of an experiment need not be
+    # contiguous): a counting sort by experiment.
+    start = zeros(Int, nexp + 1)
+    for r = 1:nrows
+        start[Int(m.experiment[r])+1] += 1
+    end
+    for e = 1:nexp
+        start[e+1] += start[e]
+    end
+    rows = Vector{Int32}(undef, nrows)
+    fill_at = copy(start)
+    for r = 1:nrows
+        e = Int(m.experiment[r])
+        fill_at[e] += 1
+        rows[fill_at[e]] = Int32(r)
+    end
+    rows_of(e) = view(rows, (start[e]+1):start[e+1])
+
+    # The experiments of each author and system.
+    groups = Dict{Tuple{String,NTuple{3,Int32}},Vector{Int32}}()
+    for e = 1:nexp
+        start[e+1] == start[e] && continue
+        key = work_key(ds, ex.reference[e])
+        isempty(key.surname) && continue
+        n = Int(ex.ncomp[e])
+        comp = Tuple(sort!(Int32[i <= n ? ex.components[i][e] : Int32(0) for i = 1:3]))
+        push!(get!(Vector{Int32}, groups, (key.surname, comp)), Int32(e))
+    end
+
+    pts = Point[]
+    shared = Dict{Tuple{Int32,Int32},Vector{Tuple{Int32,Int32,UInt8}}}()
+    for (_, es) in groups
+        length(es) < 2 && continue
+        refs = unique(ex.reference[e] for e in es)
+        length(refs) < 2 && continue
+        empty!(pts)
+        for e in es, r in rows_of(e)
+            isnan(m.temperature[r]) || push!(pts, local_point(ds, e, r))
+        end
+        length(pts) < 2 && continue        # a point without temperature is never compared
+        sort!(pts; by = p -> (p.prop, p.temperature))
+        ncomp = count(!=(0), pts[1].comp)
+        empty!(shared)
+        n = length(pts)
+        for i = 1:n
+            pa = pts[i]
+            ra = ex.reference[pa.experiment]
+            ka = work_key(ds, ra)
+            for j = (i+1):n
+                pb = pts[j]
+                pb.prop == pa.prop || break
+                pb.temperature - pa.temperature >
+                rules.temperature + 8 * eps(pb.temperature) && break
+                rb = ex.reference[pb.experiment]
+                ra == rb && continue
+                kb = work_key(ds, rb)
+                same_work(ka, kb) && continue
+                kind, bits = compare_points(pa, pb, ncomp, rules)
+                kind === :duplicate || continue
+                first_pt, other =
+                    publication_order(ka, ra) < publication_order(kb, rb) ? (pa, pb) :
+                    (pb, pa)
+                push!(
+                    get!(
+                        Vector{Tuple{Int32,Int32,UInt8}},
+                        shared,
+                        (first_pt.experiment, other.experiment),
+                    ),
+                    (first_pt.row, other.row, bits),
+                )
+            end
+        end
+        for (_, list) in shared
+            # A series, not a point: enough distinct points of the later experiment.
+            length(unique(t[2] for t in list)) >= rules.republished || continue
+            for (a, b, bits) in list
+                push!(kept, a)
+                push!(dropped, b)
+                push!(ignored, bits)
+            end
+        end
+    end
+    # In the order of the dropped rows, the earliest kept one first: the same result whatever the
+    # order of the dictionaries.
+    order = sortperm(collect(zip(dropped, kept)))
+    return (kept[order], dropped[order], ignored[order])
+end
+
+republished_key(rules::DuplicateRules) = (
+    rules.temperature,
+    rules.pressure,
+    rules.value,
+    rules.composition,
+    Float64(rules.republished),
+)
+
+# The series published again of `ds` (`find_republished`), found once for each state of the dataset
+# and kept (see `RepublishedSeries`).
+function republished_rows(ds::Dataset, rules::DuplicateRules)
+    works = ds.references.works
+    cache = works.series
+    lock(works.lock)
+    try
+        nrows = length(ds.measurements)
+        modified = getfield(ds, :stamps).modified
+        key = republished_key(rules)
+        if !(cache.rows == nrows && cache.modified == modified && cache.rules == key)
+            kept, dropped, ignored = find_republished(ds, rules)
+            cache.kept, cache.dropped, cache.ignored = kept, dropped, ignored
+            cache.rows, cache.modified, cache.rules = nrows, modified, key
+        end
+        return (cache.kept, cache.dropped, cache.ignored)
+    finally
+        unlock(works.lock)
+    end
+end
+
+# One pair of a report: row `r1` of `ds1` (database `name1`), the one that is kept, and row `r2`.
+function push_pair!(
+    report::DuplicateReport,
+    kind::Symbol,
+    work::AbstractString,
+    how::Symbol,
+    property::AbstractString,
+    name1::AbstractString,
+    ds1::Dataset,
+    r1::Integer,
+    name2::AbstractString,
+    ds2::Dataset,
+    r2::Integer,
+    bits::UInt8,
+)
+    m1, m2 = ds1.measurements, ds2.measurements
+    push!(report.kind, kind)
+    push!(report.work, work)
+    push!(report.how, how)
+    push!(report.property, property)
+    push!(report.compounds, compound_label(ds1, m1.experiment[r1]))
+    push!(report.database, name1)
+    push!(report.row, r1)
+    push!(report.value, m1.value[r1])
+    push!(report.temperature, m1.temperature[r1])
+    push!(report.pressure, m1.pressure[r1])
+    push!(report.other_database, name2)
+    push!(report.other_row, r2)
+    push!(report.other_value, m2.value[r2])
+    push!(report.other_temperature, m2.temperature[r2])
+    push!(report.other_pressure, m2.pressure[r2])
+    push!(report.ignored, ignored_text(bits))
+    return report
+end
+
+function property_text(reg::Registry, global_property::Integer)
+    prop = reg.property_keys[global_property]
+    return isempty(prop[2]) ? prop[1] : prop[1] * ", " * prop[2]
+end
+
+# The series published again inside each part of a selection: a pair counts when both of its
+# points are selected (the later copy is kept when the earlier one is not in the selection).
+function add_republished!(
+    report::DuplicateReport,
+    removed::Vector{Set{Int32}},
+    db::Database,
+    index::AbstractVector{<:Integer},
+    parts::AbstractVector{DataView},
+    rules::DuplicateRules,
+)
+    rules.republished > 0 || return 0
+    reg = db.registry
+    found = 0
+    for (p, view) in enumerate(parts)
+        isempty(view.rows) && continue
+        ds = view.dataset
+        kept, dropped, ignored = republished_rows(ds, rules)
+        isempty(kept) && continue
+        m, ex = ds.measurements, ds.experiments
+        selected = falses(length(m))
+        selected[view.rows] .= true
+        name = db.members[index[p]].name
+        for k in eachindex(kept)
+            a, b = kept[k], dropped[k]
+            (selected[a] && selected[b]) || continue
+            b in removed[p] && continue
+            push!(removed[p], b)
+            found += 1
+            work =
+                work_key(ds, ex.reference[m.experiment[a]]).label *
+                " / " *
+                work_key(ds, ex.reference[m.experiment[b]]).label
+            prop = property_text(reg, reg.property[index[p]][Int(m.property[a])])
+            push_pair!(
+                report,
+                :duplicate,
+                work,
+                :republished,
+                prop,
+                name,
+                ds,
+                a,
+                name,
+                ds,
+                b,
+                ignored[k],
+            )
+        end
+    end
+    return found
+end
+
+# ----------------------------------------------------------------------------------
 # The search
 # ----------------------------------------------------------------------------------
 
@@ -217,6 +477,9 @@ function find_repeats(
     removed = [Set{Int32}() for _ = 1:np]
     report = DuplicateReport(rules)
     reg = db.registry
+    # Inside each database, the archive too: the series that their first author published again.
+    add_republished!(report, removed, db, index, parts, rules)
+    republished = [copy(s) for s in removed]
     # The archive is curated and never holds the same work twice; the databases of the user can
     # (the same file imported again), so their experiments are also compared with each other.
     inside = [db.members[i].kind !== :thermoml for i in index]
@@ -366,34 +629,25 @@ function find_repeats(
                     first_pt, other =
                         (pa.part, pa.experiment) < (pb.part, pb.experiment) ? (pa, pb) :
                         (pb, pa)
-                    kind === :duplicate && push!(removed[other.part], other.row)
-                    ds_first = parts[first_pt.part].dataset
-                    prop = reg.property_keys[first_pt.prop]
-                    push!(report.kind, kind)
-                    push!(report.work, label[g])
-                    push!(report.how, how[g])
-                    push!(
-                        report.property,
-                        isempty(prop[2]) ? prop[1] : prop[1] * ", " * prop[2],
+                    if kind === :duplicate
+                        # Already left out as a series published again: one pair is enough.
+                        other.row in republished[other.part] && continue
+                        push!(removed[other.part], other.row)
+                    end
+                    push_pair!(
+                        report,
+                        kind,
+                        label[g],
+                        how[g],
+                        property_text(reg, first_pt.prop),
+                        names[first_pt.part],
+                        parts[first_pt.part].dataset,
+                        first_pt.row,
+                        names[other.part],
+                        parts[other.part].dataset,
+                        other.row,
+                        ignored,
                     )
-                    push!(
-                        report.compounds,
-                        compound_label(
-                            ds_first,
-                            ds_first.measurements.experiment[first_pt.row],
-                        ),
-                    )
-                    push!(report.database, names[first_pt.part])
-                    push!(report.row, first_pt.row)
-                    push!(report.value, first_pt.value)
-                    push!(report.temperature, first_pt.temperature)
-                    push!(report.pressure, first_pt.pressure)
-                    push!(report.other_database, names[other.part])
-                    push!(report.other_row, other.row)
-                    push!(report.other_value, other.value)
-                    push!(report.other_temperature, other.temperature)
-                    push!(report.other_pressure, other.pressure)
-                    push!(report.ignored, ignored_text(ignored))
                 end
             end
             a = z + 1
@@ -498,7 +752,17 @@ Two points are the same when
 A point without temperature is never compared. The points of one experiment are never repeats of
 each other (a database may measure the same state twice), but the same work entered twice in a
 database of yours (the same file imported again) is: the points of the later experiment are the
-repeats. No database is changed. See [`DuplicateRules`](@ref) and [`conflicts`](@ref).
+repeats.
+
+Inside one database, the archive too, a series that its first author published again in another
+work (another DOI, a later year) is a repeat: two experiments of the same surname of first author
+and the same compounds that share at least `rules.republished` (3) points that are the same by
+criteria 2 and 3. The points of the later work are left out (by year, then by the order in which
+the works were added); its other points stay. These pairs have `how == :republished` and the two
+works in `work` ("earlier / later"); a pair counts only when both of its points are selected, so a
+selection of the later work alone keeps all of it. The search runs once for each database and is
+kept until its data change. No database is changed. See [`DuplicateRules`](@ref) and
+[`conflicts`](@ref).
 """
 function duplicates(v::DatabaseView; rules::Union{Nothing,DuplicateRules} = nothing)
     r = report_of(v, rules)
