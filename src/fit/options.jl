@@ -488,7 +488,7 @@ the `extra_iterations`), the one of lower training cost is kept and a warning sa
 Base.@kwdef struct SaturationOptions <: AbstractFitOptions
     enabled::Bool = true
     initial_weight::Float64 = 1.0e-3
-    weight_ratio::Float64 = 3.0
+    weight_ratio::Float64 = 10.0
     extra_iterations::Int = 30
     retry::Bool = true
     retry_threshold::Float64 = 10.0

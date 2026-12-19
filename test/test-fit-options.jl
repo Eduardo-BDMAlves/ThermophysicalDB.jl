@@ -37,8 +37,8 @@
     @test_throws ArgumentError SolverOptions(iterations = 0)
     @test_throws ArgumentError SaturationOptions(weight_ratio = 1.0)
     @test_throws ArgumentError SaturationOptions(retry_threshold = 1.0)
-    # the continuation of the saturation rows: gentle by default, with the safety net on
-    @test SaturationOptions().weight_ratio == 3.0
+    # the continuation of the saturation rows, with the safety net on
+    @test SaturationOptions().weight_ratio == 10.0
     @test SaturationOptions().retry && SaturationOptions().retry_threshold == 10.0
     @test !update_options(o; saturation = SaturationOptions(retry = false)).saturation.retry
     @test_throws ArgumentError ConstraintOptions(equality_method = :x)
