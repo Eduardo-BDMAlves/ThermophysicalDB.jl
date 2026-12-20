@@ -482,20 +482,27 @@ function find_pair_param(model, name::Symbol)
     function look(x, path, depth)
         if hasproperty(x, :params)
             ps = x.params
-            if hasproperty(ps, name) && getproperty(ps, name) isa Clapeyron.PairParam
+            if hasproperty(ps, name) &&
+               getproperty(ps, name) isa Clapeyron.PairParam &&
+               !hasproperty(x, :groups)     # a pair of groups is not a pair of components
                 push!(found, [path..., :params, name])
             end
         end
         depth == 0 && return nothing
         x isa Clapeyron.EoSModel || return nothing
         for sub in propertynames(x)
-            sub in (:params, :components, :references, :icomponents) && continue
+            # the pure model of an activity model has no mixture in it
+            sub in (:params, :components, :references, :icomponents, :puremodel) && continue
             y = getproperty(x, sub)
             y isa Clapeyron.EoSModel && look(y, [path..., sub], depth - 1)
         end
         return nothing
     end
     look(model, Symbol[], 2)
+    # `a` and `b` are both parameters of NRTL and cross terms that a cubic computes: the name is the
+    # one of the activity model, and the cross terms of the cubic are fitted as `k` and `l`.
+    of_activity = filter(path -> :activity in path, found)
+    isempty(of_activity) || (found = of_activity)
     isempty(found) && throw(
         ArgumentError(
             "the equation $(nameof(typeof(model))) has no pair parameter $(repr(name)); a pair parameter is `k`, `l` or one of its own (`epsilon`, the `a` of an activity model, ...)",
@@ -593,17 +600,27 @@ function pair_setting(model, name::Symbol, alias::Symbol, i::Int, j::Int, names)
             ),
         )
     if alias in (:k, :l)
-        has_upstream(model, alias) &&
-            return PairParameter(name, alias, i, j, :upstream, Symbol[], true)
-        return PairParameter(
-            name,
-            alias,
-            i,
-            j,
-            :combining,
-            combining_path(model, alias),
-            true,
+        model isa Clapeyron.ActivityModel && throw(
+            ArgumentError(
+                "an activity model ($(nameof(typeof(model)))) has no `$alias`; its pair parameters are in `parameter_catalogue(model)`",
+            ),
         )
+        setting =
+            has_upstream(model, alias) ?
+            PairParameter(name, alias, i, j, :upstream, Symbol[], true) :
+            PairParameter(name, alias, i, j, :combining, combining_path(model, alias), true)
+        pair_acts(model, setting) || throw(
+            ArgumentError(
+                "`$alias` does nothing in $(nameof(typeof(model))) with the mixing rule $(nameof(typeof(model.mixing))), which does not use that cross term; `parameter_catalogue(model)` has the parameters that it uses",
+            ),
+        )
+        return setting
+    end
+    activity = activity_of(model)
+    if alias === :A && activity isa Union{Clapeyron.MargulesModel,Clapeyron.VanLaarModel}
+        n == 2 || throw(ArgumentError("$(nameof(typeof(activity))) is for two components"))
+        own = activity === model ? Symbol[] : [:mixing, :activity]
+        return PairParameter(name, alias, i, j, :entry, [own..., :params, name], false)
     end
     path = find_pair_param(model, alias)
     values = getpath(model, path).values
@@ -725,6 +742,8 @@ function set_pairs!(model, pairs, which, θ)
             P.ismissingvalues[q.i, q.j] = false
             P.ismissingvalues[q.j, q.i] = false
         end
+    elseif p.rule === :entry
+        getpath(model, p.path).values[1] = θ[only(which)]
     elseif p.rule === :departure
         values = Clapeyron.SparseArrays.nonzeros(getpath(model, p.path).values)
         for w in which
@@ -759,6 +778,7 @@ function pair_value(model, setting::PairParameter)
         return Float64(values[first(departure_entries(model, i, j))].F)
     end
     P = getpath(model, setting.path)
+    setting.rule === :entry && return Float64(P.values[1])
     setting.rule in (:value, :reciprocal) && return Float64(P.values[i, j])
     copy_ = deepcopy(model)
     Q = getpath(copy_, setting.path)
@@ -768,9 +788,21 @@ function pair_value(model, setting::PairParameter)
 end
 
 # The kinds that `default_parameters` gives without `pairs`: the four parameters of the reducing
-# functions of a multifluid model, the `k` of any other.
-default_pair_kinds(model) =
-    has_asymmetric_mixing(model) ? (:beta_T, :gamma_T, :beta_v, :gamma_v) : (:k,)
+# functions of a multifluid model, the parameters of the activity model when there is one, the `k`
+# of any other.
+function default_pair_kinds(model)
+    has_asymmetric_mixing(model) && return (:beta_T, :gamma_T, :beta_v, :gamma_v)
+    activity = activity_of(model)
+    activity === nothing && return (:k,)
+    return activity_parameters_or_throw(activity).fitted
+end
+
+# The pairs (i, j) that a kind has: both orders for the parameters of an activity model, which are
+# not symmetric.
+function pairs_of_kind(activity, kind::Symbol, n::Int)
+    both = activity !== nothing && !(kind in (:k, :l))
+    return [(i, j) for i = 1:n for j = 1:n if i < j || (both && i != j)]
+end
 
 function mixture_default_parameters(m::ClapeyronModel; pairs = nothing)
     kinds =
@@ -780,10 +812,11 @@ function mixture_default_parameters(m::ClapeyronModel; pairs = nothing)
     n = length(m.components)
     names = Symbol[]
     entries = Pair{Symbol,Any}[]
-    for kind in kinds, i = 1:n, j = (i+1):n
+    activity = activity_of(m.model)
+    for kind in kinds, (i, j) in pairs_of_kind(activity, kind, n)
         push!(names, ThermophysicalDB.pair_name(kind, i, j, n))
     end
-    for kind in kinds, i = 1:n, j = (i+1):n
+    for kind in kinds, (i, j) in pairs_of_kind(activity, kind, n)
         name = ThermophysicalDB.pair_name(kind, i, j, n)
         setting = pair_setting(m.model, name, kind, i, j, names)
         x0 = pair_value(m.model, setting)
@@ -795,8 +828,12 @@ function mixture_default_parameters(m::ClapeyronModel; pairs = nothing)
             # F weights a departure function fitted with F = 1 or a value of the same order
             lower, upper = setting.rule === :departure ? (-2.0, 2.0) : (0.5, 2.0)
             (clamp(x0, lower, upper), lower, upper)
+        elseif activity !== nothing
+            p = activity_parameters_or_throw(activity)
+            haskey(p.width, kind) ? activity_spec(activity, p, kind, x0) :
+            either_side(x0, 0.5, 0.0)
         else
-            around(x0, 0.5)
+            either_side(x0, 0.5, 0.0)
         end
         push!(entries, name => spec)
     end

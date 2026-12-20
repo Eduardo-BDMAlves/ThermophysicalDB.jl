@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning].
 
 ## [Unreleased]
 
+- `parameter_catalogue(model)`: every parameter that a fit can change in a model of Clapeyron, with its value, its bounds and its part (equation, alpha function, translation, ideal gas, mixing rule or activity model). A parameter that does not change the equation is left out, which is found by changing it.
+  - New parameters in `FitProblem`: those of any alpha function (`alpha_M`, ...), the shift of a translation (`translation_v_shift`), the coefficients of the ideal gas (`ideal_a`, ... of Reid, PPDS, Aly-Lee, ...) and `A12`, `A21` of Margules and van Laar. `default_parameters` gives those of the alpha function and the translation, and leaves out an acentric factor or a critical volume that the equation does not use.
+  - `default_parameters` of an activity model, or of a cubic whose mixing rule has one, gives the parameters of the activity model in both orders of each pair, and not `k12`.
+  - Fixed: `k12` of a cubic with a mixing rule that takes the cross energy from an activity model (Huron-Vidal, MHV1, VTPR, ...) was fitted although it does nothing, and `k12` of NRTL and UNIQUAC scaled their `a`. Both are now an `ArgumentError`.
+  - Fixed: the pair parameters `a` and `b` of NRTL and `a` of UNIQUAC, alone or inside a mixing rule, were refused as ambiguous.
+
 - Mixtures in the equations of state of Clapeyron (issue 47, first part):
   - `ClapeyronModel` takes several components: its properties take the composition as the conditions `:z1, :z2, ...` (mole fractions in the order of the model), and it gives the homogeneous properties of the mixture, the excess enthalpy and volume, and the bubble and dew pressures and temperatures (registry `:clapeyron_mixture`). New `model_components` and `mixture_property`.
   - `fit_data` places the points of the system of a model of a mixture and of its pure substances: the components are found by InChIKey (`component_inchikey`, or `component_keys = [...]`), the amounts are converted to mole fractions and put in the order of the model, and a vapor pressure or a boiling temperature of the mixture is a bubble or a dew point by the phase in which the source gives the composition (the phase of the point when it does not say). `table(...; mixture = true)` adds the columns `compound1..3`, `xphase1..3` and `property_component`; `plotdata(...; table_options)` passes keywords to `table`.

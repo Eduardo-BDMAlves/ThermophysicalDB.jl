@@ -210,7 +210,8 @@ equation, such as `:epsilon`), `i` and `j` the components (in the order of the m
 the value is set (`:upstream`, the `set_k!` and `set_l!` of Clapeyron; `:combining`, the factor
 `1 - k` on the value of the combining rule of the equation; `:value`, the value itself;
 `:reciprocal`, the value at `(i, j)` and its inverse at `(j, i)`, the `beta` of a multifluid model;
-`:departure`, the factor `F` inside the departure function of the pair of a multifluid model) and
+`:departure`, the factor `F` inside the departure function of the pair of a multifluid model;
+`:entry`, the only value of `A12` or `A21` of Margules and van Laar) and
 `path` the place of the matrix of the parameter in the model (`[:params, :epsilon]`), empty for
 `:upstream`. `symmetric` sets the entry `(j, i)` too.
 """
@@ -338,7 +339,12 @@ Clapeyron for each family of equations:
     equation is built on them), and the acentric factor of the alpha function and, when the
     equation has a Peneloux translation, the critical volume that sets its shift. The last two are
     set by this package and not by Clapeyron (see `FitProblem`); the optimizer differentiates them
-    by finite differences.
+    by finite differences. An alpha function with parameters of its own (Twu, Mathias-Copeman, ...)
+    gives those (`alpha_M`, `alpha_N`, ...) and a translation with a shift of its own
+    `translation_v_shift`.
+
+The parameters of the ideal gas are not fitted by default: [`parameter_catalogue`](@ref) has every
+parameter that a model can fit, with its bounds.
 
 `critical` is a [`CriticalConstants`](@ref) (from [`critical_constants`](@ref)); with
 `free_critical = true` the critical constants start at its values but are fitted. `spread` is the
@@ -349,7 +355,10 @@ fit may change.
 A model of a mixture gives the parameters of its pairs instead (see [`pair_parameter`](@ref)), at
 the values that the model has: the `k` of every pair, or for a multifluid model (GERG-2008,
 EOS-CG-2021) the four parameters of its reducing functions, `beta_T`, `gamma_T`, `beta_v` and
-`gamma_v`, bounded to ``[0.5, 2]``. `pairs` names the kinds (`pairs = (:k, :l)`,
+`gamma_v`, bounded to ``[0.5, 2]``. An activity model, alone or inside the mixing rule of a cubic
+(Huron-Vidal, MHV1, Wong-Sandler, ...), gives its own parameters in both orders of each pair: `a12`,
+`a21`, `b12`, `b21` of NRTL, `g` of Wilson, `a` of UNIQUAC, `A` of Margules and van Laar (whose bounds keep the sign of the start, positive for
+a pair without values: give negative ones for negative deviations from ideality). `pairs` names the kinds (`pairs = (:k, :l)`,
 `pairs = (:beta_T, :gamma_T)`, `pairs = :F` for the factor of the departure function of the
 pairs that have one).
 

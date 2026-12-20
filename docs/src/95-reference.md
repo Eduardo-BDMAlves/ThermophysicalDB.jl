@@ -389,6 +389,9 @@ CriticalConstants
 CriticalValue
 weighted_mean
 default_parameters
+parameter_catalogue
+ParameterCatalogue
+CatalogueEntry
 fit_families
 compare_fits
 FitComparison

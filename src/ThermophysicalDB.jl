@@ -139,6 +139,7 @@ include("database/edit.jl")
 include("database/template.jl")
 include("fit/model.jl")
 include("fit/eos.jl")
+include("fit/catalogue.jl")
 include("fit/multifluid.jl")
 include("plots/symbols_table.jl")
 include("plots/labels.jl")
@@ -185,6 +186,9 @@ export AbstractLoss,
     PairParameter,
     pair_parameter,
     default_parameters,
+    parameter_catalogue,
+    ParameterCatalogue,
+    CatalogueEntry,
     FitComparison,
     compare_fits,
     fit_families,

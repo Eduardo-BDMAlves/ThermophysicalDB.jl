@@ -49,6 +49,7 @@ include("clapeyron/helmholtz_fit.jl")
 include("clapeyron/helmholtz_refine.jl")
 include("clapeyron/helmholtz_saturation.jl")
 include("clapeyron/mixtures.jl")
+include("clapeyron/catalogue.jl")
 include("clapeyron/multifluid.jl")
 include("clapeyron/coolprop_json.jl")
 include("clapeyron/departure_fit.jl")
@@ -369,11 +370,12 @@ function ThermophysicalDB.FitProblem(
     is_mixture(model) &&
         return mixture_problem(data, model, parameters; fixed, loss, deviation, penalty)
     names, specs, dicts = parameter_entries(parameters, factors)
-    is_own = [n in keys(OWN_PARAMETERS) for n in names]
+    places = [own_parameter(model.model, n) for n in names]
+    is_own = places .!== nothing
     order = vcat(findall(!, is_own), findall(is_own))
-    names, specs, dicts = names[order], specs[order], dicts[order]
+    names, specs, dicts, places = names[order], specs[order], dicts[order], places[order]
     own = Pair{Symbol,Tuple{Symbol,Symbol}}[
-        n => OWN_PARAMETERS[n] for n in names if n in keys(OWN_PARAMETERS)
+        n => place for (n, place) in zip(names, places) if place !== nothing
     ]
     for (n, (sub, _)) in own
         hasproperty(model.model, sub) || throw(
@@ -401,6 +403,10 @@ around(x, spread; lower = nothing, upper = nothing) = (
 has_association(params) =
     hasproperty(params, :epsilon_assoc) &&
     !isempty(Clapeyron.raw_values(params.epsilon_assoc))
+
+has_family(model) =
+    hasproperty(model, :params) &&
+    (:segment in propertynames(model.params) || :Tc in propertynames(model.params))
 
 function family_of(model)
     names = propertynames(model.params)
@@ -470,15 +476,21 @@ function ThermophysicalDB.default_parameters(
         end
         if hasproperty(model, :alpha) &&
            hasproperty(model.alpha, :params) &&
-           hasproperty(model.alpha.params, :acentricfactor)
+           hasproperty(model.alpha.params, :acentricfactor) &&
+           own_acts(model, OWN_PARAMETERS[:acentricfactor])
             ω = model.alpha.params.acentricfactor[1]
             push!(parameters, :acentricfactor => (Float64(ω), -0.5, 1.5))
         end
         if hasproperty(model, :translation) &&
            hasproperty(model.translation, :params) &&
-           hasproperty(model.translation.params, :Vc)
+           hasproperty(model.translation.params, :Vc) &&
+           own_acts(model, OWN_PARAMETERS[:Vc])
             push!(parameters, :Vc => around(model.translation.params.Vc[1], spread))
         end
+        # the parameters of an alpha function with its own (Twu, Mathias-Copeman, ...), and the
+        # shift of a translation that is not computed from others
+        append!(parameters, own_entries(model, :alpha; spread))
+        append!(parameters, own_entries(model, :translation; spread))
     end
     if has_association(params)
         push!(parameters, :epsilon_assoc => around(params.epsilon_assoc.values[1], spread))
