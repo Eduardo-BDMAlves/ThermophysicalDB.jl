@@ -371,6 +371,8 @@ Filter = x -> !any(y -> x === y, (ThermophysicalDB.Dataset, ThermophysicalDB.Tem
 FitResult
 fit_parameters
 fit_pairs
+search_problem
+RobustSolution
 fit_backend
 group_report
 fit_report

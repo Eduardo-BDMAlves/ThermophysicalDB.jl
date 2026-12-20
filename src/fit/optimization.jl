@@ -1,27 +1,4 @@
-# Runs a fit with a solver of Optimization.jl. Loaded when the user runs `using Optimization`.
-module ThermophysicalDBOptimizationExt
-
-using LinearAlgebra: norm
-using Optimization: Optimization
-using ThermophysicalDB:
-    ThermophysicalDB,
-    FitHistory,
-    FitMonitor,
-    FitProblem,
-    FitResult,
-    StopRules,
-    differentiation_hint,
-    forget!,
-    free_initial,
-    free_lower,
-    free_upper,
-    npoints,
-    objective,
-    should_stop!,
-    stop_retcode,
-    use_restart!,
-    watch_loss!,
-    watch_validation!
+# The backend `:optimization` of `fit_parameters`: a fit with a solver of Optimization.jl.
 
 const SciMLBase = Optimization.SciMLBase
 
@@ -135,8 +112,9 @@ end
 # Optim.jl, the state of the solver in `original` (with the step `alpha` of the line search).
 function record!(r::Recorder, state, loss)
     iteration = state.iter
-    # A new segment starts at the point where the last one ended: it is not recorded twice.
-    r.segment > 1 && iteration == 0 && return false
+    # A new segment starts at the point where the last one ended: it is not recorded twice. Only the
+    # solvers of Optim count their iterations (with their state in `original`); NLopt gives 0 always.
+    r.segment > 1 && iteration == 0 && state.original !== nothing && return false
     θ = state.u .* r.scale
     watch_loss!(r.monitor, loss)
     h = r.history
@@ -154,7 +132,7 @@ function record!(r::Recorder, state, loss)
             Float64(original.alpha) : NaN,
         )
         if r.level === :full
-            push!(h.group_losses, ThermophysicalDB.group_loss_vector(r.problem, θ, :train))
+            push!(h.group_losses, group_loss_vector(r.problem, θ, :train))
             validation =
                 r.has_validation ? objective(r.problem, θ; subset = :validation) : NaN
             push!(h.validation, validation)
@@ -168,16 +146,16 @@ function record!(r::Recorder, state, loss)
     return should_stop!(r.monitor) || user
 end
 
-function ThermophysicalDB.fit_backend(
+function fit_backend(
     ::Val{:optimization},
     problem::FitProblem;
-    optimizer = nothing,
+    optimizer = :robust,
     ad = :auto,
     subset::Symbol = :train,
     bounds::Bool = true,
     initial = nothing,
     maxiters::Integer = 1000,
-    history::Symbol = :full,
+    history::Symbol = :auto,
     scale = :auto,
     keep_best::Symbol = :final,
     patience::Union{Nothing,Integer} = nothing,
@@ -187,19 +165,37 @@ function ThermophysicalDB.fit_backend(
     callback = nothing,
     kwargs...,
 )
-    optimizer === nothing && throw(
+    if optimizer === :robust || optimizer === nothing
+        (fallback === nothing && restarts == 0 && stagnation === nothing) || throw(
+            ArgumentError(
+                "`fallback`, `restarts` and `stagnation` are for a solver given as `optimizer`: the default one (`:robust`) restarts and changes the solver by itself",
+            ),
+        )
+        return robust_fit(
+            problem;
+            ad,
+            subset,
+            bounds,
+            initial,
+            maxiters,
+            history,
+            scale,
+            keep_best,
+            patience,
+            callback,
+            kwargs...,
+        )
+    end
+    optimizer isa Symbol && throw(
         ArgumentError(
-            "give the solver: `optimizer = ...` (for instance `OptimizationOptimJL.LBFGS()` after `using OptimizationOptimJL`; for a model fitted by finite differences, such as the pair parameters of a mixture, `NLopt.LN_BOBYQA()` after `using OptimizationNLopt`)",
+            "optimizer is :robust or a solver of Optimization.jl, got $(repr(optimizer))",
         ),
     )
-    history in (:full, :basic, :none) ||
-        throw(ArgumentError("history is :full, :basic or :none, got $(repr(history))"))
-    θ0 = initial === nothing ? free_initial(problem.space) : Vector{Float64}(initial)
-    length(θ0) == length(free_initial(problem.space)) || throw(
-        DimensionMismatch(
-            "`initial` has $(length(θ0)) values and there are $(length(free_initial(problem.space))) free parameters",
-        ),
+    history === :auto && (history = :full)
+    history in (:full, :basic, :none) || throw(
+        ArgumentError("history is :auto, :full, :basic or :none, got $(repr(history))"),
     )
+    θ0 = start_values(problem, initial)
     has_validation = npoints(problem.data, :validation) > 0
     hint = differentiation_hint(problem.build)
     # A loss computed by iterative solvers (bubble and dew points) carries their tolerance as noise,
@@ -286,6 +282,4 @@ function ThermophysicalDB.fit_backend(
         something(stop_retcode(monitor.stop), Symbol(solution.retcode))
     end
     return FitResult(problem, θ, retcode, solution; history = h)
-end
-
 end

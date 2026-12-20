@@ -321,7 +321,7 @@ Base.@kwdef struct ParametersOptions <: AbstractFitOptions
     subset::Symbol = :train
     bounds::Bool = true
     maxiters::Int = 1000
-    history::Symbol = :full
+    history::Symbol = :auto
     keep_best::Symbol = :final
     patience::Union{Nothing,Int} = nothing
     stagnation::Union{Nothing,NamedTuple} = nothing

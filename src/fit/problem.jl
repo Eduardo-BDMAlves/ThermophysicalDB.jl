@@ -479,8 +479,9 @@ The fit warns when a parameter ends at a bound of the [`ParameterSpace`](@ref) (
 of the data and the [`FitResult`](@ref) are the same for all of them, and the other keywords
 are those of the backend:
 
-  - `:optimization` (default): a solver of [Optimization.jl](https://docs.sciml.ai/Optimization/stable/)
-    with automatic differentiation through the whole model; loaded with `using Optimization`.
+  - `:optimization` (default): the solvers of [Optimization.jl](https://docs.sciml.ai/Optimization/stable/),
+    with automatic differentiation through the whole model. Without `optimizer` the default chain of
+    solvers runs (`optimizer = :robust`, below); a solver given as `optimizer` runs alone.
     Keywords: `optimizer`, `ad`, `subset`, `bounds`, `initial`, `maxiters`, the ones of the
     history and of the search (below) and the ones of `Optimization.solve`.
   - `:least_squares`: a damped Gauss-Newton search (Levenberg-Marquardt) for a model whose
@@ -526,7 +527,46 @@ knowing: the properties that the model fits best dominate, and a bad model of on
 it count less, which is what a fit with uncertainties does, but it can hide a deficiency of the
 model that the plain sum would show; compare the `group_report` with and without it.
 
-# The `:optimization` backend
+# The default solver
+
+With `optimizer = :robust` (the default) the fit is a chain of solvers that recovers by itself
+where one solver alone stops, and that never returns parameters with a higher loss than the start.
+It is slower than one solver that works, and finds a result where one solver fails:
+
+ 1. The start. The loss is evaluated at the initial values: an error there is a mistake in the
+    model or in the data, and it ends the fit. A problem of pair parameters of a mixture
+    ([`search_problem`](@ref)) first searches a grid of `grid` values of each parameter (`7`) and
+    with a solver without derivatives, with the bubble and dew points taken from the fugacities at
+    the measured state, which costs milliseconds; the best point that this search finds is a
+    candidate of the real problem, which decides. When the model has no value for more than
+    2 % of the points at the start, a coarser grid over the bounds looks for a better one.
+ 2. The chain. L-BFGS with the gradient by dual numbers when the model carries them, then BOBYQA
+    and Subplex of NLopt without derivatives (Subplex and COBYLA for a single parameter), each
+    from the best point so far, until a solver of another kind finds nothing better (a relative
+    gain below `1e-6`). A solver that fails (the model cannot carry dual numbers, a line search that
+    breaks) is not tried again. Parameters where the model has no value or throws an error of its
+    equations (`DomainError`, ...) get a loss higher than any seen, so that a solver goes back.
+ 3. The probes. Where a point loses its solution the loss has a step, and a local solver stops in
+    front of it. Both sides of each parameter are tried at 2 %, 5 % and 10 % of its bounds; a lower
+    loss that leaves more points without a value is not taken (those points would count only by
+    their estimate). From a better point the chain runs again, at most three times, and is undone
+    if it loses points.
+ 4. The global search. When nothing moved from the start, or more than 2 % of the points still have
+    no value, DIRECT-L of NLopt looks over the whole box (`60` evaluations per parameter, without
+    random numbers: a fit gives one result), and the chain runs from what it finds.
+    `global_search = :always` runs it in every fit, `:never` in none.
+
+The loss of a problem whose points are solved by iterative solvers (bubble and dew points,
+`differentiation_hint` is `:finite`) is noisy in its last digits: its solvers stop at a relative
+change of `1e-7` in the loss or `1e-5` in the parameters, and its history is `:basic` unless
+`history = :full` is given (that evaluates the model twice at each iteration). `maxiters` bounds
+all the iterations and evaluations of the chain; a solver without derivatives takes at most `50`
+evaluations per parameter at a time, and starts again from where it stopped. `result.solution` is a
+[`RobustSolution`](@ref) with what each stage did, and the number of points without a value at the
+start and at the end (a warning says so when the fit lost points). The options `fallback`,
+`restarts` and `stagnation` belong to a solver given as `optimizer`.
+
+# The `:optimization` backend with a solver
 
 `optimizer` is a solver of Optimization.jl (`using OptimizationOptimJL` for `LBFGS()`, `BFGS()`,
 `IPNewton()`, `Newton()`, `NelderMead()`, ...; `OptimizationBBO` and `OptimizationMetaheuristics`
@@ -658,9 +698,7 @@ end
 The method that a backend of [`fit_parameters`](@ref) adds for its `name` (a package extension).
 """
 function fit_backend(::Val{B}, ::FitProblem; kwargs...) where {B}
-    hint = if B === :optimization
-        " (load it with `using Optimization`, and a solver package such as `using OptimizationOptimJL`)"
-    elseif B === :clapeyron
+    hint = if B === :clapeyron
         " (load it with `using Clapeyron`)"
     else
         ""

@@ -112,10 +112,16 @@ problem = FitProblem(
 
 Each parameter is a tuple `(initial, lower, upper)` (a number alone has no bounds). `sigma` is given in angstrom, because Clapeyron stores it in metre: the factor `1e-10` is the default for `sigma`, and `factors = (name = 1e-3,)` gives another one to any parameter. The same parameters can be given as the dictionaries of the estimation of Clapeyron, a vector of `Dict(:param => :segment, :guess => 2.8, :lower => 1.0, :upper => 5.0)` (`:factor` is the scale); the problem is the same, and the package does not duplicate what a user of Clapeyron already has. A parameter of a pair of components belongs to the mixtures, see [Mixtures](#mixtures).
 
-The problem is run by [`fit_parameters`](@ref) with either backend, with the same problem, bounds, split of the data and result:
+The problem is run by [`fit_parameters`](@ref). Without a solver it runs the default one, a chain of solvers that starts again, changes the solver and searches the whole box by itself when a solver fails, gets stuck or leaves points without a value, and returns the best parameters that it saw (see the section "The default solver" of [`fit_parameters`](@ref); `result.solution` says what each stage did):
 
 ```julia
-using Optimization, OptimizationOptimJL, ForwardDiff
+result = fit_parameters(problem)
+```
+
+A solver of your choice, or the estimation of Clapeyron, runs alone, with the same problem, bounds, split of the data and result:
+
+```julia
+using OptimizationOptimJL
 result = fit_parameters(problem; optimizer = OptimizationOptimJL.LBFGS())        # automatic differentiation
 
 using Optim

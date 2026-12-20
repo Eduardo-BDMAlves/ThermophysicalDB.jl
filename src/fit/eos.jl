@@ -399,8 +399,8 @@ value (an [`evaluate`](@ref) of the model) the points are always solved.
 function with_vle end
 
 """
-    fit_pairs(problem; optimizer, grid = 7, maxiters = 200, polish = 30, search_penalty = 100.0,
-              kwargs...) -> FitResult
+    fit_pairs(problem; optimizer = :robust, grid = 7, maxiters = 200, polish = 30,
+              search_penalty = 100.0, kwargs...) -> FitResult
 
 Fit the pair parameters of a [`ClapeyronModel`](@ref) of a mixture (a [`FitProblem`](@ref) of
 pair parameters) in two stages, so that a pair without a good start is fitted in seconds:
@@ -424,6 +424,7 @@ The loss of a solved point and of a point at the measured state differ where the
 from the point, which is why the search alone is not the result: the second stage, and the
 reports of the result, use the solved points. Other keywords go to both calls of
 [`fit_parameters`](@ref). `optimizer` is a solver without derivatives, such as
-`NLopt.LN_BOBYQA()`.
+`NLopt.LN_BOBYQA()`. The default, `:robust`, is the default solver of [`fit_parameters`](@ref),
+which has these two stages inside its chain (`polish` does not apply to it).
 """
 function fit_pairs end

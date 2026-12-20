@@ -143,6 +143,23 @@ function should_stop!(m::FitMonitor)
     return m.stop !== :none
 end
 
+# The same monitor with another window of stagnation.
+function with_window(m::FitMonitor, window::Int)
+    r = m.rules
+    tolerance = window == 0 || r.tolerance > 0 ? r.tolerance : STAGNATION_TOLERANCE
+    rules = StopRules(r.keep_best, r.patience, window, tolerance, r.restarts, r.maxiters)
+    return FitMonitor(
+        rules,
+        m.best_validation,
+        m.best,
+        m.since_best,
+        m.lowest,
+        m.iterations,
+        m.restarts_left,
+        m.stop,
+    )
+end
+
 # The memory of the search since the last restart, erased; the best iterate stays.
 function forget!(m::FitMonitor)
     empty!(m.lowest)

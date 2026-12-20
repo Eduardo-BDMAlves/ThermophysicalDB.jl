@@ -82,7 +82,7 @@ function fit_backend(
     maxiters::Integer = 30,
     tolerance::Real = 1.0e-8,
     ridge::Real = 0.0,
-    history::Symbol = :full,
+    history::Symbol = :auto,
     keep_best::Symbol = :final,
     patience::Union{Nothing,Integer} = nothing,
     stagnation::Union{Nothing,NamedTuple} = nothing,
@@ -93,8 +93,10 @@ function fit_backend(
     ridge >= 0 || throw(ArgumentError("ridge is not negative, got $ridge"))
     maxiters >= 1 || throw(ArgumentError("maxiters is at least 1, got $maxiters"))
     tolerance > 0 || throw(ArgumentError("tolerance is positive, got $tolerance"))
-    history in (:full, :basic, :none) ||
-        throw(ArgumentError("history is :full, :basic or :none, got $(repr(history))"))
+    history === :auto && (history = :full)
+    history in (:full, :basic, :none) || throw(
+        ArgumentError("history is :auto, :full, :basic or :none, got $(repr(history))"),
+    )
     space = problem.space
     bounds &&
         (any(isfinite, free_lower(space)) || any(isfinite, free_upper(space))) &&

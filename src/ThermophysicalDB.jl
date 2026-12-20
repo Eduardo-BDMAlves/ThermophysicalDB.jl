@@ -11,6 +11,7 @@ using Dates: Dates
 using DOI2BibTeX: DOI2BibTeX
 using Downloads: Downloads
 using FileWatching: FileWatching
+using ForwardDiff: ForwardDiff
 using JLD2: JLD2
 using JSON: JSON
 using LaTeXStrings: LaTeXStrings
@@ -18,6 +19,8 @@ using LinearAlgebra:
     Diagonal,
     I,
     LAPACK,
+    PosDefException,
+    SingularException,
     dot,
     Symmetric,
     ColumnNorm,
@@ -30,6 +33,9 @@ using LinearAlgebra:
     qr,
     svd,
     svdvals
+using Optimization: Optimization
+using OptimizationNLopt: NLopt
+using OptimizationOptimJL: OptimizationOptimJL
 using Preferences: Preferences
 using PrettyTables: PrettyTables
 using SHA: SHA
@@ -159,6 +165,8 @@ include("fit/history.jl")
 include("fit/control.jl")
 include("fit/problem.jl")
 include("fit/balance.jl")
+include("fit/optimization.jl")
+include("fit/robust.jl")
 include("fit/least_squares.jl")
 include("fit/compare.jl")
 include("fit/report.jl")
@@ -187,6 +195,7 @@ export AbstractLoss,
     pair_parameter,
     default_parameters,
     parameter_catalogue,
+    RobustSolution,
     ParameterCatalogue,
     CatalogueEntry,
     FitComparison,

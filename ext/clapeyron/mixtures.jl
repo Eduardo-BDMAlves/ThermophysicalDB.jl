@@ -159,16 +159,41 @@ end
 # (for methane + ethane, 3 MPa bubble points at 230 K to 280 K). So the methods are tried in turn
 # until one gives a value: with a `guess` (the measured value of the point, in a fit), the default
 # method started from it, which found every such point of methane + ethane with Peng-Robinson and
-# PC-SAFT; then the default method from its own start; then the fugacity method.
-function saturation(solve::F, model, x, z, guessed, fallback) where {F}
-    if guessed !== nothing
-        value = solve_or_nan(solve, model, x, z, guessed)
+# PC-SAFT; then from the estimate that the fugacities at the measured state give (`estimate`), which
+# is closer to the point of the model when the parameters are far from the data; then the default
+# method from its own start; then the fugacity method.
+function saturation(
+    solve::F,
+    estimate::E,
+    method::M,
+    key::Symbol,
+    model,
+    x,
+    z,
+    guess,
+    fallback,
+) where {F,E,M}
+    if isfinite(guess) && guess > 0
+        from(start) = method(; NamedTuple{(key,)}((Float64(start),))...)
+        value = solve_or_nan(solve, model, x, z, from(guess))
         isfinite(value) && return value
+        start = estimate_or_nan(estimate, model, x, z, guess)
+        if isfinite(start) && start > 0
+            value = solve_or_nan(solve, model, x, z, from(start))
+            isfinite(value) && return value
+        end
+        value = solve_or_nan(solve, model, x, z, method())
+    else
+        value = solve_or_nan(solve, model, x, z)
     end
-    value = solve_or_nan(solve, model, x, z)
     isfinite(value) && return value
     return first(solve(model, x, z, fallback))
 end
+
+# The iterations of each try at a bubble or a dew point in a fit. Clapeyron allows 1000, which a
+# point that the model does not have spends in full (80 ms): for carbon dioxide + methane with
+# Peng-Robinson 20 of them already find every point that 1000 find.
+const FIT_ITERATIONS = 100
 
 function solve_or_nan(solve::F, model, x, z, method...) where {F}
     return try
@@ -179,40 +204,61 @@ function solve_or_nan(solve::F, model, x, z, method...) where {F}
     end
 end
 
-# The method of Clapeyron started from a guess of the pressure or the temperature, or `nothing`.
-started(::Type{M}, guess::Real, key::Symbol) where {M} =
-    isfinite(guess) && guess > 0 ? M(; NamedTuple{(key,)}((Float64(guess),))...) : nothing
+function estimate_or_nan(estimate::E, model, x, z, guess) where {E}
+    return try
+        estimate(model, x, z; guess)
+    catch err
+        numerical_failure(err) || rethrow()
+        NaN
+    end
+end
 
 bubble_pressure(model, T, z; guess::Real = NaN) = saturation(
     Clapeyron.bubble_pressure,
+    measured_bubble_pressure,
+    (; start...) ->
+        Clapeyron.ChemPotBubblePressure(; start..., max_iters = FIT_ITERATIONS),
+    :p0,
     model,
     T,
     z,
-    started(Clapeyron.ChemPotBubblePressure, guess, :p0),
+    guess,
     Clapeyron.FugBubblePressure(),
 )
 dew_pressure(model, T, z; guess::Real = NaN) = saturation(
     Clapeyron.dew_pressure,
+    measured_dew_pressure,
+    (; start...) ->
+        Clapeyron.ChemPotDewPressure(; start..., max_iters = FIT_ITERATIONS),
+    :p0,
     model,
     T,
     z,
-    started(Clapeyron.ChemPotDewPressure, guess, :p0),
+    guess,
     Clapeyron.FugDewPressure(),
 )
 bubble_temperature(model, p, z; guess::Real = NaN) = saturation(
     Clapeyron.bubble_temperature,
+    measured_bubble_temperature,
+    (; start...) ->
+        Clapeyron.ChemPotBubbleTemperature(; start..., max_iters = FIT_ITERATIONS),
+    :T0,
     model,
     p,
     z,
-    started(Clapeyron.ChemPotBubbleTemperature, guess, :T0),
+    guess,
     Clapeyron.FugBubbleTemperature(),
 )
 dew_temperature(model, p, z; guess::Real = NaN) = saturation(
     Clapeyron.dew_temperature,
+    measured_dew_temperature,
+    (; start...) ->
+        Clapeyron.ChemPotDewTemperature(; start..., max_iters = FIT_ITERATIONS),
+    :T0,
     model,
     p,
     z,
-    started(Clapeyron.ChemPotDewTemperature, guess, :T0),
+    guess,
     Clapeyron.FugDewTemperature(),
 )
 
@@ -895,51 +941,11 @@ function narrowed_problem(problem::FitProblem, θ::AbstractVector, fraction::Rea
     )
 end
 
-# The radical inverse of `i` in base `b` (the `i`-th value of a Halton sequence).
-function radical_inverse(i::Int, b::Int)
-    f, r = 1.0, 0.0
-    while i > 0
-        f /= b
-        r += f * (i % b)
-        i ÷= b
-    end
-    return r
-end
-
-# The candidates of the start: the initial values, and a grid of `m` values of each free
-# parameter (`n ≤ 3`) or `m^3` points of a Halton sequence (`n > 3`), inside the bounds.
-function start_candidates(
-    lo::Vector{Float64},
-    hi::Vector{Float64},
-    θ0::Vector{Float64},
-    m::Int,
-)
-    n = length(lo)
-    all(isfinite, lo) && all(isfinite, hi) || throw(
-        ArgumentError(
-            "fit_pairs needs finite bounds on every free parameter, to place the grid of the start",
-        ),
-    )
-    points = [θ0]
-    unit(k) = (k - 0.5) / m                 # cell centres, away from the bounds
-    if n <= 3
-        for idx in Iterators.product(ntuple(_ -> 1:m, n)...)
-            push!(points, [lo[j] + unit(idx[j]) * (hi[j] - lo[j]) for j = 1:n])
-        end
-    else
-        primes = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37)
-        n <= length(primes) || throw(
-            ArgumentError("fit_pairs places at most $(length(primes)) free parameters"),
-        )
-        for i = 1:(m^3)
-            push!(
-                points,
-                [lo[j] + radical_inverse(i, primes[j]) * (hi[j] - lo[j]) for j = 1:n],
-            )
-        end
-    end
-    return points
-end
+# The problem where the default solver looks for its start.
+ThermophysicalDB.search_problem(
+    problem::FitProblem{<:ClapeyronRecipe};
+    penalty::Real = 100.0,
+) = isempty(problem.build.pairs) ? nothing : measured_problem(problem; penalty)
 
 # The problem with the balance of the groups of a result of the same data.
 balanced_as(problem::FitProblem, result::FitResult) =
@@ -948,7 +954,7 @@ balanced_as(problem::FitProblem, result::FitResult) =
 
 function ThermophysicalDB.fit_pairs(
     problem::FitProblem{<:ClapeyronRecipe};
-    optimizer = nothing,
+    optimizer = :robust,
     grid::Integer = 7,
     maxiters::Integer = 200,
     polish::Integer = 30,
@@ -961,9 +967,20 @@ function ThermophysicalDB.fit_pairs(
         ),
     )
     grid >= 1 || throw(ArgumentError("grid is at least 1, got $grid"))
+    # the default solver has the two stages of this function inside it
+    if optimizer === :robust || optimizer === nothing
+        return ThermophysicalDB.fit_parameters(
+            problem;
+            optimizer,
+            grid,
+            search_penalty,
+            maxiters,
+            kwargs...,
+        )
+    end
     quick = measured_problem(problem; penalty = search_penalty)
     s = problem.space
-    candidates = start_candidates(
+    candidates = ThermophysicalDB.start_candidates(
         ThermophysicalDB.free_lower(s),
         ThermophysicalDB.free_upper(s),
         ThermophysicalDB.free_initial(s),
