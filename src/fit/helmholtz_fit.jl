@@ -464,12 +464,13 @@ property: `(property, phase, n, rms, bias, outliers)` in units of the standard u
 data within their uncertainty has `rms` near 1). `options` are the [`HelmholtzOptions`](@ref) of the fit; `importance` is `|n_k|` times the norm of the weighted column of each coefficient (what
 the structure selection ranks by); `validation` is the reduced chi-square of the validation points at each iteration
 (empty without them), `selection` the path of the structure selection (empty without it) and `stop` why the
-iterations ended (`:converged`, `:stalled`, `:patience` or `:budget`); `covariance` is the covariance of the coefficients
+iterations ended (`:converged`, `:stalled`, `:stagnation`, `:patience` or `:budget`); `covariance` is the covariance of the coefficients
 (see [`helmholtz_covariance`](@ref)) and `s2` the reduced chi-square of the fit. `critical_origin` says where
 each critical constant came from: `:given` (by the user, kept fixed), `:data` (the consensus of the points of the view,
 kept fixed) or `:fitted` (free: it is what the equation gives). `optimality` is the first-order optimality of the
 final iterate ([`helmholtz_optimality`](@ref)): the relative projected `gradient` (about 1e-6 or less at a converged
-fit), the KKT residual `kkt` and the `multipliers` of the equality constraints.
+fit), the KKT residual `kkt` and the `multipliers` of the equality constraints. `balance` has the weight of each
+property in each round of `balance = :auto` (empty without it), as [`balance_report`](@ref) gives it.
 """
 struct HelmholtzFit{F}
     terms::HelmholtzTerms{Float64}
@@ -503,7 +504,17 @@ struct HelmholtzFit{F}
         (:gradient, :kkt, :multipliers),
         Tuple{Float64,Float64,Vector{Float64}},
     }
+    balance::Vector{BalanceRow}
 end
+
+# The same fit with some fields changed.
+function with_fields(f::HelmholtzFit; changes...)
+    names = fieldnames(HelmholtzFit)
+    new = NamedTuple(changes)
+    return HelmholtzFit((get(() -> getfield(f, n), new, n) for n in names)...)
+end
+
+balance_report(f::HelmholtzFit) = copy(f.balance)
 
 """
     conditioning(fit) -> Float64

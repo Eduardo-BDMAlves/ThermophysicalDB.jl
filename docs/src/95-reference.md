@@ -125,6 +125,8 @@ ExperimentRef
 duplicates
 conflicts
 DuplicateRules
+data_corrections
+DataCorrection
 DuplicateReport
 ThermophysicalDB.Registry
 ThermophysicalDB.Catalog
@@ -280,8 +282,15 @@ with_vle
 MultifluidSpec
 MultifluidPure
 MultifluidPair
+MultifluidDeparture
 multifluid_pairs
 with_fitted_pairs
+with_estimated_pairs
+departure_problem
+fit_departure
+DepartureFit
+fit_multifluid
+MultifluidFit
 ```
 
 ### Data and loss of a fit
@@ -441,6 +450,7 @@ SaturationOptions
 IdealOptions
 ConstraintOptions
 SelectionOptions
+BalanceOptions
 GlobalizationOptions
 RefinementOptions
 update_options

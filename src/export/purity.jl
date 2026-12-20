@@ -218,7 +218,8 @@ purity_step_table(view::DataView) =
     purity_step_table(view.dataset; samples = used_samples(view))
 
 # Columns `table(view; details = true)` adds: the sample of each component and what the
-# source says about digits and about how the uncertainty was evaluated.
+# source says about digits and about how the uncertainty was evaluated, and the correction of
+# the data of its system (see `data_corrections`).
 function detail_columns(ds::Dataset, rows)
     m, ex, st = ds.measurements, ds.experiments, ds.samples
     n = length(rows)
@@ -227,8 +228,11 @@ function detail_columns(ds::Dataset, rows)
     basis = ntuple(_ -> fill("", n), MAX_COMPONENTS)
     purpose = Vector{String}(undef, n)
     unc_method = Vector{String}(undef, n)
+    correction = Vector{String}(undef, n)
+    corrected = correction_texts(ds)
     for (i, r) in enumerate(rows)
         e = m.experiment[r]
+        correction[i] = corrected[e]
         for j = 1:Int(ex.ncomp[e])
             s = ex.samples[j][e]
             s == NO_ID && continue
@@ -254,5 +258,6 @@ function detail_columns(ds::Dataset, rows)
         purity_basis1 = basis[1],
         purity_basis2 = basis[2],
         purity_basis3 = basis[3],
+        correction,
     )
 end

@@ -228,7 +228,9 @@ function helmholtz_rows(
                 u *= 2
             end
             at_state && (ρ = state_rho)
-            pw = isempty(g.weights) ? 1.0 : g.weights[i]
+            # `weights = :uncertainty` of `fit_data` is the `1/u²` that the division of the row by its
+            # uncertainty already gives: only the weights of data without uncertainties are left to apply
+            pw = isempty(g.weights) || !isempty(known) ? 1.0 : g.weights[i]
             wt = sqrt(pw * g.scale) * norm_group
             rowkind =
                 satp ? :satp :
@@ -713,7 +715,8 @@ properties: density (mass, amount, molar volume, specific volume), heat capacity
 constant pressure (molar, specific) and speed of sound; others are left out with a warning. The weight of
 each row is `1 / sigma`, with `sigma` the standard uncertainty (`U / 2` of the data, `default_uncertainty`
 as a relative value when the data give none, and the median of the group when only some give it) times
-the weights of the points and of the group of `data`; a density row is weighted through the
+the weight of the group of `data` (`weights = :uncertainty` of `fit_data` adds nothing: it is the `1 / sigma^2` that
+the rows already have); a density row is weighted through the
 compressibility of the current equation (`sigma_p = (dp/drho) sigma_rho`), the usual way to turn an error of
 density into the error of pressure that the linear rows use.
 
@@ -775,6 +778,10 @@ with no pull, which Huber's constant pull cannot offer) but are not convex: they
 deviations (a concentration step of least trimmed squares), so that the first equation does not come from
 the gross errors. With a flexible equation and few rows the errors can be absorbed, and no residual shows them.
 
+Balance: `balance = :auto` fits, lowers the weight of the properties that the equation misses by more than their
+uncertainty and fits again, in the rounds of [`fit_parameters`](@ref) (see [`BalanceOptions`](@ref)). `stagnation`,
+`patience`, `keep_best` and `restarts` are the rules of every fit of the package ([`SelectionOptions`](@ref)).
+
 `HelmholtzFit.groups` gives, for each property, the root-mean-square and the mean of the deviation in
 units of the standard uncertainty: near 1 and 0 for a fit within the uncertainty of the data.
 """
@@ -788,6 +795,14 @@ function ThermophysicalDB.fit_helmholtz(
 )
     # the options of the call: the struct, with the keywords that were given flat (`ridge = 1e-9`) on top
     opts = isempty(changes) ? options : ThermophysicalDB.update_options(options; changes...)
+    opts.balance.balance === :auto &&
+        return balanced_helmholtz(data, terms, template, opts, robust_weights)
+    return helmholtz_fit_full(data, terms, template, opts, robust_weights)
+end
+
+# A fit with everything that the options ask for after the first one: the perturbed restarts, the selection of
+# the structure and the refinement of the exponents.
+function helmholtz_fit_full(data, terms, template, opts, robust_weights)
     fit = if opts.selection.structure === :none
         perturbed_restarts(
             helmholtz_fit_once(data, terms, template, opts, robust_weights),
@@ -803,6 +818,120 @@ function ThermophysicalDB.fit_helmholtz(
     (ref.bank || ref.polish) &&
         (fit = refine_terms(fit, data, template, opts, robust_weights))
     return fit
+end
+
+# The parts of the relative scale of each group that the balance uses, in the unit of its rows: the standard
+# uncertainty that the rows are divided by and the robust deviation of the equation, as `group_scales`.
+function helmholtz_scales(data::FitData, fit::ThermophysicalDB.HelmholtzFit)
+    opts = fit.options
+    rows = helmholtz_rows(
+        data,
+        opts.solver.subset,
+        Float64(fit.fluid.properties.Mw),
+        opts.solver.default_uncertainty;
+        ideal = opts.ideal.mode === :fit,
+        saturation = opts.saturation.enabled,
+        warn = false,
+    )
+    sys = helmholtz_system(rows, fit.terms, fit.fluid, false)
+    n = length(data.groups)
+    measurement, modelled, counts = fill(NaN, n), fill(NaN, n), zeros(Int, n)
+    for ig in unique(rows.group)
+        idx = [j for (j, i) in enumerate(sys.keep) if rows.group[i] == ig]
+        isempty(idx) && continue
+        counts[ig] = length(idx)
+        u = rows.urel[sys.keep[idx]]
+        # the square of a speed of sound has twice its relative deviation and uncertainty
+        half = rows.kind[sys.keep[first(idx)]] === :w2 ? 0.5 : 1.0
+        measurement[ig] = half * median_abs(u)
+        length(idx) >= ThermophysicalDB.BALANCE_MIN_POINTS || continue
+        modelled[ig] = half * 1.4826 * median_abs(sys.r[idx] ./ sys.sigma[idx] .* u)
+    end
+    return (; measurement, model = modelled, counts)
+end
+
+# The weight of each group: `1 / (u² + s²)` in units of the `1 / u²` that its rows already have.
+function helmholtz_balance_target(scales, ratio::Real)
+    floor = ThermophysicalDB.BALANCE_SIGMA_FLOOR
+    return map(scales.measurement, scales.model) do u, s
+        (isfinite(u) && isfinite(s)) || return 1.0
+        v = max(u, floor)^2
+        max(v / (v + s^2), 1 / ratio)
+    end
+end
+
+# The data with the weights of the balance on top of the multipliers of the groups.
+function with_group_weights(data::FitData, weights::Vector{Float64})
+    groups = map(data.groups, weights) do g, w
+        typeof(g)(
+            (n === :scale ? g.scale * w : getfield(g, n) for n in fieldnames(typeof(g)))...,
+        )
+    end
+    return FitData(
+        (n === :groups ? groups : getfield(data, n) for n in fieldnames(FitData))...,
+    )
+end
+
+# The fit with the balance of the properties, by the rounds of every other fit. The rounds before the last are
+# plain fits: what the options ask for after a fit is for the final weights.
+function balanced_helmholtz(data, terms, template, opts, robust_weights)
+    b = opts.balance
+    plain = ThermophysicalDB.update_options(
+        opts;
+        balance = :none,
+        structure = :none,
+        perturbations = 0,
+        bank = false,
+        polish = false,
+    )
+    last_options = ThermophysicalDB.update_options(opts; balance = :none)
+    ratio = ThermophysicalDB.balance_ratio_of(b.balance_ratio)
+    report = ThermophysicalDB.BalanceRow[]
+    function record!(round, weights, scales)
+        for (g, w, u, s, n) in
+            zip(data.groups, weights, scales.measurement, scales.model, scales.counts)
+            n == 0 && continue
+            row = (;
+                round,
+                g.property,
+                g.phase,
+                n,
+                weight = w,
+                sigma_measurement = u,
+                sigma_model = s,
+            )
+            push!(report, row)
+        end
+    end
+    first_fit = helmholtz_fit_once(data, terms, template, plain, robust_weights)
+    fit = ThermophysicalDB.run_balance(
+        first_fit,
+        length(data.groups);
+        rounds = b.balance_rounds,
+        damping = b.balance_damping,
+        target = f -> begin
+            scales = helmholtz_scales(data, f)
+            (helmholtz_balance_target(scales, ratio), scales)
+        end,
+    ) do previous, weights, scales, round
+        if round == 1
+            none = fill(NaN, length(weights))
+            start = (; measurement = none, model = none, scales.counts)
+            record!(0, ones(length(weights)), start)
+        end
+        record!(round, weights, scales)
+        balanced = with_group_weights(data, weights)
+        round == b.balance_rounds ?
+        helmholtz_fit_full(
+            balanced,
+            previous.terms,
+            template,
+            last_options,
+            robust_weights,
+        ) :
+        helmholtz_fit_once(balanced, previous.terms, template, plain, robust_weights)
+    end
+    return ThermophysicalDB.with_fields(fit; options = opts, balance = report)
 end
 
 # Score to compare two fits of the same data: converged first, then the validation cost (the training one without
@@ -932,27 +1061,7 @@ function select_structure(data, terms, template, opts, robust_weights)
             selected = i == chosen,
         ) for (i, f) in enumerate(fits)
     ]
-    f = fits[chosen]
-    return ThermophysicalDB.HelmholtzFit(
-        f.terms,
-        f.fluid,
-        f.iterations,
-        f.converged,
-        f.singular_values,
-        f.rank,
-        f.rows,
-        f.groups,
-        f.robust_weights,
-        opts,
-        f.importance,
-        f.validation,
-        path,
-        f.stop,
-        f.covariance,
-        f.s2,
-        f.critical_origin,
-        f.optimality,
-    )
+    return ThermophysicalDB.with_fields(fits[chosen]; options = opts, selection = path)
 end
 
 # Reduced chi-square of the rows of `sys` that are not on the saturation line, in units of their standard
@@ -1119,10 +1228,16 @@ function helmholtz_fit_core(data, terms, template, opts, robust_weights)
         ) : nothing
     val_rows !== nothing && isempty(val_rows.kind) && (val_rows = nothing)
     val_history = Float64[]
-    best_val = Inf
-    best_state = nothing
-    since_best = 0
-    restarts_left = sel.restarts
+    # the rules that every fit shares; the budget of iterations is the one of the loop
+    monitor = FitMonitor(
+        StopRules(;
+            keep_best = sel.keep_best,
+            patience = sel.patience,
+            stagnation = sel.stagnation,
+            restarts = sel.restarts,
+            stalls = true,
+        ),
+    )
     ridge0 = ridge
     gl = opts.globalization
     rejections = 0
@@ -1272,9 +1387,8 @@ function helmholtz_fit_core(data, terms, template, opts, robust_weights)
                 rejections += 1
                 ridge = min(ridge * gl.ridge_up, gl.ridge_max)
                 rejected = true
-            elseif restarts_left > 0
+            elseif use_restart!(monitor)
                 # restart from where the fit is with a stronger ridge: it forgets the direction that stalled
-                restarts_left -= 1
                 ridge *= sel.restart_ridge
                 rejected = true
             else
@@ -1293,6 +1407,7 @@ function helmholtz_fit_core(data, terms, template, opts, robust_weights)
             chi2_before_saturation = rest_chi2(sys, rows)
             saturation_on = true
             sse_previous = Inf
+            forget!(monitor)
             ridge = ridge0
             rejections = 0
             continue
@@ -1326,14 +1441,8 @@ function helmholtz_fit_core(data, terms, template, opts, robust_weights)
             if !isempty(sv.r)
                 cv_now = sum(abs2, sv.r ./ sv.sigma) / length(sv.r)
                 push!(val_history, cv_now)
-                if cv_now < best_val
-                    best_val = cv_now
-                    best_state = (copy(current.n), copy(m), it)
-                    since_best = 0
-                else
-                    since_best += 1
-                end
-                if sel.patience !== nothing && since_best >= sel.patience
+                watch_validation!(() -> (copy(current.n), copy(m)), monitor, cv_now)
+                if out_of_patience(monitor)
                     stop = :patience
                     break
                 end
@@ -1362,6 +1471,7 @@ function helmholtz_fit_core(data, terms, template, opts, robust_weights)
             # are strongly nonlinear in the coefficients; they enter with a rising weight so that the steps stay small
             saturation_scale = min(1.0, opts.saturation.weight_ratio * saturation_scale)
             sse_previous = Inf
+            forget!(monitor)
             continue
         end
         if hit
@@ -1370,17 +1480,34 @@ function helmholtz_fit_core(data, terms, template, opts, robust_weights)
                 chi2_before_saturation = rest_chi2(sys, rows)
                 saturation_on = true
                 sse_previous = Inf
+                forget!(monitor)
                 continue
             end
             converged = true
             stop = :converged
             break
         end
+        watch_loss!(monitor, step.sse_after)
+        if stagnated(monitor)
+            if !saturation_on && n_saturation > 0
+                chi2_before_saturation = rest_chi2(sys, rows)
+                saturation_on = true
+                sse_previous = Inf
+                forget!(monitor)
+                continue
+            elseif use_restart!(monitor)
+                ridge *= sel.restart_ridge
+                sse_previous = Inf
+                continue
+            end
+            stop = :stagnation
+            break
+        end
         sse_previous = step.sse_after
     end
-    if sel.keep_best === :validation && best_state !== nothing
-        current = ThermophysicalDB.with_coefficients(current, best_state[1])
-        m = best_state[2]
+    if sel.keep_best === :validation && monitor.best !== nothing
+        n_best, m = monitor.best
+        current = ThermophysicalDB.with_coefficients(current, n_best)
     end
     fluid = ThermophysicalDB.helmholtz_fluid(
         current,
@@ -1449,6 +1576,7 @@ function helmholtz_fit_core(data, terms, template, opts, robust_weights)
         cov.s2,
         (T = :fitted, p = :fitted, rho = :fitted),
         optimality,
+        ThermophysicalDB.BalanceRow[],
     )
     return fit, chi2_before_saturation, rest_chi2(sys, rows)
 end
@@ -1644,26 +1772,7 @@ function ThermophysicalDB.fit_helmholtz(
             zeros(length(ThermophysicalDB.HelmholtzTerms(fluid))),
         ) : terms
     fit = ThermophysicalDB.fit_helmholtz(fitdata, start, fluid; options = opts)
-    fit = ThermophysicalDB.HelmholtzFit(
-        fit.terms,
-        fit.fluid,
-        fit.iterations,
-        fit.converged,
-        fit.singular_values,
-        fit.rank,
-        fit.rows,
-        fit.groups,
-        fit.robust_weights,
-        fit.options,
-        fit.importance,
-        fit.validation,
-        fit.selection,
-        fit.stop,
-        fit.covariance,
-        fit.s2,
-        origin,
-        fit.optimality,
-    )
+    fit = ThermophysicalDB.with_fields(fit; critical_origin = origin)
     rep = report ? ThermophysicalDB.fit_report(fit, fitdata; name) : nothing
     return (; fit, data = fitdata, report = rep)
 end

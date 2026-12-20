@@ -552,7 +552,9 @@ end
     )
     @test length(T.points(db)) == 7
     ds.measurements.value[1] = 900.0       # an edit of the earlier work
+    stamp = ds.stamps.modified
     T.touch!(ds)
+    @test ds.stamps.modified > stamp       # also within one tick of the clock
     @test length(T.points(db)) == 8        # its first point is no longer repeated in the later works
 end
 
@@ -610,4 +612,36 @@ end
         keys[i] = T.work_key(ds, i % 2 == 0 ? a : b)
     end
     @test all(i -> keys[i] === (i % 2 == 0 ? key_a : key_b), 1:8)
+end
+
+@testitem "a fit takes the repeated points that the selection kept" setup = [Repeats] tags =
+    [:unit, :fast] begin
+    T = ThermophysicalDB
+    Ts, vs = [293.15, 298.15, 303.15, 308.15, 313.15], [998.2, 997.0, 995.6, 994.0, 992.2]
+    ds = T.Dataset()
+    for (doi, author) in
+        (("10.5555/first", "Kandil, M. E."), ("10.5555/again", "Kandil, M."))
+        Repeats.system!(ds, Repeats.water(Ts, vs); doi, authors = [author], year = 2005)
+    end
+    db = T.Database([Repeats.member("archive", :thermoml, ds)])
+    model = T.FunctionModel("Mass density" => ((p, T) -> 1000.0))
+    count_points(source; kw...) = length(T.fit_data(source, model; split = nothing, kw...))
+    one_copy, all_points = T.points(db), T.points(db; duplicate = true)
+    @test (length(one_copy), length(all_points)) == (5, 10)
+    @test count_points(one_copy) == 5
+    @test count_points(all_points) == 10
+    @test count_points(all_points; unit = "g/cm3") == 10
+    # The filters of `fit_data` select, and do not look for the repeated points again.
+    warm = (300.0, 320.0)
+    @test count_points(one_copy; temperature = warm) == 3
+    @test count_points(all_points; temperature = warm) == 6
+    @test count_points(all_points; temperature = warm, outliers = true) == 6
+    # `duplicate` looks for them when it is asked to; a whole database leaves them out.
+    @test count_points(all_points; duplicate = false) == 5
+    @test count_points(db) == 5
+    @test count_points(db; duplicate = true) == 10
+    @test count_points(db; duplicate = true, temperature = warm) == 6
+    @test count_points(db; duplicate = T.DuplicateRules(republished = 6)) == 10
+    @test_throws ArgumentError count_points(T.table(all_points); duplicate = true)
+    @test count_points(T.table(all_points)) == 10
 end

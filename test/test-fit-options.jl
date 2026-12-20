@@ -32,6 +32,13 @@
     r = update_options(o; solver = SolverOptions(iterations = 50))
     @test r.solver.iterations == 50
     @test update_options(o.solver; ridge = 0.5).ridge == 0.5
+    b = update_options(o; balance = :auto, balance_ratio = 50.0, stagnation = (window = 8,))
+    @test b.balance.balance === :auto && b.balance.balance_ratio == 50.0
+    @test b.selection.stagnation.window == 8 && o.balance.balance === :none
+    @test to_dict(from_dict(HelmholtzOptions, to_dict(b))) == to_dict(b)
+    @test_throws ArgumentError BalanceOptions(balance = :other)
+    @test_throws ArgumentError BalanceOptions(balance_ratio = 0.5)
+    @test_throws ArgumentError SelectionOptions(stagnation = (windows = 3,))
     # errors name what is wrong
     @test_throws ArgumentError RobustOptions(loss = :foo)
     @test_throws ArgumentError SolverOptions(iterations = 0)

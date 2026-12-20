@@ -296,6 +296,11 @@ points that state a density, a molar or a specific volume in place of the pressu
 through [`state_molar_mass`](@ref)), and the model is evaluated at its own pressure at that state,
 [`state_pressure`](@ref).
 
+A selection of a database is fitted with the points it has: those that were kept with
+`points(db; duplicate = true)` are kept here too. `duplicate` (`false`, `true` or a
+[`DuplicateRules`](@ref), as in [`points`](@ref)) looks for the repeated points again; with a whole
+`Database` as `source` its default is `false`.
+
 `split` gives the shares of the training, validation and test points; `split = nothing` puts
 everything in training. `split_by` says how the points are chosen, in each group of a property
 and phase:
@@ -355,7 +360,8 @@ counts thirty times a deviation of 1 % even with [`HuberLoss`](@ref). Two keywor
     points count more. A relative uncertainty below `uncertainty_floor` (default `1e-4`) counts as
     `uncertainty_floor`, and the weights stay within a factor `weight_ratio` (default `100`) of
     the median one, so that a single point with a very small uncertainty does not become the
-    fit. `missing_uncertainty` says what to do with a point that has no uncertainty:
+    fit. [`fit_helmholtz`](@ref) divides every row by its uncertainty by itself and does not use
+    these weights. `missing_uncertainty` says what to do with a point that has no uncertainty:
     `:median` (default) gives it the median weight of its group, `:drop` leaves it out, and a
     number is the relative uncertainty to assume (`0.01` is 1 %).
   - Only measured values enter a fit: `method_kind = :experimental` (default; a kind or a list of
@@ -379,6 +385,7 @@ function fit_data(
     weight_ratio::Real = 100.0,
     method_kind = :experimental,
     component_keys = nothing,
+    duplicate = nothing,
     kwargs...,
 )
     disputed in (:keep, :drop) ||
@@ -393,20 +400,23 @@ function fit_data(
     uncertainty_floor > 0 || throw(ArgumentError("uncertainty_floor must be positive"))
     weight_ratio >= 1 || throw(ArgumentError("weight_ratio must be at least 1"))
     screening = OutlierResult[]
-    source = experimental_values(source, method_kind)
+    source = experimental_values(source, method_kind, duplicate)
+    # The repeated points are decided now: the other filters must not look for them again.
+    selects = source isa DatabaseView && any(k -> !(k in PLOTDATA_KEYS), keys(kwargs))
+    filters = selects ? (; kwargs..., duplicate = true) : values(kwargs)
     states = takes_states(model) ? collect(FIT_STATE_COLUMNS) : false
     components = model_components(model)
     mixture = components !== nothing && length(components) > 1
     table_options = mixture ? (; mixture = true, composition = :mole_fraction) : (;)
     d = if outliers === nothing
-        plotdata(source; kwargs..., states, state_units = nothing, table_options)
+        plotdata(source; filters..., states, state_units = nothing, table_options)
     else
-        selection, screening = screen_outliers(source, outliers, disputed; kwargs...)
+        selection, screening = screen_outliers(source, outliers, disputed; filters...)
         plotdata(
             selection;
             states,
             table_options,
-            (k => v for (k, v) in kwargs if k in PLOTDATA_KEYS)...,
+            (k => v for (k, v) in pairs(filters) if k in PLOTDATA_KEYS)...,
         )
     end
     mixture && check_mixture_columns(d)
@@ -718,20 +728,40 @@ function composition_column(amounts, name::Symbol)
     return amounts[k]
 end
 
+# A solid phase of the closed list of ThermoML (or a phase that a user calls solid): a crystal, a
+# metastable crystal or a glass, not a liquid crystal.
+is_solid_phase(phase::AbstractString) =
+    startswith(phase, "Crystal") ||
+    phase == "Metastable crystal" ||
+    phase == "Glass" ||
+    startswith(lowercase(phase), "solid")
+
+has_solid_phase(phases::AbstractString) =
+    any(p -> is_solid_phase(strip(p)), eachsplit(phases, ';'))
+
+# A bubble or a dew point: an equilibrium of a liquid and a vapor only.
+is_fluid_saturation(property::AbstractString) =
+    startswith(property, "Bubble ") || startswith(property, "Dew ")
+
 # The property of the model that each point measures (`""` when it cannot place the point): the
 # phase of the composition is the one of the first component whose phase the source gives, and
-# the phase of the point otherwise.
+# the phase of the point otherwise. A point whose system has a solid phase (the frost point of
+# carbon dioxide in a gas, which the archive gives as a vapor pressure of the mixture) is not a
+# bubble or a dew point, and is left out.
 function mixture_properties(d::PlotData, model)
     t = parent(d.table)
     property, phase = column(d, :property), column(d, :phase)
     xphase = (t.xphase1, t.xphase2, t.xphase3)
+    system_phases = :phases in keys(t) ? t.phases : nothing
     memo = Dict{Tuple{String,String},String}()
     return map(eachindex(property)) do i
         j = findfirst(c -> !isempty(c[i]), xphase)
         where_ = j === nothing ? phase[i] : xphase[j][i]
-        get!(memo, (property[i], where_)) do
+        target = get!(memo, (property[i], where_)) do
             something(mixture_property(model, property[i], where_), "")
         end
+        solid = system_phases !== nothing && has_solid_phase(system_phases[i])
+        return solid && is_fluid_saturation(target) ? "" : target
     end
 end
 

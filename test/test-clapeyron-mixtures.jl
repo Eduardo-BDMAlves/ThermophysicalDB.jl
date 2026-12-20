@@ -472,6 +472,17 @@ end
     )
     @test result.parameters.k12 ≈ 0.1 atol = 1e-5
     @test result.problem === problem
+    # the balance of the groups stays in the problem of the result
+    balanced = fit_pairs(
+        problem;
+        optimizer = OptimizationOptimJL.LBFGS(),
+        maxiters = 20,
+        polish = 10,
+        balance = :auto,
+        balance_rounds = 1,
+    )
+    @test balanced.problem.balance == balanced.history.weights[end]
+    @test balanced.losses.train ≈ objective(balanced.problem, balanced.θ)
     @test_throws "finite bounds" fit_pairs(
         FitProblem(data, m0, (k12 = (0.0, -Inf, Inf),));
         optimizer = OptimizationOptimJL.LBFGS(),

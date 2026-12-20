@@ -316,6 +316,19 @@ function FitResult(
     )
 end
 
+# The same result with another history (the model and the losses are not evaluated again).
+with_history(r::FitResult, history::Union{Nothing,FitHistory}) = FitResult(
+    r.problem,
+    r.θ,
+    r.parameters,
+    r.losses,
+    r.retcode,
+    r.solution,
+    history,
+    r.model,
+    r.callable,
+)
+
 """
     build_model(result) -> AbstractModel
 
@@ -470,6 +483,9 @@ are those of the backend:
     with automatic differentiation through the whole model; loaded with `using Optimization`.
     Keywords: `optimizer`, `ad`, `subset`, `bounds`, `initial`, `maxiters`, the ones of the
     history and of the search (below) and the ones of `Optimization.solve`.
+  - `:least_squares`: a damped Gauss-Newton search (Levenberg-Marquardt) for a model whose
+    derivatives in the parameters are known exactly, the departure functions of
+    [`departure_problem`](@ref); see below.
   - `:clapeyron`: the estimation of Clapeyron.jl (`EstimationData`, `EstimationProblem`) for a
     problem of a [`ClapeyronModel`](@ref), with a solver of your choice and no Optimization.jl;
     loaded with `using Clapeyron`. Keywords: `solver`, `subset`, `bounds`, `initial`.
@@ -553,6 +569,19 @@ searches in scaled parameters, with these keywords:
     one) takes over from the same point. The restarts and the switch are in the `events` of the
     history. This is a small polyalgorithm: a solver after another, each one doing what it is good at.
 
+# The `:least_squares` backend
+
+The stopping rules are the ones of the other backend, with the same names and meaning: `history`,
+`keep_best`, `patience`, `stagnation`, `restarts`, and `subset`, `initial`, `callback` and `maxiters`
+(`30` by default). It also takes `ridge` (`0`: the weight of half the squared distance of the
+parameters from the start of the problem, which keeps those that the data do not determine where
+they started; it is in the `loss` of the history and not in the `losses` of the result),
+`tolerance` (`1e-8`: the fit converged when a step changes the loss or the parameters by less,
+relative) and `verbose`. A search where no step lowers the loss is restarted like one that
+stagnates (`restarts`), and ends with the retcode `:Stalled`. `result.solution` has the standard errors of the
+parameters (`stderror`), the number of `points` and how many of them the model gives no value at
+(`unsolved`). The parameters have no bounds.
+
 `warn_bounds = false` turns off the warning about the parameters that ended at a bound
 ([`bound_report`](@ref) has them; [`compare_fits`](@ref) uses it and counts them in its table).
 """
@@ -587,31 +616,31 @@ end
 # The fit with the balance of the groups: the fit without it, then rounds that reweight the
 # groups from the scales at the last parameters and fit again from there.
 function balanced_fit(backend, problem, ratio, rounds, damping; kwargs...)
-    rounds >= 1 || throw(ArgumentError("balance_rounds must be at least 1, got $rounds"))
-    0 < damping <= 1 || throw(ArgumentError("balance_damping is in (0, 1], got $damping"))
     result = fit_backend(Val(backend), problem; kwargs...)
-    history = result.history
-    weights = ones(length(problem.data.groups))
-    current = problem
-    for round = 1:rounds
-        scales = group_scales(current, result.θ)
-        target = balance_target(scales, ratio)
-        weights = exp.((1 - damping) .* log.(weights) .+ damping .* log.(target))
-        current = with_balance(problem, weights)
-        options = merge(NamedTuple(kwargs), (; initial = result.θ))
-        next = fit_backend(Val(backend), current; options...)
-        next_history = next.history       # read once: a check of `next.history` does not narrow it
-        history =
-            history === nothing || next_history === nothing ? nothing :
+    return run_balance(
+        result,
+        length(problem.data.groups);
+        rounds,
+        damping,
+        target = r -> begin
+            scales = group_scales(r.problem, r.θ)
+            (balance_target(scales, ratio), scales)
+        end,
+    ) do previous, weights, scales, round
+        options = merge(NamedTuple(kwargs), (; initial = previous.θ))
+        next = fit_backend(Val(backend), with_balance(problem, weights); options...)
+        # read once: a check of `next.history` does not narrow it
+        history, latest = previous.history, next.history
+        joined =
+            history === nothing || latest === nothing ? nothing :
             with_round(
-                append_round(history, next_history, round),
-                copy(weights),
+                append_round(history, latest, round),
+                weights,
                 scales.measurement,
                 scales.model,
             )
-        result = FitResult(current, next.θ, next.retcode, next.solution; history)
+        return with_history(next, joined)
     end
-    return result
 end
 
 # A warning for the parameters that the search left at a bound.
@@ -638,7 +667,7 @@ function fit_backend(::Val{B}, ::FitProblem; kwargs...) where {B}
     end
     throw(
         ArgumentError(
-            "the backend $(repr(B)) of the fit is not available$hint; the backends are :optimization and :clapeyron",
+            "the backend $(repr(B)) of the fit is not available$hint; the backends are :optimization, :least_squares and :clapeyron",
         ),
     )
 end

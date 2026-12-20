@@ -18,20 +18,29 @@ using ThermophysicalDB:
     FitGroup,
     FitProblem,
     FitResult,
+    MultifluidDeparture,
     MultifluidPair,
     MultifluidSpec,
     PairParameter,
     ParameterSpace,
     SquaredLoss,
+    StopRules,
+    FitMonitor,
+    forget!,
     free_initial,
     free_lower,
     free_upper,
+    out_of_patience,
     parameter_values,
     point_loss,
     property_spec,
     register_derived!,
     register_property!,
-    registered_properties
+    registered_properties,
+    stagnated,
+    use_restart!,
+    watch_loss!,
+    watch_validation!
 
 const FAMILY = :clapeyron
 
@@ -41,6 +50,9 @@ include("clapeyron/helmholtz_refine.jl")
 include("clapeyron/helmholtz_saturation.jl")
 include("clapeyron/mixtures.jl")
 include("clapeyron/multifluid.jl")
+include("clapeyron/coolprop_json.jl")
+include("clapeyron/departure_fit.jl")
+include("clapeyron/multifluid_fit.jl")
 
 # ---- phase ------------------------------------------------------------------------------
 """

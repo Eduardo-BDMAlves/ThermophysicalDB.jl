@@ -85,6 +85,78 @@
     early = fit_helmholtz(data, start, water; ridge = 1.0e-8, robust = :none, patience = 1)
     @test early.iterations <= fit.iterations
 
+    # the stagnation of every fit: a cost that has to fall by 99.99 % in one iteration ends it
+    stuck = fit_helmholtz(
+        data,
+        start,
+        water;
+        ridge = 1.0e-8,
+        robust = :none,
+        stagnation = (window = 1, tolerance = 0.9999),
+    )
+    @test stuck.stop === :stagnation && stuck.iterations < fit.iterations
+
+    # `weights = :uncertainty` is the 1/u² that the rows already have: it is not applied twice
+    uneven = copy(groups)
+    u = [isodd(i) ? 2.0e-4 : 2.0e-3 for i in eachindex(groups[1].y)]
+    remade(g, weights) = FitGroup(
+        g.property,
+        g.phase,
+        g.unit,
+        g.to_si,
+        g.args,
+        g.conditions,
+        g.y,
+        g.reference,
+        g.ranges,
+        g.scale,
+        weights,
+        u,
+    )
+    pack(gs) = FitData(gs, ["ref"], UInt8[], :stratified, true, 0, OutlierResult[])
+    w = (1 ./ u .^ 2) ./ (sum(1 ./ u .^ 2) / length(u))
+    uneven[1] = remade(groups[1], Float64[])
+    plain = fit_helmholtz(pack(copy(uneven)), start, water; ridge = 1.0e-8, robust = :none)
+    uneven[1] = remade(groups[1], w)
+    again = fit_helmholtz(pack(uneven), start, water; ridge = 1.0e-8, robust = :none)
+    @test again.terms.n == plain.terms.n
+    @test isempty(plain.balance)
+
+    # the balance: a property that the equation misses by much more than its uncertainty counts less
+    biased = copy(groups)
+    g = groups[2]
+    biased[2] = FitGroup(
+        g.property,
+        g.phase,
+        g.unit,
+        g.to_si,
+        g.args,
+        g.conditions,
+        g.y .* (1 .+ 0.05 .* sin.(1:length(g.y))),
+        g.reference,
+        g.ranges,
+        g.scale,
+        Float64[],
+        g.uncertainty,
+    )
+    settings = (; ridge = 1.0e-8, robust = :none)
+    alone = fit_helmholtz(pack(biased), start, water; settings...)
+    balanced = fit_helmholtz(
+        pack(biased),
+        start,
+        water;
+        settings...,
+        balance = :auto,
+        balance_rounds = 2,
+    )
+    rows = balance_report(balanced)
+    @test length(rows) == 3 * 3 && balanced.options.balance.balance === :auto
+    @test all(r -> r.weight == 1 && isnan(r.sigma_model), rows[1:3])
+    last_weights = [r.weight for r in rows if r.round == 2]
+    @test argmin(last_weights) == 2 && last_weights[2] < 0.05 && last_weights[1] > 0.1
+    rms(f, k) = f.groups[k].rms
+    @test rms(balanced, 1) < rms(alone, 1)
+
     # backward elimination of terms
     sel = fit_helmholtz(
         data,

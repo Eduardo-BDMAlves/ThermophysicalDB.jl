@@ -71,6 +71,7 @@ function spec_pair(spec::MultifluidSpec, a::String, b::String)
                 gamma_T = p.gamma_T,
                 beta_v = inv(p.beta_v),
                 gamma_v = p.gamma_v,
+                departure = p.departure,
                 origin = p.origin,
                 note = p.note,
             )
@@ -96,7 +97,7 @@ function ThermophysicalDB.multifluid_pairs(spec::MultifluidSpec)
                 given.gamma_T,
                 given.beta_v,
                 given.gamma_v,
-                departure = dep,
+                departure = dep || given.departure !== nothing,
                 given.origin,
                 given.note,
             )
@@ -154,6 +155,56 @@ function write_mixing_table(path::AbstractString, rows)
     return path
 end
 
+# The departure functions that the description sets, in the format of the files of Clapeyron (one
+# JSON list of terms of CoolProp per pair). The table is always written, empty when the description
+# sets none, so that a model without a base (`base = :none`) has a departure model to read.
+# Clapeyron keeps a departure function in the order of its file (it is not mirrored), and one in
+# each order would count twice, so a pair that replaces one of the base model is written in the
+# order of the base.
+function write_departure_table(path::AbstractString, rows = ())
+    open(path, "w") do io
+        println(io, "Clapeyron Database File")
+        println(io, "Departure functions set by ThermophysicalDB [sep = ;, csvtype = pair]")
+        println(io, "species1;species2;F;parameters")
+        for r in rows
+            println(io, r.a, ';', r.b, ';', repr(r.F), ';', r.json)
+        end
+    end
+    return path
+end
+
+function departure_rows(spec::MultifluidSpec)
+    base = base_departure(spec)
+    names = spec.components
+    rows = NamedTuple{(:a, :b, :F, :json),Tuple{String,String,Float64,String}}[]
+    for p in spec.pairs
+        p.departure === nothing && continue
+        i, j = findfirst(==(p.a), names), findfirst(==(p.b), names)
+        stored_reversed = base !== nothing && !iszero(base.params.parameters.values[j, i])
+        a, b = stored_reversed ? (p.b, p.a) : (p.a, p.b)
+        push!(
+            rows,
+            (;
+                a,
+                b,
+                F = p.departure.F,
+                json = ThermophysicalDB.departure_json(p.departure),
+            ),
+        )
+    end
+    return rows
+end
+
+# The folder of the JSON files of the pure fluids of the description.
+function write_pures(spec::MultifluidSpec, dir::AbstractString = mktempdir())
+    pures = joinpath(dir, "pures")
+    mkpath(pures)
+    for p in spec.pures
+        write(joinpath(pures, p.name * ".json"), p.json)
+    end
+    return pures
+end
+
 function ThermophysicalDB.ClapeyronModel(
     spec::MultifluidSpec;
     molar_mass = :pubchem,
@@ -168,11 +219,7 @@ function ThermophysicalDB.ClapeyronModel(
         )
     end
     dir = mktempdir()
-    pures = joinpath(dir, "pures")
-    mkpath(pures)
-    for p in spec.pures
-        write(joinpath(pures, p.name * ".json"), p.json)
-    end
+    pures = write_pures(spec, dir)
     written = filter(
         r -> r.origin !== :published || spec_pair(spec, r.a, r.b) !== nothing,
         ThermophysicalDB.multifluid_pairs(spec),
@@ -184,7 +231,11 @@ function ThermophysicalDB.ClapeyronModel(
         departure = Clapeyron.EmpiricDeparture,
         pure_userlocations = ["@REMOVEDEFAULTS", base_files(spec, :pures)..., pures],
         mixing_userlocations = ["@REMOVEDEFAULTS", base_files(spec, :mixing)..., table],
-        departure_userlocations = ["@REMOVEDEFAULTS", base_files(spec, :departure)...],
+        departure_userlocations = [
+            "@REMOVEDEFAULTS",
+            base_files(spec, :departure)...,
+            write_departure_table(joinpath(dir, "departure.csv"), departure_rows(spec)),
+        ],
         coolprop_userlocations = false,
         verbose,
     )
@@ -226,6 +277,8 @@ function ThermophysicalDB.with_fitted_pairs(
     pairs = copy(spec.pairs)
     for (i, j) in touched
         a, b = fitted_names[i], fitted_names[j]
+        # the departure function that the description gives for the pair stays
+        previous = spec_pair(spec, a, b)
         filter!(p -> !(minmax(p.a, p.b) == minmax(a, b)), pairs)
         push!(
             pairs,
@@ -236,8 +289,42 @@ function ThermophysicalDB.with_fitted_pairs(
                 gamma_T = mixing.gamma_T.values[i, j],
                 beta_v = mixing.beta_v.values[i, j],
                 gamma_v = mixing.gamma_v.values[i, j],
+                departure = previous === nothing ? nothing : previous.departure,
                 origin = :fitted,
                 note = text,
+            ),
+        )
+    end
+    return MultifluidSpec(spec.components; base = spec.base, pures = spec.pures, pairs)
+end
+
+# The reducing temperature and volume of each pure fluid of the model of a description.
+function pure_reducing_values(spec::MultifluidSpec)
+    params = ClapeyronModel(spec; molar_mass = :clapeyron).model.params
+    return params.Tr.values, params.Vr.values
+end
+
+function ThermophysicalDB.with_estimated_pairs(spec::MultifluidSpec; rule::Symbol = :linear)
+    rule === :linear ||
+        throw(ArgumentError("the rule of the estimate is :linear, got $(repr(rule))"))
+    rows = ThermophysicalDB.multifluid_pairs(spec)
+    any(r -> r.origin === :default, rows) || return spec
+    Tc, vc = pure_reducing_values(spec)
+    position = Dict(name => k for (k, name) in enumerate(spec.components))
+    pairs = copy(spec.pairs)
+    for r in rows
+        r.origin === :default || continue
+        i, j = position[r.a], position[r.b]
+        filter!(p -> minmax(p.a, p.b) != minmax(r.a, r.b), pairs)
+        push!(
+            pairs,
+            MultifluidPair(
+                r.a,
+                r.b;
+                gamma_T = (Tc[i] + Tc[j]) / (2 * sqrt(Tc[i] * Tc[j])),
+                gamma_v = 4 * (vc[i] + vc[j]) / (cbrt(vc[i]) + cbrt(vc[j]))^3,
+                origin = :estimated,
+                note = "no data: reducing temperature and volume linear in the composition",
             ),
         )
     end

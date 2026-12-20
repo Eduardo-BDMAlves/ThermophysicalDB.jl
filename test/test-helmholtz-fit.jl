@@ -185,6 +185,11 @@ end
     @test occursin("HelmholtzFit(", sprint(show, fit))
     @test occursin("Speed of sound", sprint(show, fit))
     # errors
+    # The fitted equation as a pure fluid of a multifluid model (the JSON of CoolProp).
+    pure = MultifluidPure("water", fit)
+    @test pure.source == "this package, fit_helmholtz"
+    @test Clapeyron.eos(SingleFluid(pure.json), 1.0e-3, 400.0) ==
+          Clapeyron.eos(fit.fluid, 1.0e-3, 400.0)
     @test_throws ArgumentError fit_helmholtz(data, start, water; subset = :test)
     bad = FitData(
         [

@@ -68,6 +68,21 @@ function balance_target(scales, ratio::Real)
     return target
 end
 
+# The rounds of the balance, the same for every fit: the scales of the groups at the last result
+# (`target(result)` gives the weights they ask for and the scales), mixed with the weights so far
+# in the logarithm by `damping`, and the fit again with them (`refit(result, weights, scales, round)`).
+function run_balance(refit, result, groups::Int; rounds::Int, damping::Float64, target)
+    rounds >= 1 || throw(ArgumentError("balance_rounds must be at least 1, got $rounds"))
+    0 < damping <= 1 || throw(ArgumentError("balance_damping is in (0, 1], got $damping"))
+    weights = ones(groups)
+    for round = 1:rounds
+        wanted, scales = target(result)
+        weights = exp.((1 - damping) .* log.(weights) .+ damping .* log.(wanted))
+        result = refit(result, weights, scales, round)
+    end
+    return result
+end
+
 # The ratio of the option `balance_ratio`.
 function balance_ratio_of(ratio)
     ratio === :auto && return BALANCE_AUTOMATIC_RATIO
@@ -79,10 +94,17 @@ function balance_ratio_of(ratio)
     return Float64(ratio)
 end
 
-"""
-    balance_report(result::FitResult) -> Vector{NamedTuple}
+# A group in a round of the balance.
+const BalanceRow = NamedTuple{
+    (:round, :property, :phase, :n, :weight, :sigma_measurement, :sigma_model),
+    Tuple{Int,String,String,Int,Float64,Float64,Float64},
+}
 
-The balance of the groups that [`fit_parameters`](@ref) used in each round (`balance = :auto`): for
+"""
+    balance_report(result) -> Vector{NamedTuple}
+
+The balance of the groups that [`fit_parameters`](@ref) (a [`FitResult`](@ref)), [`fit_departure`](@ref) or
+[`fit_helmholtz`](@ref) used in each round (`balance = :auto`): for
 each round and group, the `property`, the `phase`, the number of training points `n`, the `weight`
 (the multiplier that the balance put on the loss of the group, a geometric mean of 1 over
 the groups; round 0 is the fit without balance) and the two parts of the scale it came from,
@@ -93,7 +115,7 @@ balance and are not in this table.
 function balance_report(r::FitResult)
     h = r.history
     h === nothing && throw(ArgumentError("this result has no history of the fit"))
-    rows = NamedTuple[]
+    rows = BalanceRow[]
     for k in eachindex(h.weights), (i, (property, phase)) in enumerate(h.groups)
         group = r.problem.data.groups[i]
         push!(

@@ -23,6 +23,7 @@ using LinearAlgebra:
     ColumnNorm,
     UpperTriangular,
     cholesky!,
+    diag,
     issuccess,
     lu,
     norm,
@@ -115,6 +116,7 @@ include("outliers/detect.jl")
 include("outliers/pipeline.jl")
 include("database/publication.jl")
 include("database/work_defaults.jl")
+include("database/corrections.jl")
 include("database/members.jl")
 include("database/registry.jl")
 include("database/inputs.jl")
@@ -153,8 +155,10 @@ include("plots/api.jl")
 include("fit/data.jl")
 include("fit/critical.jl")
 include("fit/history.jl")
+include("fit/control.jl")
 include("fit/problem.jl")
 include("fit/balance.jl")
+include("fit/least_squares.jl")
 include("fit/compare.jl")
 include("fit/report.jl")
 include("fit/function.jl")
@@ -164,11 +168,14 @@ include("fit/helmholtz.jl")
 include("fit/helmholtz_constraints.jl")
 include("fit/uncertainty.jl")
 include("fit/helmholtz_fit.jl")
+include("fit/departure_fit.jl")
 include("fit/equation.jl")
 include("plots/history.jl")
 include("precompile.jl")
 
 export AbstractLoss,
+    DataCorrection,
+    data_corrections,
     AbstractModel,
     FitData,
     FitGroup,
@@ -195,9 +202,16 @@ export AbstractLoss,
     with_vle,
     MultifluidPure,
     MultifluidPair,
+    MultifluidDeparture,
+    DepartureFit,
+    departure_problem,
+    fit_departure,
+    MultifluidFit,
+    fit_multifluid,
     MultifluidSpec,
     multifluid_pairs,
     with_fitted_pairs,
+    with_estimated_pairs,
     group_report,
     fit_report,
     FitReport,
@@ -246,6 +260,7 @@ export AbstractLoss,
     IdealOptions,
     ConstraintOptions,
     SelectionOptions,
+    BalanceOptions,
     GlobalizationOptions,
     RefinementOptions,
     refine_helmholtz,

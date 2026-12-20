@@ -47,7 +47,8 @@ With `details = true` the table also has what the source says about the data: `p
 (purpose of the experiment), `unc_method` (how the uncertainty was evaluated), `digits`,
 `temperature_digits` and `pressure_digits` (significant digits, `-1` when not given) and,
 for each component `i`, `purityi`, `purity_kindi` and `purity_basisi` from its sample (see
-[`sample_table`](@ref)); `NaN` or `""` where the source does not say.
+[`sample_table`](@ref)), and `correction`, the evidence of the correction of the data of its
+system (see [`data_corrections`](@ref)); `NaN` or `""` where the source does not say.
 
 `units = :native` keeps the unit of the source (kPa, kJ/mol, ...). `units = :si` converts
 `value`, `unc`, `unc_k2` and `pressure` (to Pa) and reports the SI unit in `unit`.
@@ -63,8 +64,10 @@ are those of [`convert_composition`](@ref), `NaN` marks a point that could not b
 `compound2`, `compound3` (the InChIKey of each component of the system, in the order of `x1..x3`;
 `""` past the last one), `xphase1`, `xphase2`, `xphase3` (the phase in which the source gives
 the amount of each component, such as `"Liquid"` for the liquid of a bubble point; `""` when it
-does not say) and `property_component` (the component that the property refers to, such as the
-one of a mole fraction in a phase; `""` for the whole system).
+does not say), `property_component` (the component that the property refers to, such as the
+one of a mole fraction in a phase; `""` for the whole system) and `phases` (the phases that
+coexist in the system of the point, as the source lists them, joined by `"; "`, such as
+`"Gas; Crystal"` for the frost point of a gas mixture; `""` when it does not say).
 
 With `quantities = Unitful` (or the module of another units package that has an extension,
 such as DynamicQuantities) the columns `temperature`, `pressure`, `value`, `unc` and
@@ -366,20 +369,24 @@ compound_identity(t::CompoundTable, c::Integer) =
 # The columns of `table(...; mixture = true)`: the compound of each component of the system
 # (`compound1..3`), the phase in which the source gives the amount of each component
 # (`xphase1..3`, `""` when it does not say) and the component that the property refers to
-# (`property_component`, a name, `""` for the whole system).
+# (`property_component`, a name, `""` for the whole system) and the phases that coexist in the
+# system (`phases`, joined by `"; "`).
 function mixture_columns(ds::Dataset, rows::AbstractVector{<:Integer})
     ex, m = ds.experiments, ds.measurements
     phase_of = ntuple(
         j -> extra_texts(ds, :experiment, "variable_phase:composition:$j"),
         MAX_COMPONENTS,
     )
+    system_phases = extra_texts(ds, :experiment, "phases")
     component_of = extra_texts(ds, :measurement, "property_component")
     n = length(rows)
     compound = ntuple(_ -> Vector{String}(undef, n), MAX_COMPONENTS)
     xphase = ntuple(_ -> Vector{String}(undef, n), MAX_COMPONENTS)
     property_component = Vector{String}(undef, n)
+    phases = Vector{String}(undef, n)
     for (i, r) in enumerate(rows)
         e = m.experiment[r]
+        phases[i] = system_phases[e]
         nc = Int(ex.ncomp[e])
         for j = 1:MAX_COMPONENTS
             inside = j <= nc && ex.components[j][e] != NO_ID
@@ -397,6 +404,7 @@ function mixture_columns(ds::Dataset, rows::AbstractVector{<:Integer})
         xphase2 = xphase[2],
         xphase3 = xphase[3],
         property_component,
+        phases,
     )
 end
 

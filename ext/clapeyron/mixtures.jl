@@ -904,6 +904,11 @@ function start_candidates(
     return points
 end
 
+# The problem with the balance of the groups of a result of the same data.
+balanced_as(problem::FitProblem, result::FitResult) =
+    isempty(result.problem.balance) ? problem :
+    ThermophysicalDB.with_balance(problem, result.problem.balance)
+
 function ThermophysicalDB.fit_pairs(
     problem::FitProblem{<:ClapeyronRecipe};
     optimizer = nothing,
@@ -941,6 +946,8 @@ function ThermophysicalDB.fit_pairs(
     # bubble points cannot balance). The polish starts from the search or from the start of the
     # problem, whichever has the lower loss with the points solved.
     θ0 = ThermophysicalDB.free_initial(s)
+    # the balance of the groups (`balance = :auto`) that the search ended with stays in the problem
+    problem = balanced_as(problem, searched)
     solved(θ) = (l = Float64(ThermophysicalDB.objective(problem, θ)); isfinite(l) ? l : Inf)
     start = solved(θ0) < solved(searched.θ) ? θ0 : searched.θ
     polish > 0 || return FitResult(
@@ -957,7 +964,7 @@ function ThermophysicalDB.fit_pairs(
         kwargs...,
     )
     return FitResult(
-        problem,
+        balanced_as(problem, final),
         final.θ,
         final.retcode,
         final.solution;

@@ -194,6 +194,8 @@ The risk of this kind of weighting is a feedback: a property that the model fits
 
 The balance has a cost: it is the properties that the model fits best that dominate, and a property that the model describes badly counts less, which can hide a deficiency of the model that the plain sum would show. Compare `group_report` with and without it, and look at `balance_report`: a group whose weight falls at every round is one that the model cannot describe.
 
+The rounds are the same code for every fit of the package: `balance = :auto` is also a keyword of [`fit_pairs`](@ref), [`fit_departure`](@ref) and [`fit_helmholtz`](@ref), and goes to every stage of [`fit_multifluid`](@ref) in `fit_options`. `fit_helmholtz` divides each row by the uncertainty ``u`` of its point from the start, so its balance adds only the part of the model: the weight of a property is ``u^2/(u^2+s^2)``, which is 1 where the equation is within the uncertainty of the data (see [`BalanceOptions`](@ref)).
+
 ### Following a fit: the history, the scale of the parameters and the search
 
 The `:optimization` backend records what the solver does at each iteration, in `result.history` (a [`FitHistory`](@ref)), and [`plot_history`](@ref) draws it:
@@ -229,6 +231,8 @@ result = fit_parameters(
     restarts = 2,
 )
 ```
+
+`keep_best`, `patience`, `stagnation` and `restarts` mean the same in every fit: they are the rules of the backend `:least_squares` (the departure functions, where `stagnation` is watched by default), and of [`fit_helmholtz`](@ref) (in [`SelectionOptions`](@ref)).
 
 ### Comparing families of equations
 
@@ -334,6 +338,60 @@ spec = with_fitted_pairs(spec, result)   # the pair is now :fitted, with a note 
 A pair given in the description replaces the one of the base. Clapeyron fills the other order of
 an asymmetric parameter only when it is missing, and its reducing functions read the entry below
 the diagonal, so the pair is written in both orders (``\beta`` and ``1/\beta``).
+
+### Departure functions and a model fitted from the data
+
+A pair can also have a departure function ([`MultifluidDeparture`](@ref)), the part of the residual
+Helmholtz energy that the reducing functions do not give: ``x_i x_j F \sum_k n_k \delta^{d_k} \tau^{t_k}``.
+A departure function given in the description replaces the one of the base model. The one with the
+exponents of the generalized departure function of GERG-2008 (`:gerg2008_generalized`, ten terms)
+is fitted to the data by [`fit_departure`](@ref), after the reducing functions. The energy is linear
+in the coefficients, so the fit is a Levenberg-Marquardt search with the exact Jacobian: the
+derivative of each property at the solved state, by the implicit function theorem (the volume at the
+measured pressure, the bubble and dew points from the equal chemical potentials and pressures of the
+two phases), with no finite differences and no new solve for each coefficient. It is the backend
+`:least_squares` of [`fit_parameters`](@ref) on the problem of [`departure_problem`](@ref), so it takes the
+options of the other fits (`balance = :auto`, `keep_best`, `patience`, `stagnation`, `restarts`), and
+`group_report`, `balance_report` and `plot_history` take its result. For propane +
+methane of EOS-CG-2021 with propane added (the pair of the tutorial, after its reducing functions
+are fitted), the fit of the ten coefficients to 351 training points takes 20 s and lowers the loss
+from 3.44 to 0.156; the mean deviation of the dew points goes from 4.5 % to 0.28 %.
+
+[`fit_multifluid`](@ref) builds a whole model from the data of a database: each pair with enough
+points is fitted alone (its reducing functions with `reducing = optimizer`, then its departure
+function), the pairs without data get an estimate from their pure fluids
+([`with_estimated_pairs`](@ref): the reducing temperature and volume linear in the composition), and
+the departure functions are fitted again together to the data of the binaries and of the mixtures
+of three or more of the components.
+
+```julia
+spec = MultifluidSpec(["methane", "carbon dioxide", "nitrogen"]; base = :GERG2008)
+fit = fit_multifluid(
+    db, spec;
+    split = (0.5, 0.25, 0.25),
+    data_options = (; weights = :uncertainty),                  # of fit_data
+    fit_options = (; balance = :auto, keep_best = :validation), # of every stage of the fit
+)
+fit.pairs, fit.joint.losses     # the stages of each pair, and the joint fit
+m = ClapeyronModel(fit.spec)
+```
+
+For methane, carbon dioxide and nitrogen (952 training points in the joint fit, all of the three
+binaries), the departure functions fitted this way replace those of GERG-2008 and take the loss of
+the test points from 10.2 to 9.1 (Huber loss, ``\delta = 1\,\%``), in 7 minutes: GERG-2008 already
+describes these mixtures well, and the gain is in the densities of the liquid and of the fluid, not
+in the dew points. The ternary points of the archive for this system are equilibria with solid
+carbon dioxide, which the fit leaves out. For methane, ethane and propane, with 436 points of the
+ternary, the loss of the test points goes from 6.6 to 2.5. There methane + ethane has only bubble
+points, so its fit alone misses the densities of the ternary near the critical point by 5 to 7 %:
+a departure function is an extrapolation where its data does not reach, and the validation loss
+(20.1, against 10.2 of GERG-2008, with one bubble point of 2 kPa at 93 K) has to be looked at too.
+
+!!! note "Frost points"
+    The archive gives the pressure at which a gas mixture is in equilibrium with a solid (the frost
+    point of carbon dioxide) as a vapor pressure, like a dew point. `fit_data` leaves out of the
+    bubble and dew points every system with a solid phase; the phases that coexist in the system of
+    each point are in the column `phases` of `table(...; mixture = true)`.
 
 ### Fitting the pairs of a new fluid
 

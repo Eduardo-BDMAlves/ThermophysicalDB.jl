@@ -6,14 +6,22 @@ using Optimization: Optimization
 using ThermophysicalDB:
     ThermophysicalDB,
     FitHistory,
+    FitMonitor,
     FitProblem,
     FitResult,
+    StopRules,
     differentiation_hint,
+    forget!,
     free_initial,
     free_lower,
     free_upper,
     npoints,
-    objective
+    objective,
+    should_stop!,
+    stop_retcode,
+    use_restart!,
+    watch_loss!,
+    watch_validation!
 
 const SciMLBase = Optimization.SciMLBase
 
@@ -115,22 +123,11 @@ mutable struct Recorder
     scale::Vector{Float64}
     level::Symbol
     has_validation::Bool
-    keep_best::Bool
-    patience::Union{Nothing,Int}
-    window::Int
-    tolerance::Float64
     user::Any
-    best_validation::Float64
-    best_θ::Union{Nothing,Vector{Float64}}
-    since_best::Int
-    segment_losses::Vector{Float64}
-    segment_iterations::Int
     segment::Int
-    stop::Symbol
-    # Iterations of the whole fit and their limit. A solver inside a box (`Fminbox` of Optim) runs
-    # `maxiters` iterations in each of its outer rounds, so the limit is kept here as well.
-    calls::Int
-    maxiters::Int
+    # The rules that stop the fit, and what they have seen. A solver inside a box (`Fminbox` of
+    # Optim) runs `maxiters` iterations in each of its outer rounds, so the limit is there as well.
+    monitor::FitMonitor
 end
 
 # One iteration of the solver: record it and say whether to stop (the early stop by validation
@@ -140,10 +137,8 @@ function record!(r::Recorder, state, loss)
     iteration = state.iter
     # A new segment starts at the point where the last one ended: it is not recorded twice.
     r.segment > 1 && iteration == 0 && return false
-    r.segment_iterations = iteration
-    r.calls += 1
     θ = state.u .* r.scale
-    push!(r.segment_losses, loss)
+    watch_loss!(r.monitor, loss)
     h = r.history
     if h !== nothing
         push!(h.iteration, isempty(h.iteration) ? 0 : h.iteration[end] + 1)
@@ -163,36 +158,14 @@ function record!(r::Recorder, state, loss)
             validation =
                 r.has_validation ? objective(r.problem, θ; subset = :validation) : NaN
             push!(h.validation, validation)
-            if r.has_validation && validation < r.best_validation
-                r.best_validation = validation
-                r.best_θ = copy(θ)
-                r.since_best = 0
-            else
-                r.since_best += 1
-            end
+            r.has_validation && watch_validation!(() -> copy(θ), r.monitor, validation)
         else
             push!(h.group_losses, Float64[])
             push!(h.validation, NaN)
         end
     end
-    stop = r.user !== nothing && r.user(state, loss) === true
-    if r.patience !== nothing && r.has_validation && r.since_best >= r.patience
-        r.stop = :validation
-        stop = true
-    end
-    if r.calls > r.maxiters
-        r.stop = :maxiters
-        stop = true
-    end
-    n = length(r.segment_losses)
-    if r.window > 0 && n > r.window
-        before, now = r.segment_losses[n-r.window], r.segment_losses[n]
-        if before - now <= r.tolerance * max(abs(before), floatmin(Float64))
-            r.stop = :stagnation
-            stop = true
-        end
-    end
-    return stop
+    user = r.user !== nothing && r.user(state, loss) === true
+    return should_stop!(r.monitor) || user
 end
 
 function ThermophysicalDB.fit_backend(
@@ -221,8 +194,6 @@ function ThermophysicalDB.fit_backend(
     )
     history in (:full, :basic, :none) ||
         throw(ArgumentError("history is :full, :basic or :none, got $(repr(history))"))
-    keep_best in (:final, :validation) ||
-        throw(ArgumentError("keep_best is :final or :validation, got $(repr(keep_best))"))
     θ0 = initial === nothing ? free_initial(problem.space) : Vector{Float64}(initial)
     length(θ0) == length(free_initial(problem.space)) || throw(
         DimensionMismatch(
@@ -230,30 +201,20 @@ function ThermophysicalDB.fit_backend(
         ),
     )
     has_validation = npoints(problem.data, :validation) > 0
-    needs_validation = keep_best === :validation || patience !== nothing
-    needs_validation &&
-        !(history === :full && has_validation) &&
-        throw(
-            ArgumentError(
-                "`keep_best = :validation` and `patience` need validation points (`fit_data(...; split = ...)`) and `history = :full`",
-            ),
-        )
     hint = differentiation_hint(problem.build)
-    window, tolerance = if stagnation === nothing
-        (restarts > 0 || fallback !== nothing) && throw(
-            ArgumentError(
-                "`restarts` and `fallback` act when the search stagnates: give `stagnation = (window = 25, tolerance = 1e-9)`",
-            ),
-        )
-        # A loss computed by iterative solvers (bubble and dew points) carries their tolerance as
-        # noise, which a solver that waits for a zero gradient never gets past: the search ends
-        # when the loss stops falling. A derivative-free solver (BOBYQA) reports every evaluation,
-        # most of them trials worse than the best, and has its own stop (`reltol`).
-        hint === :finite && SciMLBase.requiresgradient(optimizer) ?
-        (FINITE_WINDOW, FINITE_TOLERANCE) : (0, 0.0)
-    else
-        Int(get(stagnation, :window, 25)), Float64(get(stagnation, :tolerance, 1.0e-9))
-    end
+    # A loss computed by iterative solvers (bubble and dew points) carries their tolerance as noise,
+    # which a solver that waits for a zero gradient never gets past: the search ends when the loss
+    # stops falling. A derivative-free solver (BOBYQA) has its own stop (`reltol`).
+    noisy = hint === :finite && SciMLBase.requiresgradient(optimizer)
+    rules = StopRules(;
+        keep_best,
+        patience,
+        stagnation,
+        restarts = fallback === nothing ? restarts : max(restarts, 1),
+        maxiters,
+        validated = has_validation && history === :full,
+        default = noisy ? (FINITE_WINDOW, FINITE_TOLERANCE) : (0, 0.0),
+    )
     lower, upper = free_lower(problem.space), free_upper(problem.space)
     s = parameter_scale(θ0, lower, upper, scale)
     loss(z, _) = objective(problem, z .* s; subset)
@@ -273,31 +234,19 @@ function ThermophysicalDB.fit_backend(
         s,
         history,
         has_validation && history === :full,
-        keep_best === :validation,
-        patience === nothing ? nothing : Int(patience),
-        window,
-        tolerance,
         callback,
-        Inf,
-        nothing,
-        0,
-        Float64[],
-        0,
         1,
-        :none,
-        0,
-        Int(maxiters),
+        FitMonitor(rules),
     )
+    monitor = recorder.monitor
+    monitor.restarts_left = Int(restarts)      # without the one that stands for `fallback`
     cb = (state, l) -> record!(recorder, state, l)
     solver = optimizer
     u = θ0 ./ s
     remaining = Int(maxiters)
-    restarts_left = Int(restarts)
     solution = nothing
     while true
-        empty!(recorder.segment_losses)
-        recorder.stop = :none
-        recorder.segment_iterations = 0
+        forget!(monitor)
         solution = Optimization.solve(
             make(solver, u),
             solver;
@@ -307,12 +256,11 @@ function ThermophysicalDB.fit_backend(
             kwargs...,
         )
         u = solution.u
-        remaining = Int(maxiters) - recorder.calls
-        (recorder.stop === :stagnation && remaining > 0) || break
+        remaining = Int(maxiters) - monitor.iterations
+        (monitor.stop === :stagnation && remaining > 0) || break
         h = recorder.history
         at = h === nothing || isempty(h.iteration) ? 0 : h.iteration[end]
-        if restarts_left > 0
-            restarts_left -= 1
+        if use_restart!(monitor)
             h === nothing || push!(h.events, (; iteration = at, kind = :restart))
         elseif fallback !== nothing && solver !== fallback
             solver = fallback
@@ -323,23 +271,19 @@ function ThermophysicalDB.fit_backend(
         recorder.segment += 1
     end
     h = recorder.history
-    if recorder.stop in (:validation, :stagnation) && h !== nothing
+    if monitor.stop in (:validation, :stagnation) && h !== nothing
         push!(
             h.events,
             (; iteration = isempty(h.iteration) ? 0 : h.iteration[end], kind = :stop),
         )
     end
     θ = u .* s
-    keep_best === :validation && recorder.best_θ !== nothing && (θ = recorder.best_θ)
-    retcode = if recorder.stop === :validation
-        :EarlyStopped
-    elseif recorder.stop === :stagnation
-        # the default stop of a fit by finite differences is its convergence
-        stagnation === nothing ? :Success : :Stagnated
-    elseif recorder.stop === :maxiters
-        :MaxIters
+    keep_best === :validation && monitor.best !== nothing && (θ = monitor.best)
+    # the default stop of a fit by finite differences is its convergence
+    retcode = if monitor.stop === :stagnation && stagnation === nothing
+        :Success
     else
-        Symbol(solution.retcode)
+        something(stop_retcode(monitor.stop), Symbol(solution.retcode))
     end
     return FitResult(problem, θ, retcode, solution; history = h)
 end

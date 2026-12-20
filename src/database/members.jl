@@ -110,12 +110,15 @@ end
 
 is_open(m::Member) = m.dataset !== nothing
 
-# Read the dataset of a member from its file, with its large tables left on disk.
+# Read the dataset of a member from its file, with its large tables left on disk and the
+# corrections of the data of the archive applied (see `data_corrections`).
 function open_member_file(path::AbstractString)
     isfile(path) || throw(ArgumentError("the file of the database does not exist: $path"))
-    return JLD2.jldopen(path, "r") do file
+    ds = JLD2.jldopen(path, "r") do file
         restore_dataset(key -> file[key]; lazy_path = path)
     end
+    apply_data_corrections!(ds)
+    return ds
 end
 
 """
