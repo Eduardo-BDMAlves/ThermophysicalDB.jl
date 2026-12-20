@@ -178,7 +178,8 @@ end
     @test r.pairs[1].rule === :upstream
     p, T, z = 5.0e6, 240.0, [0.4, 0.6]
     @test volume(r((; k12 = 0.1)).model, p, T, z) == volume(pr(0.1), p, T, z)
-    @test ThermophysicalDB.differentiation_hint(r) === :finite
+    # its parameters are `Float64`: the derivatives come from the models a step away (`tangent.jl`)
+    @test ThermophysicalDB.differentiation_hint(r) === :forward
     # PC-SAFT: `k` and `l` together, against the model that Clapeyron builds with them.
     base = PCSAFT(COMPONENTS)
     P = base.params
@@ -641,4 +642,22 @@ end
         estimated = e2,
     )
     @test !e2[1]
+end
+
+@testitem "The gradient of a fit of pairs of a cubic, through bubble and dew points" tags =
+    [:clapeyron] setup = [MixtureData] begin
+    using ForwardDiff
+    db = mixture_database(pr(0.1))
+    m = ClapeyronModel(pr(0.05); molar_mass = :clapeyron)
+    data = fit_data(points(db), m; split = nothing, component_keys = [CO2, CH4])
+    problem = FitProblem(data, m, default_parameters(m).parameters)
+    # the parameters of Peng-Robinson are `Float64` in Clapeyron: the derivatives come from the
+    # implicit function theorem at each bubble and dew point and from differences of the densities
+    @test ThermophysicalDB.differentiation_hint(problem.build) === :forward
+    f(θ) = objective(problem, θ)
+    θ = [0.05]
+    g = ForwardDiff.gradient(f, θ)
+    h = 1.0e-5
+    @test g[1] ≈ (f(θ .+ h) - f(θ .- h)) / 2h rtol = 1e-4
+    @test f(θ) == ForwardDiff.value(f([ForwardDiff.Dual(0.05, 1.0)][1:1]))
 end

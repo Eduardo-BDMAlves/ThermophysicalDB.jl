@@ -32,7 +32,7 @@ function Base.show(io::IO, ::MIME"text/plain", s::RobustSolution)
         println(
             io,
             "  ",
-            rpad(r.method, 14),
+            rpad(r.method, 20),
             rpad(r.status, 11),
             round(r.before; sigdigits = 6),
             " -> ",
@@ -160,8 +160,8 @@ is_numerical_error(err) =
 
 # The loss of the search: a number at any parameters (`ceiling` where the model has none), that
 # keeps the best point that it has seen.
-mutable struct GuardedLoss{P<:FitProblem}
-    const problem::P
+mutable struct GuardedLoss{P}
+    const problem::P                    # a `FitProblem` or a `FunctionTarget`
     const scale::Vector{Float64}
     const subset::Symbol
     best::Float64
@@ -177,7 +177,7 @@ function (g::GuardedLoss)(z::AbstractVector{T}, _ = nothing) where {T}
     θ = z .* g.scale
     g.evaluations += 1
     l = try
-        objective(g.problem, θ; subset = g.subset)
+        target_loss(g.problem, θ, g.subset)
     catch err
         is_numerical_error(err) || rethrow()
         T(NaN)
@@ -209,11 +209,7 @@ function unsolved_points(problem::FitProblem, θ::Vector{Float64}, subset::Symbo
     end
 end
 
-# The solvers of the chain by name. BOBYQA needs two parameters or more.
-function robust_methods(hint::Symbol, n::Int)
-    free = n >= 2 ? (:bobyqa, :sbplx) : (:sbplx, :cobyla)
-    return hint === :forward ? (:lbfgs, free...) : free
-end
+unsolved_points(::FunctionTarget, θ::Vector{Float64}, ::Symbol) = 0
 
 const NLOPT_METHODS = (;
     bobyqa = NLopt.LN_BOBYQA,
@@ -224,10 +220,12 @@ const NLOPT_METHODS = (;
 
 # The solver `method` for a search in the box `lo`, `hi`; `step` is the length of its first step
 # (`nothing`: the one of the solver).
-function robust_solver(method::Symbol, lo, hi, step, hint::Symbol)
+robust_solver(solver, lo, hi, step, noisy::Bool) = solver
+
+function robust_solver(method::Symbol, lo, hi, step, noisy::Bool)
     method === :lbfgs && return OptimizationOptimJL.LBFGS()
     solver = NLopt.Opt(NLOPT_METHODS[method], length(lo))
-    hint === :finite && NLopt.xtol_rel!(solver, ROBUST_NOISE_STEP)
+    noisy && NLopt.xtol_rel!(solver, ROBUST_NOISE_STEP)
     if step !== nothing
         widths = hi .- lo
         NLopt.initial_step!(solver, [w > 0 ? min(step, w / 4) : step for w in widths])
@@ -241,11 +239,16 @@ mutable struct RobustSearch{G<:GuardedLoss}
     const lower::Vector{Float64}        # scaled
     const upper::Vector{Float64}
     const hint::Symbol
+    # the loss comes from iterative solvers (bubble and dew points): its last digits are noise
+    const noisy::Bool
     const ad::Any
     const recorder::Recorder
+    const chain::Vector{ChainStage}
     const maxiters::Int
     const stages::Vector{eltype(fieldtype(RobustSolution, :stages))}
     stopped::Bool                       # by the caller
+    # the points without a value at the best point (-1: not known)
+    lost::Int
 end
 
 remaining(s::RobustSearch) = s.maxiters - s.recorder.monitor.iterations
@@ -256,73 +259,90 @@ finished(s::RobustSearch) =
 
 # A solver without derivatives that is slow in a narrow valley gains from a new start, so one stage
 # does not take the whole budget.
-stage_budget(s::RobustSearch, method::Symbol) =
-    method === :lbfgs ? remaining(s) :
+stage_budget(s::RobustSearch, stage::ChainStage) =
+    uses_gradient(stage) ? remaining(s) :
     min(remaining(s), ROBUST_EVALUATIONS * (length(s.loss.θ) + 1))
 
-# Run one solver from the best point, and say how much it lowered the loss (relative).
+# Run one stage from the best point, and say whether it lowered the loss.
 function run_stage!(
     s::RobustSearch,
-    method::Symbol;
+    stage::ChainStage;
     step = nothing,
-    maxiters::Int = stage_budget(s, method),
+    maxiters::Int = stage_budget(s, stage),
     lower = s.lower,
     upper = s.upper,
 )
     g, r = s.loss, s.recorder
-    before = g.best
+    before, θ_before = g.best, copy(g.θ)
+    s.lost < 0 && (s.lost = unsolved_points(g.problem, g.θ, g.subset))
     counted = r.monitor.iterations
-    gradient = method === :lbfgs
-    # the solvers of NLopt end by their own tolerances
-    r.monitor = with_window(r.monitor, gradient ? STAGNATION_WINDOW : 0)
+    # the solvers of NLopt and the stages of the chain end by their own tolerances
+    r.monitor = with_window(r.monitor, stage_kind(stage) === :first ? STAGNATION_WINDOW : 0)
     forget!(r.monitor)
     if !isempty(s.stages) && r.history !== nothing && !isempty(r.history.iteration)
         push!(r.history.events, (; iteration = r.history.iteration[end], kind = :switch))
     end
+    message = try
+        stage_solve!(stage, s, lower, upper, step, maxiters)
+    catch err
+        err isa InterruptException && rethrow()
+        first(sprint(showerror, err), 300)
+    end
+    r.segment += 1
+    improved = improves(before, g.best)
+    status = improved ? :improved : isempty(message) ? :confirmed : :failed
+    if improved
+        # a lower loss with more points without a value is not better: those points count by their
+        # estimate, so a stage would trade the points for it
+        lost = unsolved_points(g.problem, g.θ, g.subset)
+        if lost > s.lost
+            message = "it left $(lost - s.lost) more points without a value"
+            g.θ, g.best = θ_before, before
+            improved, status = false, :lost
+        else
+            s.lost = lost
+        end
+    end
+    push!(
+        s.stages,
+        (;
+            method = stage_name(stage),
+            before,
+            loss = g.best,
+            evaluations = r.monitor.iterations - counted,
+            status,
+            message,
+        ),
+    )
+    return improved
+end
+
+# A solver of Optimization.jl.
+function stage_solve!(stage::SolverStage, s::RobustSearch, lower, upper, step, maxiters)
+    g, r = s.loss, s.recorder
+    gradient = uses_gradient(stage)
     callback = (state, l) -> begin
         # inside a box the solvers of Optim report the loss plus the barrier of the bounds, so the
         # loss of their iterates is calculated here
         record!(r, state, gradient ? g(state.u) : l)
     end
-    message = ""
-    try
-        solver = robust_solver(method, lower, upper, step, s.hint)
-        # a derivative that the model cannot carry fails here, and the next solver needs none
-        chosen = automatic_ad(solver, s.ad, s.hint)
-        f =
-            chosen === nothing ? Optimization.OptimizationFunction(g) :
-            Optimization.OptimizationFunction(g, chosen)
-        u0 = clamp.(g.θ ./ g.scale, lower, upper)
-        box = any(isfinite, lower) || any(isfinite, upper)
-        problem =
-            box ? Optimization.OptimizationProblem(f, u0; lb = lower, ub = upper) :
-            Optimization.OptimizationProblem(f, u0)
-        options =
-            gradient ? (;) :
-            (;
-                reltol = s.hint === :finite ? ROBUST_NOISE : NLOPT_RELTOL,
-                abstol = ROBUST_ZERO,
-            )
-        solution = Optimization.solve(problem, solver; maxiters, callback, options...)
-        gradient && g(Vector{Float64}(solution.u))
-    catch err
-        err isa InterruptException && rethrow()
-        message = first(sprint(showerror, err), 300)
-    end
-    r.segment += 1
-    improved = improves(before, g.best)
-    push!(
-        s.stages,
-        (;
-            method,
-            before,
-            loss = g.best,
-            evaluations = r.monitor.iterations - counted,
-            status = improved ? :improved : isempty(message) ? :confirmed : :failed,
-            message,
-        ),
-    )
-    return improved
+    solver = robust_solver(stage.solver, lower, upper, step, s.noisy)
+    # a derivative that the model cannot carry fails here, and the next solver needs none
+    chosen = automatic_ad(solver, s.ad, s.hint)
+    f =
+        chosen === nothing ? Optimization.OptimizationFunction(g) :
+        Optimization.OptimizationFunction(g, chosen)
+    u0 = clamp.(g.θ ./ g.scale, lower, upper)
+    box = any(isfinite, lower) || any(isfinite, upper)
+    problem =
+        box ? Optimization.OptimizationProblem(f, u0; lb = lower, ub = upper) :
+        Optimization.OptimizationProblem(f, u0)
+    options =
+        !gradient && is_nlopt(solver) ?
+        (; reltol = s.noisy ? ROBUST_NOISE : NLOPT_RELTOL, abstol = ROBUST_ZERO) : (;)
+    solution = Optimization.solve(problem, solver; maxiters, callback, options...)
+    gradient && g(Vector{Float64}(solution.u))
+    return ""
 end
 
 # The best of some candidates, as one stage.
@@ -332,6 +352,7 @@ function run_candidates!(s::RobustSearch, method::Symbol, candidates)
     for θ in candidates
         g(θ ./ g.scale)
     end
+    s.lost = -1
     improved = improves(before, g.best)
     push!(
         s.stages,
@@ -372,7 +393,7 @@ function run_probes!(s::RobustSearch, lo, hi)
     end
     sort!(better; by = first)
     k = findfirst(c -> unsolved_points(g.problem, c[2], g.subset) <= lost, better)
-    k === nothing || note!(g, better[k][2], better[k][1])
+    k === nothing || (note!(g, better[k][2], better[k][1]); s.lost = -1)
     push!(
         s.stages,
         (;
@@ -400,32 +421,42 @@ function run_probed_chain!(s::RobustSearch, lo, hi; step = nothing)
         confirmed = run_chain!(s; step = ROBUST_CHECK_STEP)
         if unsolved_points(g.problem, g.θ, g.subset) > lost
             g.θ, g.best = θ, best
+            s.lost = lost
             break
         end
     end
     return confirmed
 end
 
-# Each solver from the result of the one before, until one of another kind finds nothing better.
-# Returns whether the result was confirmed that way.
+# Each stage from the result of the one before, until a stage of each other kind has confirmed the
+# result of the last stage that lowered the loss (or, when none did, every kind has confirmed the
+# start). Returns whether the result was confirmed that way.
 function run_chain!(s::RobustSearch; step = nothing)
-    # a solver that failed (a model without dual numbers, for instance) is not tried again
+    # a stage that failed (a model without dual numbers, for instance) is not tried again
     failed = Set(r.method for r in s.stages if r.status === :failed)
-    methods = [m for m in robust_methods(s.hint, length(s.loss.θ)) if !(m in failed)]
-    previous = :none                    # the last solver that ran to its end
+    stages = [st for st in s.chain if !(stage_name(st) in failed)]
+    improver = :none                    # the kind of the last stage that lowered the loss
+    confirmed = Set{Symbol}()
     k = 0
     for stage = 1:ROBUST_STAGES
-        (finished(s) || isempty(methods)) && return false
-        k = mod1(k + 1, length(methods))
-        method = methods[k]
-        improved = run_stage!(s, method; step = stage == 1 ? step : ROBUST_CHECK_STEP)
+        (finished(s) || isempty(stages)) && return false
+        k = mod1(k + 1, length(stages))
+        current = stages[k]
+        improved = run_stage!(s, current; step = stage == 1 ? step : ROBUST_CHECK_STEP)
         if s.stages[end].status === :failed
-            deleteat!(methods, k)
+            deleteat!(stages, k)
             k -= 1
             continue
         end
-        previous in (:none, method) || improved || return true
-        previous = method
+        kind = stage_kind(current)
+        if improved
+            improver = kind
+            empty!(confirmed)
+        else
+            push!(confirmed, kind)
+        end
+        all(st -> (q = stage_kind(st); q === improver || q in confirmed), stages) &&
+            return true
     end
     return false
 end
@@ -448,6 +479,7 @@ function start_from!(
         s.lower,
         s.upper,
         :finite,
+        true,
         s.ad,
         Recorder(
             quick,
@@ -459,15 +491,18 @@ function start_from!(
             1,
             FitMonitor(StopRules(; maxiters)),
         ),
+        default_stages(:finite, length(θ0)),
         maxiters,
         empty(s.stages),
         false,
+        -1,
     )
     inner(θ0 ./ g.scale)
     run_grid!(search, lo, hi, θ0, grid)
-    run_stage!(search, first(robust_methods(:finite, length(θ0))))
+    run_stage!(search, first(search.chain))
     before = g.best
     g(inner.θ ./ g.scale)
+    s.lost = -1
     evaluations = inner.evaluations
     push!(
         s.stages,
@@ -495,8 +530,9 @@ function robust_fit(
     keep_best::Symbol = :final,
     patience::Union{Nothing,Integer} = nothing,
     callback = nothing,
-    global_search::Symbol = :auto,
-    grid::Integer = 7,
+    chain::SolverChain = SolverChain(),
+    global_search::Symbol = chain.global_search,
+    grid::Integer = chain.grid,
     search_penalty::Real = 100.0,
 )
     # `:full` evaluates the model twice at each iteration, too much for solved points
@@ -520,6 +556,9 @@ function robust_fit(
     lo, hi = search_box(θ0, lower, upper, s)
     validated = npoints(problem.data, :validation) > 0 && history === :full
     rules = StopRules(; keep_best, patience, maxiters, validated)
+    # `initial` is a start that somebody chose (a round of the balance, another fit)
+    quick =
+        initial === nothing ? search_problem(problem; penalty = search_penalty) : nothing
     guarded = GuardedLoss(problem, s, subset, θ0)
     recorder = Recorder(
         problem,
@@ -536,11 +575,14 @@ function robust_fit(
         lower ./ s,
         upper ./ s,
         differentiation_hint(problem.build),
+        differentiation_hint(problem.build) === :finite || quick !== nothing,
         ad,
         recorder,
+        chain_stages(chain, differentiation_hint(problem.build), n),
         Int(maxiters),
         empty(eltype(fieldtype(RobustSolution, :stages))[]),
         false,
+        -1,
     )
     callback === nothing || (
         recorder.user =
@@ -551,9 +593,6 @@ function robust_fit(
     guarded(θ0 ./ s)
     lost_start = unsolved_points(problem, θ0, subset)
     in_trouble(lost) = lost > ROBUST_UNSOLVED * npoints(problem.data, subset)
-    # `initial` is a start that somebody chose (a round of the balance, another fit)
-    quick =
-        initial === nothing ? search_problem(problem; penalty = search_penalty) : nothing
     if quick !== nothing
         start_from!(search, quick, θ0, lo, hi, Int(grid), min(Int(maxiters), 200))
     elseif in_trouble(lost_start)
@@ -578,7 +617,7 @@ function robust_fit(
         budget = min(remaining(search), ROBUST_GLOBAL * (n + 1))
         if run_stage!(
             search,
-            :global_direct;
+            SolverStage(:global_direct);
             maxiters = budget,
             lower = lo ./ s,
             upper = hi ./ s,

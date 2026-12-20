@@ -55,7 +55,7 @@ ThermophysicalDBUnitfulExt = "Unitful"
 ThermophysicalDBXLSXExt = ["XLSX", "ZipArchives"]
 
 [compat]
-Clapeyron = "0.6"
+Clapeyron = "0.6.30"
 CodecZlib = "0.7.9"
 DOI2BibTeX = "0.1.7"
 Dates = "1"

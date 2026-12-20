@@ -95,7 +95,7 @@ end
 
 # What the callback of the solver records and decides during one fit.
 mutable struct Recorder
-    problem::FitProblem
+    problem::Union{Nothing,FitProblem}     # nothing: a problem of Optimization.jl
     history::Union{Nothing,FitHistory}
     scale::Vector{Float64}
     level::Symbol
@@ -165,7 +165,7 @@ function fit_backend(
     callback = nothing,
     kwargs...,
 )
-    if optimizer === :robust || optimizer === nothing
+    if optimizer === :robust || optimizer === nothing || optimizer isa SolverChain
         (fallback === nothing && restarts == 0 && stagnation === nothing) || throw(
             ArgumentError(
                 "`fallback`, `restarts` and `stagnation` are for a solver given as `optimizer`: the default one (`:robust`) restarts and changes the solver by itself",
@@ -173,6 +173,7 @@ function fit_backend(
         )
         return robust_fit(
             problem;
+            chain = optimizer isa SolverChain ? optimizer : SolverChain(),
             ad,
             subset,
             bounds,

@@ -53,7 +53,8 @@ end
     @test result.parameters.b0 ≈ F.TRUTH.b0 rtol = 1.0e-3
     s = result.solution
     @test s isa RobustSolution
-    @test first(s.stages).method === :lbfgs
+    # the stages of growing order of a model with dual numbers
+    @test [r.method for r in s.stages[1:3]] == [:levenberg_marquardt, :newton, :chebyshev]
     @test any(r -> r.status === :confirmed, s.stages)
     @test all(r -> r.loss <= r.before, s.stages)
     @test occursin("stages", repr(MIME("text/plain"), s))
@@ -87,7 +88,7 @@ end
     )
     fails(q) = q.c < 0.06 ? throw(DomainError(q.c)) : F.build(q)
     for build in (holes, fails)
-        r = fit_parameters(FitProblem(data, build, F.space(; c = 0.02)))
+        local r = fit_parameters(FitProblem(data, build, F.space(; c = 0.02)))
         @test r.solution.unsolved_start == length(data) && r.solution.unsolved == 0
         @test first(r.solution.stages).method === :grid
         @test r.parameters.c ≈ F.TRUTH.c rtol = 1.0e-3
@@ -105,7 +106,9 @@ end
     one = ParameterSpace(c = (0.02, 0.01, 0.3))
     local_only = fit_parameters(FitProblem(data, waves, one); global_search = :never)
     global_too = fit_parameters(FitProblem(data, waves, one); global_search = :always)
-    @test global_too.losses.train < local_only.losses.train
+    # (the steps of Levenberg-Marquardt can already cross the waves to the global minimum)
+    @test global_too.losses.train <= local_only.losses.train
+    @test global_too.losses.train < 1.0e-12
     @test any(r -> r.method === :global_direct, global_too.solution.stages)
     # never worse than the start, also with a budget that ends the fit
     start = objective(FitProblem(data, F.build, F.space()), [60.0, -0.3, 0.2])
@@ -115,4 +118,42 @@ end
     stopped =
         fit_parameters(FitProblem(data, F.build, F.space()); callback = (state, l) -> true)
     @test stopped.retcode === :Terminated
+end
+
+@testitem "SolverChain: stages of growing order, as an algorithm of Optimization.jl" setup =
+    [RobustFixture] tags = [:unit] begin
+    using ThermophysicalDB, Optimization
+    F = RobustFixture
+    rosenbrock(u, _) = (1 - u[1])^2 + 100 * (u[2] - u[1]^2)^2
+    f = OptimizationFunction(rosenbrock)
+    for prob in (
+        OptimizationProblem(f, [-1.2, 1.0]),
+        OptimizationProblem(f, [-1.2, 1.0]; lb = [-5.0, -5.0], ub = [5.0, 5.0]),
+    )
+        sol = solve(prob, SolverChain())
+        @test sol.retcode == Optimization.SciMLBase.ReturnCode.Success
+        @test sol.u ≈ [1.0, 1.0] atol = 1e-6
+        # a function has no residuals: the chain starts with Newton
+        @test first(sol.original.stages).method === :newton
+    end
+    # stages given in another order, with a solver of Optimization.jl among them
+    chain = SolverChain(ChebyshevStage(), SolverStage(:sbplx); global_search = :never)
+    sol = solve(OptimizationProblem(f, [-1.2, 1.0]), chain)
+    @test sol.u ≈ [1.0, 1.0] atol = 1e-6
+    @test [r.method for r in sol.original.stages[1:2]] == [:chebyshev, :sbplx]
+    @test occursin("chebyshev → sbplx", repr(chain))
+    @test_throws ArgumentError SolverChain(; global_search = :sometimes)
+    # the same chain as the optimizer of a fit, and the residuals of its problem
+    problem = FitProblem(F.data(), F.build, F.space())
+    θ = [70.0, -0.4, 0.1]
+    r = fit_residuals(problem, θ)
+    @test length(r) == ThermophysicalDB.npoints(problem.data, :train)
+    @test sum(abs2, r) / 2 ≈ objective(problem, θ)
+    result = fit_parameters(
+        problem;
+        optimizer = SolverChain(LevenbergMarquardtStage(), NewtonStage()),
+    )
+    @test result.parameters.c ≈ F.TRUTH.c rtol = 1.0e-4
+    @test Set(r.method for r in result.solution.stages) ⊆
+          Set([:levenberg_marquardt, :newton, :probes])
 end

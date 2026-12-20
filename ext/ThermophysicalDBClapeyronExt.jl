@@ -50,6 +50,7 @@ include("clapeyron/helmholtz_refine.jl")
 include("clapeyron/helmholtz_saturation.jl")
 include("clapeyron/mixtures.jl")
 include("clapeyron/catalogue.jl")
+include("clapeyron/tangent.jl")
 include("clapeyron/multifluid.jl")
 include("clapeyron/coolprop_json.jl")
 include("clapeyron/departure_fit.jl")
@@ -219,6 +220,8 @@ function ThermophysicalDB.evaluate_near!(
 )
     estimated === nothing || fill!(estimated, false)
     is_mixture(m) || return ThermophysicalDB.evaluate!(out, m, property, args; phase)
+    has_tangents(m) &&
+        return tangent_evaluate!(out, m, property, args, guess; phase, estimated)
     mixture_evaluate!(out, m, property, args; phase, guess)
     estimated === nothing || estimate_missing!(out, estimated, m, property, args, guess)
     return out
@@ -231,6 +234,9 @@ function ThermophysicalDB.evaluate!(
     args::Tuple;
     phase::AbstractString = "",
 )
+    is_mixture(m) &&
+        has_tangents(m) &&
+        return tangent_evaluate!(out, m, property, args, nothing; phase)
     is_mixture(m) && return mixture_evaluate!(out, m, property, args; phase)
     spec = property_spec(FAMILY, property)
     n = length(out)
@@ -511,7 +517,13 @@ end
 # `promote_model` asks for; the CPA keeps `Float64` in the fields of its parameters, and the
 # parameters of the submodels are set by the recipe on `Float64` fields.
 function carries_duals(model)
-    promoted = Clapeyron.promote_model(Float32, model)
+    # Clapeyron 0.6.30 cannot promote every part of a model (the ancillaries of a multifluid)
+    promoted = try
+        Clapeyron.promote_model(Float32, model)
+    catch err
+        err isa MethodError || rethrow()
+        return false
+    end
     params = hasproperty(promoted, :params) ? promoted.params : nothing
     params === nothing && return true
     for name in propertynames(params)
@@ -528,10 +540,14 @@ function carries_duals(model)
     return true
 end
 
-# The pairs of a mixture go by finite differences: the bubble and dew points are solved at each
-# point, and dual numbers through those solvers cost about a thousand times more.
+# The bubble and dew points of Clapeyron take the derivative in the parameters by the implicit
+# function theorem (0.6.30): solved with numbers, then one linear system for the dual part, so the
+# gradient of a fit of pairs of PC-SAFT costs 1.6 evaluations of the loss. A model whose
+# parameters have a fixed `Float64` type (the cubics, CPA) has the same derivatives in a fit of pairs
+# from the models a small step away in each parameter (`tangent_model`), and goes by finite
+# differences otherwise.
 ThermophysicalDB.differentiation_hint(r::ClapeyronRecipe) =
-    isempty(r.own) && isempty(r.pairs) && carries_duals(r.template.model) ? :forward :
+    isempty(r.own) && (!isempty(r.pairs) || carries_duals(r.template.model)) ? :forward :
     :finite
 
 # The model of the parameters `p` (a `NamedTuple` of every parameter, in the order of the

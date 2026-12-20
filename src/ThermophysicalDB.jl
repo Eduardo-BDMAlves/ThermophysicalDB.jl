@@ -166,6 +166,7 @@ include("fit/control.jl")
 include("fit/problem.jl")
 include("fit/balance.jl")
 include("fit/optimization.jl")
+include("fit/chain.jl")
 include("fit/robust.jl")
 include("fit/least_squares.jl")
 include("fit/compare.jl")
@@ -196,6 +197,13 @@ export AbstractLoss,
     default_parameters,
     parameter_catalogue,
     RobustSolution,
+    SolverChain,
+    ChainStage,
+    LevenbergMarquardtStage,
+    NewtonStage,
+    ChebyshevStage,
+    SolverStage,
+    fit_residuals,
     ParameterCatalogue,
     CatalogueEntry,
     FitComparison,

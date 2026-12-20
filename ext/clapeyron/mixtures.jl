@@ -174,7 +174,9 @@ function saturation(
     fallback,
 ) where {F,E,M}
     if isfinite(guess) && guess > 0
-        from(start) = method(; NamedTuple{(key,)}((Float64(start),))...)
+        # a start is a number, also in a fit with dual numbers (where the estimate is one)
+        from(start) =
+            method(; NamedTuple{(key,)}((Float64(Clapeyron.primalval(start)),))...)
         value = solve_or_nan(solve, model, x, z, from(guess))
         isfinite(value) && return value
         start = estimate_or_nan(estimate, model, x, z, guess)
@@ -332,7 +334,6 @@ end
 function measured_pressure(model, T, p, z, bubble::Bool; steps::Int = 3, inner::Int = 5)
     (isfinite(p) && p > 0) || return NaN
     known, other = bubble ? (:liquid, :vapour) : (:vapour, :liquid)
-    w = Vector{Float64}(undef, length(z))
     # The estimate of the last step that gave one: far from the equilibrium of the model (a point
     # outside its phase envelope) the first step moves the pressure so far that the next one finds
     # no root of the other phase, and the first estimate is the measure of how far the model is.
@@ -341,10 +342,11 @@ function measured_pressure(model, T, p, z, bubble::Bool; steps::Int = 3, inner::
         Vk = Clapeyron.volume(model, p, T, z; phase = known)
         isfinite(Vk) || return estimate
         φk = Clapeyron.VT_fugacity_coefficient(model, Vk, T, z)
-        # the other phase starts from the composition that φ of the known phase alone gives
-        w .= bubble ? z .* φk : z ./ φk
+        # the other phase starts from the composition that φ of the known phase alone gives (of the
+        # element type of the model: dual numbers in a fit with a gradient)
+        w = bubble ? z .* φk : z ./ φk
         w ./= sum(w)
-        S = NaN
+        S = oftype(first(w), NaN)
         Vo = NaN
         for _ = 1:inner
             Vo = Clapeyron.volume(model, p, T, w; phase = other)
@@ -725,6 +727,9 @@ kind_order(alias::Symbol) = alias === :l ? 1 : alias === :k ? 2 : 3
 # element type of the parameters, and the pairs set in it.
 function mixture_model(r::ClapeyronRecipe, θ::AbstractVector)
     template = r.template
+    eltype(θ) <: ForwardDiff.Dual &&
+        !carries_duals(template.model) &&
+        return tangent_model(r, θ)
     # a fit of pairs goes by finite differences, so the parameters are usually `Float64`, the
     # element type of the model; `promote_model` is only needed for another one (and Clapeyron
     # 0.6.29 has no method of it for every part of a multifluid model)

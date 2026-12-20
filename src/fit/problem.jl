@@ -529,7 +529,8 @@ model that the plain sum would show; compare the `group_report` with and without
 
 # The default solver
 
-With `optimizer = :robust` (the default) the fit is a chain of solvers that recovers by itself
+With `optimizer = :robust` (the default, the same as `SolverChain()`; a [`SolverChain`](@ref) with
+other stages is given as `optimizer`) the fit is a chain of solvers that recovers by itself
 where one solver alone stops, and that never returns parameters with a higher loss than the start.
 It is slower than one solver that works, and finds a result where one solver fails:
 
@@ -540,11 +541,15 @@ It is slower than one solver that works, and finds a result where one solver fai
     the measured state, which costs milliseconds; the best point that this search finds is a
     candidate of the real problem, which decides. When the model has no value for more than
     2 % of the points at the start, a coarser grid over the bounds looks for a better one.
- 2. The chain. L-BFGS with the gradient by dual numbers when the model carries them, then BOBYQA
-    and Subplex of NLopt without derivatives (Subplex and COBYLA for a single parameter), each
-    from the best point so far, until a solver of another kind finds nothing better (a relative
-    gain below `1e-6`). A solver that fails (the model cannot carry dual numbers, a line search that
-    breaks) is not tried again. Parameters where the model has no value or throws an error of its
+ 2. The chain, of stages of growing order. When the model has derivatives in its parameters
+    (dual numbers, or the implicit derivatives of the bubble and dew points of a fit of pairs), a
+    damped Gauss-Newton on the residuals of the points ([`LevenbergMarquardtStage`](@ref)), Newton
+    ([`NewtonStage`](@ref), order 2) and Chebyshev ([`ChebyshevStage`](@ref), order 3); then BOBYQA
+    and Subplex of NLopt without derivatives (Subplex and COBYLA for a single parameter). Each starts
+    from the best point so far, and the chain goes around until a stage of each other kind has
+    found nothing better than the last stage that lowered the loss (a relative gain below `1e-6`). A
+    stage that fails (the model cannot carry dual numbers, a line search that breaks) is not tried
+    again. Parameters where the model has no value or throws an error of its
     equations (`DomainError`, ...) get a loss higher than any seen, so that a solver goes back.
  3. The probes. Where a point loses its solution the loss has a step, and a local solver stops in
     front of it. Both sides of each parameter are tried at 2 %, 5 % and 10 % of its bounds; a lower
