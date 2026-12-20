@@ -20,7 +20,7 @@ struct RobustSolution
             evaluations::Int,
             status::Symbol,
             message::String,
-        }
+        },
     }
     unsolved_start::Int
     unsolved::Int
