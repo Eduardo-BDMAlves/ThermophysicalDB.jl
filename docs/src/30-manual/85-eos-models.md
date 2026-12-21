@@ -95,6 +95,28 @@ fit_residuals(data, m)       # percent deviation of each point
 
 A heat capacity measured along an isochore states its density, not its pressure (see [`StateTable`](@ref)). An equation of state gives the pressure explicitly at `(ρ, T)`, so such points are not left out: [`fit_data`](@ref) reads the density they state (amount or mass density, molar or specific volume; a mass basis needs a pure fluid) into the `density` of the group, and the model is evaluated at its own pressure there, [`state_pressure`](@ref), which is the same state on the root of the phase of the point. In a fit of the parameters that pressure follows them at every step, and in [`fit_helmholtz`](@ref) the row is written at the stated density directly, so an isochoric heat capacity is an exact linear row. A model without [`takes_states`](@ref) (a [`FunctionModel`](@ref)) still leaves those points out and counts them in `skipped`.
 
+## The automatic fit
+
+[`fit_model`](@ref) fits an equation from its constructor, the names of the components and the submodels, with everything else chosen by the package: the points of exactly those components, every property that the model can calculate (in the units of the package, in groups by property and phase, split into training, validation and test points), the default parameters with their bounds (the own parameters of a pure substance, the pairs of a mixture) and the default solver.
+
+```julia
+using ThermophysicalDB, Clapeyron
+db = database()
+result = fit_model(db, PR, ["ethanol", "water"]; mixing = MHV1Rule, activity = NRTL,
+                   temperature = (280.0, 420.0))
+group_report(result)
+```
+
+The keywords of [`points`](@ref) and [`fit_data`](@ref) filter the points (`temperature`, `property`, `outliers`, ...). Before it fits anything, [`fit_plan`](@ref) shows what would be fitted: the groups of points with their training, validation and test counts, the parameters with their start and bounds, and the solver. [`edit_plan`](@ref) changes the plan (it can drop a property, fix a parameter or set its bounds), and `fit_model(plan)` runs it:
+
+```julia
+plan = fit_plan(db, PR, ["ethanol", "water"]; mixing = MHV1Rule, activity = NRTL)
+plan = edit_plan(plan; drop = "Bubble pressure" => "Gas", fix = :b21)
+result = fit_model(plan)
+```
+
+While it runs, the fit writes its own log ([`FitLog`](@ref)), apart from the log of the database (`audit.log`): a line at the start, one at the end of each stage of the solver (its loss before and after, its iterations, its time and the points without a value) and one at the end, and a bar of the iterations in a terminal. `log = :verbose` adds a line every few iterations, `log = :quiet` silences it, and `FitLog(; file = "fit.log")` also writes the lines to a file, with the time of day.
+
 ## Fitting the parameters of the equation
 
 The model is also a recipe for a fit: `FitProblem(data, model, parameters)` takes the [`ClapeyronModel`](@ref), the data of [`fit_data`](@ref) and the parameters to fit, and the equation is rebuilt with the parameters of every step of the search. The parameters of the equation are named as Clapeyron names them (`segment`, `sigma`, `epsilon`, `epsilon_assoc`, `bondvol` for PC-SAFT; `lambda_a`, `lambda_r` for SAFT-VR Mie; `c1` and `a`, `b` for CPA; `Tc`, `Pc` for the cubic equations, whose `a` and `b` are recomputed; and, set by this package because Clapeyron's estimation cannot reach a submodel, `acentricfactor` (alpha function) and `Vc` (the critical volume of a Peneloux translation), see [`default_parameters`](@ref)).

@@ -661,3 +661,24 @@ end
     @test g[1] ≈ (f(θ .+ h) - f(θ .- h)) / 2h rtol = 1e-4
     @test f(θ) == ForwardDiff.value(f([ForwardDiff.Dual(0.05, 1.0)][1:1]))
 end
+
+@testitem "fit_model of a mixture from the constructor of the equation" tags = [:clapeyron] setup =
+    [MixtureData] begin
+    db = mixture_database(pr(0.1))
+    plan = fit_plan(
+        db,
+        PR,
+        COMPONENTS;
+        userlocations = merge(CRITICAL, (; k = [0 0.0; 0.0 0])),
+        component_keys = [CO2, CH4],
+        property = ["Vapor or sublimation pressure"],
+        split = nothing,
+    )
+    @test keys(plan.parameters) == (:k12,)
+    @test plan.options.penalty == 100.0
+    @test sort(unique(g.phase for g in plan.data.groups)) == ["Gas", "Liquid"]
+    io = IOBuffer()
+    result = fit_model(plan; log = FitLog(; io))
+    @test result.parameters.k12 ≈ 0.1 atol = 1e-6
+    @test occursin("fit: Success", String(take!(io)))
+end

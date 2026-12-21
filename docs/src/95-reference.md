@@ -374,6 +374,12 @@ fit_pairs
 search_problem
 RobustSolution
 SolverChain
+FitPlan
+fit_plan
+edit_plan
+fit_problem
+fit_model
+FitLog
 ChainStage
 LevenbergMarquardtStage
 NewtonStage

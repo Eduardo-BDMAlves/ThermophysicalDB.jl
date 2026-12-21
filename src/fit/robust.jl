@@ -249,9 +249,29 @@ mutable struct RobustSearch{G<:GuardedLoss}
     stopped::Bool                       # by the caller
     # the points without a value at the best point (-1: not known)
     lost::Int
+    const log::Union{Nothing,FitLog}
 end
 
 remaining(s::RobustSearch) = s.maxiters - s.recorder.monitor.iterations
+
+# A row of the stages, in the log as well.
+function push_stage!(s::RobustSearch, row)
+    push!(s.stages, row)
+    log_stage_end!(s.log, row)
+    return s.stages
+end
+
+# The bar of the log follows the iterations of a search; the inner search of the start has its
+# own count, so it only names its stage.
+function follow_log!(s::RobustSearch, user)
+    log = s.log
+    log === nothing && return user
+    monitor_of() = s.recorder.monitor
+    return (state, l) -> begin
+        log_iteration!(log, monitor_of().iterations, s.loss.best)
+        user === nothing ? false : user(state, l)
+    end
+end
 
 # Whether the fit must end now, whatever the stages that are left.
 finished(s::RobustSearch) =
@@ -273,6 +293,7 @@ function run_stage!(
     upper = s.upper,
 )
     g, r = s.loss, s.recorder
+    log_stage_start!(s.log, stage_name(stage))
     before, θ_before = g.best, copy(g.θ)
     s.lost < 0 && (s.lost = unsolved_points(g.problem, g.θ, g.subset))
     counted = r.monitor.iterations
@@ -303,8 +324,8 @@ function run_stage!(
             s.lost = lost
         end
     end
-    push!(
-        s.stages,
+    push_stage!(
+        s,
         (;
             method = stage_name(stage),
             before,
@@ -354,8 +375,8 @@ function run_candidates!(s::RobustSearch, method::Symbol, candidates)
     end
     s.lost = -1
     improved = improves(before, g.best)
-    push!(
-        s.stages,
+    push_stage!(
+        s,
         (;
             method,
             before,
@@ -394,8 +415,8 @@ function run_probes!(s::RobustSearch, lo, hi)
     sort!(better; by = first)
     k = findfirst(c -> unsolved_points(g.problem, c[2], g.subset) <= lost, better)
     k === nothing || (note!(g, better[k][2], better[k][1]); s.lost = -1)
-    push!(
-        s.stages,
+    push_stage!(
+        s,
         (;
             method = :probes,
             before,
@@ -496,16 +517,20 @@ function start_from!(
         empty(s.stages),
         false,
         -1,
+        s.log,
     )
+    search.recorder.user = follow_log!(search, nothing)
+    s.log === nothing || (s.log.inner = true)
     inner(θ0 ./ g.scale)
     run_grid!(search, lo, hi, θ0, grid)
     run_stage!(search, first(search.chain))
+    s.log === nothing || (s.log.inner = false)
     before = g.best
     g(inner.θ ./ g.scale)
     s.lost = -1
     evaluations = inner.evaluations
-    push!(
-        s.stages,
+    push_stage!(
+        s,
         (;
             method = :search,
             before,
@@ -530,6 +555,7 @@ function robust_fit(
     keep_best::Symbol = :final,
     patience::Union{Nothing,Integer} = nothing,
     callback = nothing,
+    log = nothing,
     chain::SolverChain = SolverChain(),
     global_search::Symbol = chain.global_search,
     grid::Integer = chain.grid,
@@ -583,15 +609,18 @@ function robust_fit(
         empty(eltype(fieldtype(RobustSolution, :stages))[]),
         false,
         -1,
+        fit_log(log),
     )
     callback === nothing || (
         recorder.user =
             (state, l) -> callback(state, l) === true && (search.stopped = true)
     )
+    recorder.user = follow_log!(search, recorder.user)
 
     # A mistake in the model or in the data shows here, where it is not taken as a failure of a solver.
     guarded(θ0 ./ s)
     lost_start = unsolved_points(problem, θ0, subset)
+    log_start!(search.log, problem, Int(maxiters), lost_start)
     in_trouble(lost) = lost > ROBUST_UNSOLVED * npoints(problem.data, subset)
     if quick !== nothing
         start_from!(search, quick, θ0, lo, hi, Int(grid), min(Int(maxiters), 200))
@@ -639,6 +668,7 @@ function robust_fit(
         search.stopped ? :Terminated :
         monitor.stop === :validation ? :EarlyStopped :
         confirmed ? :Success : remaining(search) <= 0 ? :MaxIters : :Stalled
+    log_finish!(search.log, retcode, objective(problem, θ; subset), lost)
     return FitResult(
         problem,
         θ,

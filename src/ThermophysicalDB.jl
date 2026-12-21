@@ -38,6 +38,7 @@ using OptimizationNLopt: NLopt
 using OptimizationOptimJL: OptimizationOptimJL
 using Preferences: Preferences
 using PrettyTables: PrettyTables
+using ProgressMeter: ProgressMeter
 using SHA: SHA
 using SpecialFunctions: SpecialFunctions
 using TOML: TOML
@@ -166,11 +167,13 @@ include("fit/control.jl")
 include("fit/problem.jl")
 include("fit/balance.jl")
 include("fit/optimization.jl")
+include("fit/log.jl")
 include("fit/chain.jl")
 include("fit/robust.jl")
 include("fit/least_squares.jl")
 include("fit/compare.jl")
 include("fit/report.jl")
+include("fit/plan.jl")
 include("fit/function.jl")
 include("fit/options.jl")
 include("fit/statistics.jl")
@@ -198,6 +201,12 @@ export AbstractLoss,
     parameter_catalogue,
     RobustSolution,
     SolverChain,
+    FitLog,
+    FitPlan,
+    fit_plan,
+    edit_plan,
+    fit_problem,
+    fit_model,
     ChainStage,
     LevenbergMarquardtStage,
     NewtonStage,

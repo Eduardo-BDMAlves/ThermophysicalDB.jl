@@ -388,6 +388,7 @@ function SciMLBase.__solve(
         empty(eltype(fieldtype(RobustSolution, :stages))[]),
         false,
         -1,
+        nothing,
     )
     callback === nothing || (
         recorder.user =
