@@ -22,7 +22,8 @@ const SATURATION_TARGETS = Dict{String,NTuple{2,String}}(
 
 mixture_supports(property::AbstractString) =
     haskey(get(ThermophysicalDB.PROPERTY_REGISTRY, MIXTURE, ()), property) ||
-    haskey(SATURATION_TARGETS, property)
+    haskey(SATURATION_TARGETS, property) ||
+    property == "Mole fraction"
 
 function ThermophysicalDB.mixture_property(
     m::ClapeyronModel,
@@ -39,9 +40,10 @@ function ThermophysicalDB.mixture_property(
 end
 
 # The conditions of a property of a mixture: those of its function, with the composition as one
-# mole fraction per component.
+# mole fraction per component (a flash has none).
 function mixture_args(m::ClapeyronModel, property::AbstractString)
     spec = property_spec(MIXTURE, property)
+    last(spec.args) === :composition || return spec.args
     n = length(m.components)
     return (
         Base.front(spec.args)...,
@@ -56,6 +58,17 @@ function mixture_evaluate(
     phase::AbstractString = "",
 )
     spec = property_spec(MIXTURE, property)
+    if is_composition(spec.f)
+        out = Vector{Float64}(undef, 1)
+        composition_evaluate!(
+            out,
+            m,
+            spec.f,
+            map(a -> [a], args);
+            phase = spec.phased ? something(clapeyron_phase(phase), :unknown) : :stable,
+        )
+        return out[1]
+    end
     n = length(m.components)
     length(args) == length(spec.args) - 1 + n || throw(
         DimensionMismatch(
@@ -77,6 +90,11 @@ function mixture_evaluate!(
 )
     spec = property_spec(MIXTURE, property)
     n = length(out)
+    if is_composition(spec.f)
+        ph = spec.phased ? clapeyron_phase(phase) : :stable
+        ph === nothing && return fill!(out, NaN)
+        return composition_evaluate!(out, m, spec.f, args; guess, phase = ph)
+    end
     all(c -> length(c) == n, args) || throw(
         DimensionMismatch(
             "the conditions have $(join(map(length, args), ", ")) values and the output has $n",
@@ -88,11 +106,21 @@ function mixture_evaluate!(
         return out
     end
     nc = length(m.components)
+    guess === nothing ||
+        length(guess) == n ||
+        throw(
+            DimensionMismatch(
+                "the guesses have $(length(guess)) values and the output has $n",
+            ),
+        )
+    # the bubble and dew points of a fit keep their states, for the compositions of the same points
+    states = model_states(m)
+    states !== nothing &&
+        is_saturation(spec.f) &&
+        vle_mode(m) === :solve &&
+        return saturation_loop!(out, spec.f, m.model, args, nc, guess, states)
     (guess === nothing || !takes_guess(spec.f)) &&
         return mixture_loop!(out, spec.f, m.model, spec.phased, ph, args, nc)
-    length(guess) == n || throw(
-        DimensionMismatch("the guesses have $(length(guess)) values and the output has $n"),
-    )
     # the bubble and dew points of a fit, from the fugacities at the measured state
     vle_mode(m) === :measured &&
         is_saturation(spec.f) &&
@@ -161,8 +189,10 @@ end
 # method started from it, which found every such point of methane + ethane with Peng-Robinson and
 # PC-SAFT; then from the estimate that the fugacities at the measured state give (`estimate`), which
 # is closer to the point of the model when the parameters are far from the data; then the default
-# method from its own start; then the fugacity method.
-function saturation(
+# method from its own start; then the fugacity method. The result is the whole state of the point
+# (the pressure or the temperature, the volumes of the two phases and the composition of the other
+# phase), or `nothing`.
+function saturation_state(
     solve::F,
     estimate::E,
     method::M,
@@ -177,32 +207,36 @@ function saturation(
         # a start is a number, also in a fit with dual numbers (where the estimate is one)
         from(start) =
             method(; NamedTuple{(key,)}((Float64(Clapeyron.primalval(start)),))...)
-        value = solve_or_nan(solve, model, x, z, from(guess))
-        isfinite(value) && return value
+        state = state_or_nothing(solve, model, x, z, from(guess))
+        state === nothing || return state
         start = estimate_or_nan(estimate, model, x, z, guess)
         if isfinite(start) && start > 0
-            value = solve_or_nan(solve, model, x, z, from(start))
-            isfinite(value) && return value
+            state = state_or_nothing(solve, model, x, z, from(start))
+            state === nothing || return state
         end
-        value = solve_or_nan(solve, model, x, z, method())
+        state = state_or_nothing(solve, model, x, z, method())
     else
-        value = solve_or_nan(solve, model, x, z)
+        state = state_or_nothing(solve, model, x, z)
     end
-    isfinite(value) && return value
-    return first(solve(model, x, z, fallback))
+    state === nothing || return state
+    state = solve(model, x, z, fallback)
+    return isfinite(first(state)) ? state : nothing
 end
+
+state_value(state) = state === nothing ? NaN : first(state)
 
 # The iterations of each try at a bubble or a dew point in a fit. Clapeyron allows 1000, which a
 # point that the model does not have spends in full (80 ms): for carbon dioxide + methane with
 # Peng-Robinson 20 of them already find every point that 1000 find.
 const FIT_ITERATIONS = 100
 
-function solve_or_nan(solve::F, model, x, z, method...) where {F}
+function state_or_nothing(solve::F, model, x, z, method...) where {F}
     return try
-        first(solve(model, x, z, method...))
+        state = solve(model, x, z, method...)
+        isfinite(first(state)) ? state : nothing
     catch err
         numerical_failure(err) || rethrow()
-        NaN
+        nothing
     end
 end
 
@@ -215,7 +249,9 @@ function estimate_or_nan(estimate::E, model, x, z, guess) where {E}
     end
 end
 
-bubble_pressure(model, T, z; guess::Real = NaN) = saturation(
+bubble_pressure(model, T, z; guess::Real = NaN) =
+    state_value(saturation_state(bubble_pressure, model, T, z, guess))
+saturation_state(::typeof(bubble_pressure), model, T, z, guess::Real) = saturation_state(
     Clapeyron.bubble_pressure,
     measured_bubble_pressure,
     (; start...) ->
@@ -227,7 +263,9 @@ bubble_pressure(model, T, z; guess::Real = NaN) = saturation(
     guess,
     Clapeyron.FugBubblePressure(),
 )
-dew_pressure(model, T, z; guess::Real = NaN) = saturation(
+dew_pressure(model, T, z; guess::Real = NaN) =
+    state_value(saturation_state(dew_pressure, model, T, z, guess))
+saturation_state(::typeof(dew_pressure), model, T, z, guess::Real) = saturation_state(
     Clapeyron.dew_pressure,
     measured_dew_pressure,
     (; start...) ->
@@ -239,7 +277,9 @@ dew_pressure(model, T, z; guess::Real = NaN) = saturation(
     guess,
     Clapeyron.FugDewPressure(),
 )
-bubble_temperature(model, p, z; guess::Real = NaN) = saturation(
+bubble_temperature(model, p, z; guess::Real = NaN) =
+    state_value(saturation_state(bubble_temperature, model, p, z, guess))
+saturation_state(::typeof(bubble_temperature), model, p, z, guess::Real) = saturation_state(
     Clapeyron.bubble_temperature,
     measured_bubble_temperature,
     (; start...) ->
@@ -251,7 +291,9 @@ bubble_temperature(model, p, z; guess::Real = NaN) = saturation(
     guess,
     Clapeyron.FugBubbleTemperature(),
 )
-dew_temperature(model, p, z; guess::Real = NaN) = saturation(
+dew_temperature(model, p, z; guess::Real = NaN) =
+    state_value(saturation_state(dew_temperature, model, p, z, guess))
+saturation_state(::typeof(dew_temperature), model, p, z, guess::Real) = saturation_state(
     Clapeyron.dew_temperature,
     measured_dew_temperature,
     (; start...) ->
@@ -746,11 +788,12 @@ function mixture_model(r::ClapeyronRecipe, θ::AbstractVector)
         set_pairs!(model, r.pairs, order[k:stop], θ)
         k = stop + 1
     end
+    # a fresh model has no solved states yet
     return ClapeyronModel(
         model,
         template.constructor,
         template.components,
-        template.options,
+        merge(template.options, (; states = States())),
     )
 end
 

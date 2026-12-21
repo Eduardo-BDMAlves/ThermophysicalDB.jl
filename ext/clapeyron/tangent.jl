@@ -116,9 +116,12 @@ function tangent_evaluate!(
         # the differences start where the value started: from the measured value, as in the fit
         start = guess === nothing ? v : Float64(guess[i])
         solved =
-            !marked[i] &&
-            is_saturation(spec.f) &&
-            saturation_derivatives!(d, spec.f, m.model, t, point, nc, v)
+            !marked[i] && (
+                is_saturation(spec.f) ?
+                saturation_derivatives!(d, spec.f, m.model, t, point, nc, v) :
+                is_composition(spec.f) &&
+                composition_derivatives!(d, spec.f, primal, t, point, nc, ph)
+            )
         solved || difference_derivatives!(
             d,
             f,
@@ -145,29 +148,47 @@ function difference_derivatives!(
     nc,
     start,
 ) where {F}
-    takes =
-        takes_guess(f) || f in (
-            measured_bubble_pressure,
-            measured_dew_pressure,
-            measured_bubble_temperature,
-            measured_dew_temperature,
-        )
-    value(model) =
-        try
-            Float64(mixture_point(f, model, phased, ph, point, nc, takes ? start : NaN))
-        catch err
-            numerical_failure(err) ? NaN : rethrow()
-        end
+    from = takes_start(f) ? start : NaN
     for j in eachindex(d)
-        d[j] = (value(t.plus[j]) - value(t.minus[j])) / (2 * t.step[j])
+        d[j] =
+            (
+                difference_value(f, t.plus[j], phased, ph, point, nc, from) -
+                difference_value(f, t.minus[j], phased, ph, point, nc, from)
+            ) / (2 * t.step[j])
     end
     return d
+end
+
+takes_start(f) =
+    takes_guess(f) || f in (
+        measured_bubble_pressure,
+        measured_dew_pressure,
+        measured_bubble_temperature,
+        measured_dew_temperature,
+    )
+takes_start(::FlashComposition) = true
+
+# The value of one point for a model a step away in a parameter (`NaN` where it has none).
+function difference_value(f::F, model, phased, ph, point, nc, start) where {F}
+    return try
+        Float64(mixture_point(f, model, phased, ph, point, nc, start))
+    catch err
+        numerical_failure(err) ? NaN : rethrow()
+    end
+end
+
+function difference_value(f::FlashComposition, model, phased, ph, point, nc, start)
+    return try
+        Float64(f(model, point...; phase = ph, guess = start))
+    catch err
+        numerical_failure(err) ? NaN : rethrow()
+    end
 end
 
 # The derivatives of a bubble or a dew point by the implicit function theorem; `false` when the
 # point cannot be taken that way (a component that is absent, a state that the solver does not
 # find again), and the caller goes by differences.
-function saturation_derivatives!(d, f, model, t::Tangents, point, nc, v)
+function saturation_derivatives!(d, f, model, t::Tangents, point, nc, v; output::Int = 0)
     bubble = f === bubble_pressure || f === bubble_temperature
     at_temperature = f === bubble_pressure || f === dew_pressure
     x = point[1]
@@ -204,7 +225,69 @@ function saturation_derivatives!(d, f, model, t::Tangents, point, nc, v)
         return false
     end
     all(isfinite, du) || return false
-    d .= s .* view(du, 1, :)       # u[1] is the logarithm of the pressure or the temperature
+    # u[1] is the logarithm of the pressure or the temperature, u[1+k] the mole fraction of k
+    output == 0 ? (d .= s .* view(du, 1, :)) : (d .= view(du, 1 + output, :))
+    return true
+end
+
+# The derivatives of the composition of a phase in equilibrium, from the state that the model of
+# the values solved (`primal`, whose states hold it): the implicit function theorem on the bubble
+# or dew point, or on the flash. `false` when the state is not there.
+function composition_derivatives!(
+    d,
+    f::PhaseComposition,
+    primal,
+    t::Tangents,
+    point,
+    nc,
+    ph,
+)
+    states = model_states(primal)
+    states === nothing && return false
+    x, k = point[1], Int(point[2])
+    z = [Float64(point[2+j]) for j = 1:nc]
+    state = get(states, saturation_key(f.saturation, x, z), nothing)
+    state === nothing && return false
+    return saturation_derivatives!(
+        d,
+        f.saturation,
+        primal.model,
+        t,
+        (x, z...),
+        nc,
+        Float64(first(state));
+        output = k,
+    )
+end
+
+function composition_derivatives!(d, ::FlashComposition, primal, t::Tangents, point, nc, ph)
+    states = model_states(primal)
+    states === nothing && return false
+    T, p, k = Float64(point[1]), Float64(point[2]), Int(point[3])
+    state = get(states, flash_key(T, p), nothing)
+    state === nothing && return false
+    u = [Float64(state[1][1]), Float64(state[2][1])]
+    J = try
+        ForwardDiff.jacobian(v -> flash_residual(primal.model, v, T, p), u)
+    catch err
+        numerical_failure(err) || rethrow()
+        return false
+    end
+    dF = similar(u, 2, length(d))
+    for j in eachindex(d)
+        dF[:, j] .=
+            (flash_residual(t.plus[j], u, T, p) .- flash_residual(t.minus[j], u, T, p)) ./
+            (2 * t.step[j])
+    end
+    du = try
+        -(J \ dF)
+    catch err
+        err isa SingularException || rethrow()
+        return false
+    end
+    all(isfinite, du) || return false
+    # the first component of the phase, and the other one with the opposite sign
+    d .= (k == 1 ? 1 : -1) .* view(du, ph === :liquid ? 1 : 2, :)
     return true
 end
 

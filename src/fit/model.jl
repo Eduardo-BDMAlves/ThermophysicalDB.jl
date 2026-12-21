@@ -84,6 +84,36 @@ default is `property`.
 mixture_property(::AbstractModel, property::AbstractString, ::AbstractString) =
     String(property)
 
+"""
+    mixture_property(model, property, composition_phase, phase, has_temperature, has_pressure)
+        -> Union{Nothing,String}
+
+[`mixture_property`](@ref) of a point whose own phase is `phase` (the phase of the value) and
+whose temperature or pressure may be what was measured (`has_temperature`, `has_pressure`: whether
+the point gives them as conditions). A mole fraction in the vapor of a point that gives the
+temperature and the liquid is the vapor of a bubble point at that temperature; one at a given
+temperature and pressure is the composition of a phase of a flash. The default is the method of
+three arguments.
+"""
+mixture_property(
+    model::AbstractModel,
+    property::AbstractString,
+    composition_phase::AbstractString,
+    ::AbstractString,
+    ::Bool,
+    ::Bool,
+) = mixture_property(model, property, composition_phase)
+
+"""
+    group_rank(model, property) -> Int
+
+The order in which a fit evaluates the groups of `property`: those of a lower rank first. A model
+whose values of one property come from the states solved for another (the composition of the
+vapor of a bubble point, from the bubble point that a temperature of the same experiment solves)
+ranks the first one higher, so that the states are there when it is evaluated. `0` by default.
+"""
+group_rank(::AbstractModel, ::AbstractString) = 0
+
 # The condition that holds the mole fraction of the component `k` of a model of a mixture.
 composition_arg(k::Integer) = Symbol(:z, k)
 

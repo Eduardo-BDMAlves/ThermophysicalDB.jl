@@ -422,11 +422,13 @@ function fit_data(
     mixture && check_mixture_columns(d)
     # The mole fractions of the components of a model of a mixture, in its order, and the
     # property of the model that each point measures (see `mixture_property`).
-    amounts, fitted = if mixture
+    amounts, fitted, component_column = if mixture
         keys_ = model_compound_keys(components::Vector{String}, component_keys)
-        mixture_amounts(d, keys_), mixture_properties(d, model)
+        mixture_amounts(d, keys_),
+        mixture_properties(d, model),
+        property_components(d, keys_)
     else
-        nothing, nothing
+        nothing, nothing, nothing
     end
     density_column =
         states === false ? nothing : state_density(d, Float64(state_molar_mass(model)))
@@ -473,6 +475,7 @@ function fit_data(
     end
     conditions = Dict{Symbol,Vector{Float64}}()
     condition(name) = get!(conditions, name) do
+        mixture && name === :component && return component_column
         mixture && is_composition_arg(name) ? composition_column(amounts, name) :
         conditions_si(d, name)
     end
@@ -525,6 +528,9 @@ function fit_data(
         end
     end
     isempty(entries) && throw(ArgumentError("there are no points to fit"))
+    # the groups whose values come from the states that other groups solve go after them
+    sort!(entries; by = e -> group_rank(model, e[1]), alg = Base.Sort.MergeSort)
+    link = mixture ? equilibrium_links(d, entries, reference_of) : nothing
     shares = if split === nothing
         (1.0, 0.0, 0.0)
     else
@@ -549,9 +555,8 @@ function fit_data(
         end
         subset_of = split_by_reference(sizes, reference_keys, shares, seed)
     end
-    groups = FitGroup[]
-    for (name, phase, args, rows) in entries
-        subsets = if split === nothing
+    all_subsets = map(entries) do (name, phase, args, rows)
+        if split === nothing
             fill(0x01, length(rows))
         elseif split_by === :reference
             [subset_of[reference_of[i]] for i in rows]
@@ -570,6 +575,12 @@ function fit_data(
                 out
             end
         end
+    end
+    # the values of one experiment are in the same subset: the one of its first group
+    link === nothing || split === nothing || same_subsets!(all_subsets, entries, link)
+    groups = FitGroup[]
+    for (e, (name, phase, args, rows)) in enumerate(entries)
+        subsets = all_subsets[e]
         order = sortperm(subsets; alg = Base.Sort.MergeSort)
         rows = rows[order]
         counts = [count(==(UInt8(k)), subsets) for k = 1:3]
@@ -593,6 +604,7 @@ function fit_data(
         else
             Float64[]
         end
+        link === nothing || (point_weights = shared_weights(point_weights, rows, link))
         push!(
             groups,
             FitGroup(
@@ -616,6 +628,37 @@ function fit_data(
 end
 
 positive_finite(x) = isfinite(x) && x > 0
+
+# The subset of each value of an experiment of several values is the one of its value in the first
+# group (in the order of `entries`).
+function same_subsets!(all_subsets, entries, link)
+    chosen = Dict{Int32,UInt8}()
+    for (e, (_, _, _, rows)) in enumerate(entries)
+        subsets = all_subsets[e]
+        for (k, i) in enumerate(rows)
+            l = link[i]
+            l == 0 && continue
+            subsets[k] = get!(chosen, l, subsets[k])
+        end
+    end
+    return all_subsets
+end
+
+# The weights of the points of a group (empty when they count the same) when the values of one
+# experiment share its weight: each of the `m` values of an experiment counts `1/m`.
+function shared_weights(weights, rows, link)
+    any(i -> link[i] != 0, rows) || return weights
+    counts = Dict{Int32,Int}()
+    for l in link
+        l == 0 || (counts[l] = get(counts, l, 0) + 1)
+    end
+    out = isempty(weights) ? ones(length(rows)) : copy(weights)
+    for (k, i) in enumerate(rows)
+        l = link[i]
+        l == 0 || (out[k] /= counts[l])
+    end
+    return out
+end
 
 # ---- mixtures ----------------------------------------------------------------------------
 
@@ -713,6 +756,44 @@ function mixture_amounts(d::PlotData, keys_::AbstractVector{<:AbstractString})
     return out
 end
 
+# The component of the model that the property of each point refers to (the mole fraction of a
+# component in a phase), as its position in the model; `NaN` for a property of the whole system.
+function property_components(d::PlotData, keys_::AbstractVector{<:AbstractString})
+    t = parent(d.table)
+    :property_compound in keys(t) || return fill(NaN, length(column(d, :property)))
+    position = Dict{String,Int}(k => i for (i, k) in enumerate(keys_))
+    return [Float64(get(position, c, 0)) for c in t.property_compound]
+end
+
+# The experiment of each point of a bubble or a dew point or of a flash, as a number: the values
+# that one experiment measured together (the temperature of a bubble point and the composition of
+# its vapor) have the same reference, the same conditions and the same composition, and in the
+# archive each is a point of its own. `0` for a point that no other point of `entries` shares.
+function equilibrium_links(d::PlotData, entries, reference_of)
+    t = parent(d.table)
+    T, p = column(d, :temperature), column(d, :pressure)
+    x = (t.x1, t.x2, t.x3)
+    key(i) = (reference_of[i], T[i], p[i], x[1][i], x[2][i], x[3][i])
+    owners = Dict{Tuple{Int32,Float64,Float64,Float64,Float64,Float64},Vector{Int}}()
+    for (e, (target, _, _, rows)) in enumerate(entries)
+        is_fluid_saturation(target) || continue
+        for i in rows
+            push!(get!(owners, key(i), Int[]), e)
+        end
+    end
+    link = zeros(Int32, length(T))
+    number = Dict{Tuple{Int32,Float64,Float64,Float64,Float64,Float64},Int32}()
+    for (target, _, _, rows) in entries
+        is_fluid_saturation(target) || continue
+        for i in rows
+            k = key(i)
+            length(unique(owners[k])) > 1 || continue
+            link[i] = get!(number, k, Int32(length(number) + 1))
+        end
+    end
+    return link
+end
+
 # The column of the condition `:zk` of a mixture.
 function composition_column(amounts, name::Symbol)
     s = String(name)
@@ -739,9 +820,11 @@ is_solid_phase(phase::AbstractString) =
 has_solid_phase(phases::AbstractString) =
     any(p -> is_solid_phase(strip(p)), eachsplit(phases, ';'))
 
-# A bubble or a dew point: an equilibrium of a liquid and a vapor only.
+# A bubble or a dew point, or the phases of a flash: an equilibrium of a liquid and a vapor only.
 is_fluid_saturation(property::AbstractString) =
-    startswith(property, "Bubble ") || startswith(property, "Dew ")
+    startswith(property, "Bubble ") ||
+    startswith(property, "Dew ") ||
+    startswith(property, "Equilibrium ")
 
 # The property of the model that each point measures (`""` when it cannot place the point): the
 # phase of the composition is the one of the first component whose phase the source gives, and
@@ -751,14 +834,19 @@ is_fluid_saturation(property::AbstractString) =
 function mixture_properties(d::PlotData, model)
     t = parent(d.table)
     property, phase = column(d, :property), column(d, :phase)
+    temperature, pressure = column(d, :temperature), column(d, :pressure)
     xphase = (t.xphase1, t.xphase2, t.xphase3)
     system_phases = :phases in keys(t) ? t.phases : nothing
-    memo = Dict{Tuple{String,String},String}()
+    memo = Dict{Tuple{String,String,String,Bool,Bool},String}()
     return map(eachindex(property)) do i
         j = findfirst(c -> !isempty(c[i]), xphase)
         where_ = j === nothing ? phase[i] : xphase[j][i]
-        target = get!(memo, (property[i], where_)) do
-            something(mixture_property(model, property[i], where_), "")
+        known_T, known_p = isfinite(temperature[i]), isfinite(pressure[i])
+        target = get!(memo, (property[i], where_, phase[i], known_T, known_p)) do
+            something(
+                mixture_property(model, property[i], where_, phase[i], known_T, known_p),
+                "",
+            )
         end
         solid = system_phases !== nothing && has_solid_phase(system_phases[i])
         return solid && is_fluid_saturation(target) ? "" : target

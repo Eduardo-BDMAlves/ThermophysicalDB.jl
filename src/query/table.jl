@@ -65,7 +65,9 @@ are those of [`convert_composition`](@ref), `NaN` marks a point that could not b
 `""` past the last one), `xphase1`, `xphase2`, `xphase3` (the phase in which the source gives
 the amount of each component, such as `"Liquid"` for the liquid of a bubble point; `""` when it
 does not say), `property_component` (the component that the property refers to, such as the
-one of a mole fraction in a phase; `""` for the whole system) and `phases` (the phases that
+one of a mole fraction in a phase; `""` for the whole system), `property_compound` (its identity,
+as in `compound1..3`; `""` for the whole system, or when the name matches none of the
+compounds of the system) and `phases` (the phases that
 coexist in the system of the point, as the source lists them, joined by `"; "`, such as
 `"Gas; Crystal"` for the frost point of a gas mixture; `""` when it does not say).
 
@@ -383,6 +385,7 @@ function mixture_columns(ds::Dataset, rows::AbstractVector{<:Integer})
     compound = ntuple(_ -> Vector{String}(undef, n), MAX_COMPONENTS)
     xphase = ntuple(_ -> Vector{String}(undef, n), MAX_COMPONENTS)
     property_component = Vector{String}(undef, n)
+    property_compound = Vector{String}(undef, n)
     phases = Vector{String}(undef, n)
     for (i, r) in enumerate(rows)
         e = m.experiment[r]
@@ -395,6 +398,7 @@ function mixture_columns(ds::Dataset, rows::AbstractVector{<:Integer})
             xphase[j][i] = inside ? phase_of[j][e] : ""
         end
         property_component[i] = component_of[r]
+        property_compound[i] = named_compound(ds, e, component_of[r])
     end
     return (;
         compound1 = compound[1],
@@ -404,8 +408,23 @@ function mixture_columns(ds::Dataset, rows::AbstractVector{<:Integer})
         xphase2 = xphase[2],
         xphase3 = xphase[3],
         property_component,
+        property_compound,
         phases,
     )
+end
+
+# The identity of the compound of the system of experiment `e` that `name` (a name of the source,
+# its formula or its InChIKey) is; `""` when it is none of them.
+function named_compound(ds::Dataset, e::Integer, name::AbstractString)
+    isempty(name) && return ""
+    ex, ct = ds.experiments, ds.compounds
+    for j = 1:Int(ex.ncomp[e])
+        c = ex.components[j][e]
+        c == NO_ID && continue
+        (name in ct.names[c] || name == ct.formula[c] || name == ct.inchikey[c]) &&
+            return compound_identity(ct, c)
+    end
+    return ""
 end
 
 # The units of `STATE_QUANTITIES`; the catalog has those of the archive, where no property is

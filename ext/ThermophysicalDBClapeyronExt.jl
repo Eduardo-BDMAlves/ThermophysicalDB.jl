@@ -49,6 +49,7 @@ include("clapeyron/helmholtz_fit.jl")
 include("clapeyron/helmholtz_refine.jl")
 include("clapeyron/helmholtz_saturation.jl")
 include("clapeyron/mixtures.jl")
+include("clapeyron/equilibrium.jl")
 include("clapeyron/catalogue.jl")
 include("clapeyron/tangent.jl")
 include("clapeyron/plan.jl")
@@ -776,6 +777,7 @@ function __init__()
     end
     register_derived_properties!()
     register_mixture_properties!()
+    register_composition_properties!()
     return nothing
 end
 
