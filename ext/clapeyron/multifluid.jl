@@ -146,8 +146,17 @@ function write_mixing_table(path::AbstractString, rows)
         for r in rows
             for (a, b, βv, βT) in
                 ((r.a, r.b, r.beta_v, r.beta_T), (r.b, r.a, inv(r.beta_v), inv(r.beta_T)))
-                fields =
-                    (a, "", b, "", repr(βv), repr(r.gamma_v), repr(βT), repr(r.gamma_T))
+                # the names between quotes: that of 2,3,3,3-tetrafluoroprop-1-ene has commas
+                fields = (
+                    "\"$a\"",
+                    "",
+                    "\"$b\"",
+                    "",
+                    repr(βv),
+                    repr(r.gamma_v),
+                    repr(βT),
+                    repr(r.gamma_T),
+                )
                 println(io, join(fields, ','), ',', r.origin)
             end
         end
@@ -212,9 +221,9 @@ function ThermophysicalDB.ClapeyronModel(
     verbose::Bool = false,
 )
     for name in spec.components
-        occursin(',', name) && throw(
+        occursin(r"[;\"\n]", name) && throw(
             ArgumentError(
-                "a component of a multifluid model has no comma in its name, got $(repr(name))",
+                "a component of a multifluid model has no semicolon, quote or line break in its name, got $(repr(name))",
             ),
         )
     end

@@ -283,7 +283,7 @@ function excess_offset(dg::DepartureGroup, g::FitGroup, i::Int, model)
     f = EXCESS_FUNCTIONS[dg.property]
     return try
         f(model, p, T, z; phase = dg.phase) -
-        Clapeyron.mixing(model, p, T, z, f; phase = dg.phase)
+        mixing_property(model, p, T, z, f; phase = dg.phase)
     catch err
         numerical_failure(err) ? NaN : rethrow()
     end

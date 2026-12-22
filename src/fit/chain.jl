@@ -33,8 +33,8 @@ struct LevenbergMarquardtStage <: ChainStage end
 """
     NewtonStage()
 
-Newton's method on the loss (order 2): the Hessian from central differences of the gradient (by
-dual numbers), damped towards the gradient until the step lowers the loss (a trust region).
+Newton's method on the loss (order 2): the gradient and the Hessian by dual numbers (forward over
+forward), damped towards the gradient until the step lowers the loss (a trust region).
 """
 struct NewtonStage <: ChainStage end
 
@@ -42,9 +42,9 @@ struct NewtonStage <: ChainStage end
     ChebyshevStage()
 
 Chebyshev's method on the loss (order 3): the Newton step `s` corrected by the third derivative,
-`s - H⁻¹ T[s, s] / 2`, with `T[s, s]` from two more gradients along `s`. It costs two gradients more
-than Newton at each iteration and converges faster near the minimum; a step that does not lower the
-loss is replaced by the Newton step.
+`s - H⁻¹ T[s, s] / 2`, with `T[s, s]`, the gradient of the second derivative of the loss along `s`,
+by dual numbers (three levels). It converges faster than Newton near the minimum; a step that does
+not lower the loss is replaced by the Newton step.
 """
 struct ChebyshevStage <: ChainStage end
 
@@ -53,8 +53,8 @@ struct ChebyshevStage <: ChainStage end
 
 An algorithm of Optimization.jl as a stage of a [`SolverChain`](@ref) (`OptimizationOptimJL.LBFGS()`,
 `NLopt.LN_NELDERMEAD()`, ...), or one of the solvers that the package sets up by name: `:lbfgs`,
-`:bobyqa`, `:sbplx`, `:cobyla` (NLopt, without derivatives) and `:global_direct` (DIRECT-L of
-NLopt over the whole box). `name` is the name in [`RobustSolution`](@ref).
+`:bobyqa`, `:sbplx`, `:cobyla` (NLopt, without derivatives), `:nomad` (NOMAD, mesh adaptive direct
+search), `:cmaes` (CMA-ES, with a fixed seed) and `:global_direct` (DIRECT-L of NLopt over the whole box). `name` is the name in [`RobustSolution`](@ref).
 """
 struct SolverStage{A} <: ChainStage
     solver::A
@@ -65,6 +65,20 @@ SolverStage(solver::Symbol; name::Symbol = solver) = SolverStage{Symbol}(solver,
 SolverStage(solver; name::Symbol = Symbol(lowercase(string(nameof(typeof(solver)))))) =
     SolverStage{typeof(solver)}(solver, name)
 
+# A stage that runs only when the ones before it do not confirm their result (`run_chain!`): Newton
+# and Chebyshev in the default chain, whose nested dual numbers take minutes to compile for an equation
+# of state and rarely lower what Levenberg-Marquardt found.
+struct OnDemandStage{S<:ChainStage} <: ChainStage
+    stage::S
+end
+
+is_on_demand(::ChainStage) = false
+is_on_demand(::OnDemandStage) = true
+unwrap_stage(s::ChainStage) = s
+unwrap_stage(s::OnDemandStage) = s.stage
+
+stage_name(s::OnDemandStage) = stage_name(s.stage)
+stage_kind(s::OnDemandStage) = stage_kind(s.stage)
 stage_name(::LevenbergMarquardtStage) = :levenberg_marquardt
 stage_name(::NewtonStage) = :newton
 stage_name(::ChebyshevStage) = :chebyshev
@@ -74,10 +88,17 @@ stage_name(s::SolverStage) = s.name
 stage_kind(::LevenbergMarquardtStage) = :second
 stage_kind(::NewtonStage) = :second
 stage_kind(::ChebyshevStage) = :third
+# NOMAD and CMA-ES are fallbacks: they run when a stage before them fails or leaves points without a
+# value, not to confirm a result (see `run_chain!`).
 stage_kind(s::SolverStage) =
     s.solver isa Symbol ?
-    (s.solver === :lbfgs ? :first : s.solver === :global_direct ? :global : :free) :
-    SciMLBase.requiresgradient(s.solver) ? :first : :free
+    (
+        s.solver === :lbfgs ? :first :
+        s.solver === :global_direct ? :global :
+        s.solver in (:nomad, :cmaes) ? :fallback : :free
+    ) : SciMLBase.requiresgradient(s.solver) ? :first : :free
+
+is_fallback(stage::ChainStage) = stage_kind(stage) === :fallback
 
 # Whether the stage differentiates the loss.
 uses_gradient(::ChainStage) = true
@@ -99,8 +120,13 @@ loses its solution), and the chain runs again from a better probe. A search that
 the start ends with DIRECT over the whole box (`global_search = :auto`; `:always`, `:never`).
 
 Without stages, the chain is the one of the problem: for a model with derivatives
-[`LevenbergMarquardtStage`](@ref), [`NewtonStage`](@ref), [`ChebyshevStage`](@ref), and BOBYQA and
-Subplex of NLopt (COBYLA and Subplex for one parameter); without derivatives only the last two.
+[`LevenbergMarquardtStage`](@ref) and BOBYQA of NLopt, which confirms its result without
+derivatives (with one parameter, [`InterpolatedGaussNewtonStage`](@ref)), and [`NewtonStage`](@ref)
+and [`ChebyshevStage`](@ref) only when they do not confirm each other or Levenberg-Marquardt
+fails; for a model without them (its parameters cannot carry dual numbers)
+[`InterpolatedGaussNewtonStage`](@ref) and BOBYQA. BOBYQA needs two parameters. NOMAD and CMA-ES
+follow as fallbacks, run only when the stages before them fail or do not confirm one another. No
+stage computes finite differences.
 `grid` is the number of values of each parameter in the search of the start of a fit of pairs
 (see [`search_problem`](@ref)).
 """
@@ -134,13 +160,22 @@ SciMLBase.allowsbounds(::SolverChain) = true
 SciMLBase.allowscallback(::SolverChain) = true
 SciMLBase.requiresgradient(::SolverChain) = false
 
-# The stages of a problem: `hint` is the differentiation of its model.
+# The stages of a problem: `hint` is the differentiation of its model. With derivatives,
+# Levenberg-Marquardt and a stage without derivatives to confirm it, and the stages of higher order
+# only when that does not happen; without, the Gauss-Newton search on interpolated
+# residuals and BOBYQA (NLopt; it needs two parameters). Then the fallbacks, each more robust and
+# more expensive than the one before: NOMAD and CMA-ES.
 function default_stages(hint::Symbol, n::Int)
-    free =
-        n >= 2 ? ChainStage[SolverStage(:bobyqa), SolverStage(:sbplx)] :
-        ChainStage[SolverStage(:sbplx), SolverStage(:cobyla)]
-    hint === :forward || return free
-    return ChainStage[LevenbergMarquardtStage(), NewtonStage(), ChebyshevStage(), free...]
+    fallbacks = ChainStage[SolverStage(:nomad), SolverStage(:cmaes)]
+    bobyqa = n >= 2 ? ChainStage[SolverStage(:bobyqa)] : ChainStage[]
+    hint === :forward && return ChainStage[
+        LevenbergMarquardtStage(),
+        (n>=2 ? bobyqa : (InterpolatedGaussNewtonStage(),))...,
+        OnDemandStage(NewtonStage()),
+        OnDemandStage(ChebyshevStage()),
+        fallbacks...,
+    ]
+    return ChainStage[InterpolatedGaussNewtonStage(), bobyqa..., fallbacks...]
 end
 
 chain_stages(c::SolverChain, hint::Symbol, n::Int) =
@@ -154,11 +189,22 @@ struct FunctionTarget{F,P}
     p::P
 end
 
-target_loss(t::FitProblem, θ, subset::Symbol) = objective(t, θ; subset)
+target_loss(t::FitProblem, θ, subset::Symbol) = augmented_objective(t, θ; subset)
 target_loss(t::FunctionTarget, θ, ::Symbol) = t.f(θ, t.p)
 
+# The stages for a function of Optimization.jl, which has no residuals for the Gauss-Newton stages:
+# Newton and Chebyshev lead the default chain.
+function function_stages(stages::Vector{ChainStage})
+    has_residuals(st) = st isa Union{LevenbergMarquardtStage,InterpolatedGaussNewtonStage}
+    kept = filter(!has_residuals, stages)
+    return ChainStage[
+        map(unwrap_stage, filter(is_on_demand, kept));
+        filter(!is_on_demand, kept)
+    ]
+end
+
 # The residuals whose half sum of squares is the loss, or `nothing`.
-target_residuals(t::FitProblem, θ, subset::Symbol) = fit_residuals(t, θ; subset)
+target_residuals(t::FitProblem, θ, subset::Symbol) = augmented_residuals(t, θ; subset)
 target_residuals(::FunctionTarget, θ, ::Symbol) = nothing
 
 """
@@ -208,10 +254,8 @@ residual_value(l::AbstractLoss, v) = sign(v) * sqrt(2 * loss_value(l, v))
 
 # ---- the stages with derivatives ----------------------------------------------------------------
 
-# Iterations of one stage with derivatives, and the step of the differences of the gradient (in the
-# scaled parameters, of size 1) that make the Hessian and the third derivative.
+# Iterations of one stage with derivatives.
 const TAYLOR_ITERATIONS = 50
-const TAYLOR_STEP = 1.0e-4
 
 """
     record_iteration!(search, z, gradient, iteration) -> Bool
@@ -230,17 +274,27 @@ function loss_gradient(g, z)
     return all(isfinite, d) ? d : nothing
 end
 
-# The Hessian from central differences of the gradient, symmetric.
-function loss_hessian(g, z, h::Float64)
-    n = length(z)
-    H = Matrix{Float64}(undef, n, n)
-    for j = 1:n
-        e = [k == j ? h : 0.0 for k = 1:n]
-        gp, gm = loss_gradient(g, z .+ e), loss_gradient(g, z .- e)
-        (gp === nothing || gm === nothing) && return nothing
-        H[:, j] .= (gp .- gm) ./ (2h)
-    end
-    return (H .+ H') ./ 2
+# The gradient and the Hessian of the loss in one pass of dual numbers (forward over forward);
+# `nothing` where they are not numbers. The Hessian is made exactly symmetric.
+function loss_derivatives(g, z::Vector{Float64})
+    result = ForwardDiff.DiffResults.HessianResult(z)
+    result = ForwardDiff.hessian!(result, g, z)
+    gr = copy(ForwardDiff.DiffResults.gradient(result))
+    H = ForwardDiff.DiffResults.hessian(result)
+    (all(isfinite, gr) && all(isfinite, H)) || return nothing
+    return gr, (H .+ H') ./ 2
+end
+
+# The third derivative of the loss contracted twice with `s`, T[s, s] = ∇(sᵀ ∇²L s): the gradient
+# of the second derivative of the loss along `s`, by three levels of dual numbers. `nothing` where
+# it is not a number.
+function loss_third(g, z::Vector{Float64}, s::Vector{Float64})
+    along(x) = ForwardDiff.derivative(
+        a -> ForwardDiff.derivative(b -> g(x .+ (a + b) .* s), zero(a)),
+        zero(eltype(x)),
+    )
+    T = ForwardDiff.gradient(along, z)
+    return all(isfinite, T) ? T : nothing
 end
 
 # Whether the model has a value at the scaled parameters `z` for as many points as at the best point
@@ -270,10 +324,9 @@ function stage_solve!(
     μ = 0.0
     third = st isa ChebyshevStage
     for iteration = 1:min(maxiters, TAYLOR_ITERATIONS)
-        gr = loss_gradient(g, z)
-        gr === nothing && return "the gradient is not a number"
-        H = loss_hessian(g, z, TAYLOR_STEP)
-        H === nothing && return "the Hessian is not a number"
+        derivatives = loss_derivatives(g, z)
+        derivatives === nothing && return "the gradient or the Hessian is not a number"
+        gr, H = derivatives
         size_H = max(maximum(abs, diag(H)), 1.0e-12)
         accepted = false
         for _ = 1:DAMPING_TRIALS
@@ -284,12 +337,8 @@ function stage_solve!(
             end
             newton = -(C \ gr)
             steps = if third
-                # T[s, s] from the gradient on both sides of `z` along the step
-                ε = min(1.0, TAYLOR_STEP / max(norm(newton), 1.0e-12))
-                gp, gm = loss_gradient(g, z .+ ε .* newton),
-                loss_gradient(g, z .- ε .* newton)
-                gp === nothing || gm === nothing ? (newton,) :
-                (newton .- (C \ ((gp .+ gm .- 2 .* gr) ./ ε^2)) ./ 2, newton)
+                T = loss_third(g, z, newton)
+                T === nothing ? (newton,) : (newton .- (C \ T) ./ 2, newton)
             else
                 (newton,)
             end
@@ -382,8 +431,7 @@ function SciMLBase.__solve(
         false,
         :auto,
         recorder,
-        # a function of Optimization.jl has no residuals for Levenberg-Marquardt
-        filter(st -> !(st isa LevenbergMarquardtStage), chain_stages(alg, :forward, n)),
+        function_stages(chain_stages(alg, :forward, n)),
         budget,
         empty(eltype(fieldtype(RobustSolution, :stages))[]),
         false,

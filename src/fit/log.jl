@@ -136,7 +136,7 @@ function log_stage_end!(log, row)
     log === nothing && return nothing
     text = string(
         log.inner ? "    search: " : "  ",
-        rpad(row.method, log.inner ? 12 : 20),
+        rpad(row.method, log.inner ? 12 : 27),
         rpad(row.status, 10),
         short(row.before),
         " -> ",

@@ -31,6 +31,14 @@ function with_pair_of(spec::MultifluidSpec, fitted::MultifluidSpec, a, b)
     return MultifluidSpec(spec.components; base = spec.base, pures = spec.pures, pairs)
 end
 
+# The optimizer of the reducing functions of a binary: with `:auto`, the default one for a pair that has
+# no values, where a departure function alone would have to make up for them, and none for the others.
+function reducing_optimizer(reducing, binary::MultifluidSpec)
+    reducing === :auto || return reducing
+    origin = only(ThermophysicalDB.multifluid_pairs(binary)).origin
+    return origin in (:default, :estimated) ? :robust : nothing
+end
+
 # The two stages of the reducing functions of a binary (see the tutorial of the multifluid fit).
 function fit_reducing(
     source,
@@ -77,7 +85,7 @@ function ThermophysicalDB.fit_multifluid(
     spec::MultifluidSpec;
     properties = ["Vapor or sublimation pressure", "Mass density"],
     pairs = nothing,
-    reducing = nothing,
+    reducing = :auto,
     departure::Bool = true,
     joint::Bool = true,
     estimate::Union{Nothing,Symbol} = :linear,
@@ -125,13 +133,14 @@ function ThermophysicalDB.fit_multifluid(
         verbose && @info "fit_multifluid: $a + $b" points = n
         binary = MultifluidSpec(current, [a, b])
         stages = Any[]
-        if reducing !== nothing
+        optimizer = reducing_optimizer(reducing, binary)
+        if optimizer !== nothing
             binary, stages = fit_reducing(
                 source,
                 sel,
                 binary,
                 vle,
-                reducing,
+                optimizer,
                 data_settings,
                 problem_settings,
                 merge(fit_options, reducing_options),

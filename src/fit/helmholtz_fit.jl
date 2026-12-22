@@ -747,8 +747,8 @@ function refine_helmholtz end
 
 Estimate the coefficients of the residual Helmholtz energy `terms` from `data` (a [`FitData`](@ref) made for
 a `ClapeyronModel` of the fluid) and return the equation as a `SingleFluid` of Clapeyron.jl in
-`fit.fluid`, with the reducing parameters, ideal part and ancillary equations of `template`. The method
-is in the Clapeyron extension (`using Clapeyron`); see there for the keywords.
+`fit.fluid`, with the reducing parameters and ideal part of `template` and ancillary equations fitted to
+its own saturation line ([`helmholtz_template`](@ref) makes the template of a new fluid). The method is in the Clapeyron extension (`using Clapeyron`); see there for the keywords.
 """
 function fit_helmholtz(data, terms, template; kwargs...)
     throw(

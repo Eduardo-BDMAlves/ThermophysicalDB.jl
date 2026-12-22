@@ -198,7 +198,19 @@ struct FitProblem{B,L<:AbstractLoss,S<:ParameterSpace}
     # The balance of the groups (one number for each; empty is 1), set by `fit_parameters` with
     # `balance = :auto`, see `with_balance`.
     balance::Vector{Float64}
+    # The equality constraints with their multipliers (none by default), see `AugmentedLagrangian`.
+    lagrangian::AugmentedLagrangian
 end
+
+FitProblem(
+    data,
+    build,
+    space,
+    loss,
+    deviation,
+    penalty::Float64,
+    balance::Vector{Float64},
+) = FitProblem(data, build, space, loss, deviation, penalty, balance, AugmentedLagrangian())
 
 FitProblem(
     data::FitData,
@@ -292,6 +304,8 @@ struct FitResult{P<:FitProblem,N<:NamedTuple,L<:NamedTuple,M<:AbstractModel,F}
     history::Union{Nothing,FitHistory}
     model::M
     callable::F
+    # what each constraint reached (see `constraint_report`)
+    constraints::Vector{NamedTuple}
 end
 
 function FitResult(
@@ -300,6 +314,7 @@ function FitResult(
     retcode::Symbol,
     solution;
     history::Union{Nothing,FitHistory} = nothing,
+    constraints::Vector = NamedTuple[],
 )
     θ = Vector{Float64}(θ)
     model = build_model(problem, θ)       # built once: `result(p, T)` and `build_model` reuse it
@@ -313,6 +328,7 @@ function FitResult(
         history,
         model,
         default_function(problem, model),
+        convert(Vector{NamedTuple}, constraints),
     )
 end
 
@@ -327,6 +343,7 @@ with_history(r::FitResult, history::Union{Nothing,FitHistory}) = FitResult(
     history,
     r.model,
     r.callable,
+    r.constraints,
 )
 
 """
@@ -540,12 +557,22 @@ It is slower than one solver that works, and finds a result where one solver fai
     with a solver without derivatives, with the bubble and dew points taken from the fugacities at
     the measured state, which costs milliseconds; the best point that this search finds is a
     candidate of the real problem, which decides. When the model has no value for more than
-    2 % of the points at the start, a coarser grid over the bounds looks for a better one.
- 2. The chain, of stages of growing order. When the model has derivatives in its parameters
-    (dual numbers, or the implicit derivatives of the bubble and dew points of a fit of pairs), a
-    damped Gauss-Newton on the residuals of the points ([`LevenbergMarquardtStage`](@ref)), Newton
-    ([`NewtonStage`](@ref), order 2) and Chebyshev ([`ChebyshevStage`](@ref), order 3); then BOBYQA
-    and Subplex of NLopt without derivatives (Subplex and COBYLA for a single parameter). Each starts
+    2 % of the points at the start, a coarser grid over the bounds looks for a better one. The
+    measured state can lead to another basin than the start of the problem, so after the chain
+    from the candidate the chain runs from the start too, and the lower loss stays. When the
+    model carries dual numbers the order is the other: the chain from the start first, and the
+    search only when that chain does not confirm its result or leaves more than 2 % of the points
+    without a value (stage `:from_search`).
+ 2. The chain, of stages of growing order. When the model carries dual numbers (with the implicit
+    derivatives of the bubble and dew points of a fit of pairs), a damped Gauss-Newton on the
+    residuals of the points by automatic differentiation ([`LevenbergMarquardtStage`](@ref)),
+    then BOBYQA of NLopt, which confirms the result without derivatives. Newton
+    ([`NewtonStage`](@ref), order 2) and Chebyshev ([`ChebyshevStage`](@ref), order 3) run only when
+    those two do not confirm each other or the first one fails: their nested dual numbers take
+    minutes to compile for an equation of state. When the model carries no dual numbers, a Gauss-Newton on residuals interpolated from the
+    evaluations ([`InterpolatedGaussNewtonStage`](@ref)) and BOBYQA. BOBYQA needs two parameters.
+    NOMAD and CMA-ES are the fallbacks, run only when those stages fail or do not confirm one
+    another; no stage computes finite differences. Each starts
     from the best point so far, and the chain goes around until a stage of each other kind has
     found nothing better than the last stage that lowered the loss (a relative gain below `1e-6`). A
     stage that fails (the model cannot carry dual numbers, a line search that breaks) is not tried
@@ -642,17 +669,29 @@ function fit_parameters(
 )
     balance in (:none, :auto) ||
         throw(ArgumentError("balance is :none or :auto, got $(repr(balance))"))
-    result = if balance === :none
-        fit_backend(Val(backend), problem; kwargs...)
-    else
+    fit(p) =
+        balance === :none ? fit_backend(Val(backend), p; kwargs...) :
         balanced_fit(
             backend,
-            problem,
+            p,
             balance_ratio_of(balance_ratio),
             Int(balance_rounds),
             Float64(balance_damping);
             kwargs...,
         )
+    result = if isempty(problem.lagrangian)
+        fit(problem)
+    else
+        backend === :optimization || throw(
+            ArgumentError(
+                "a fit with constraints uses the backend :optimization, got $(repr(backend))",
+            ),
+        )
+        # the later rounds go on from the last parameters, with the balance of the first one
+        refit(p, θ) =
+            fit_backend(Val(backend), p; merge(NamedTuple(kwargs), (; initial = θ))...)
+        θ0 = start_values(problem, get(kwargs, :initial, nothing))
+        constrained_fit(fit, refit, problem, θ0, get(kwargs, :subset, :train))
     end
     (warn_bounds && get(kwargs, :bounds, true) !== false) && warn_at_bounds(result)
     return result
@@ -673,7 +712,8 @@ function balanced_fit(backend, problem, ratio, rounds, damping; kwargs...)
         end,
     ) do previous, weights, scales, round
         options = merge(NamedTuple(kwargs), (; initial = previous.θ))
-        next = fit_backend(Val(backend), with_balance(problem, weights); options...)
+        balanced = with_balance(problem, weights)
+        next = refit_in_history_box(backend, balanced, previous, options)
         # read once: a check of `next.history` does not narrow it
         history, latest = previous.history, next.history
         joined =
@@ -686,6 +726,79 @@ function balanced_fit(backend, problem, ratio, rounds, damping; kwargs...)
             )
         return with_history(next, joined)
     end
+end
+
+# A round of the balance in the box of the parameters that the last two rounds found good (see
+# `history_box`): the fit again from the last parameters, with the bounds of that box. When the
+# result ends at a side of the box that is not a bound of the problem, the box was too tight, and
+# the fit goes on from there with the bounds of the problem. The result is that of the problem.
+function refit_in_history_box(backend, balanced::FitProblem, previous::FitResult, options)
+    lower, upper = free_lower(balanced.space), free_upper(balanced.space)
+    # the backend :least_squares has no bounds
+    box =
+        previous.history === nothing ||
+        get(options, :bounds, true) === false ||
+        backend === :least_squares ? nothing :
+        history_box(previous.history, previous.θ, lower, upper)
+    box === nothing && return fit_backend(Val(backend), balanced; options...)
+    narrowed = with_bounds(balanced, box...)
+    next = fit_backend(Val(backend), narrowed; options...)
+    if at_inner_side(next.θ, box..., lower, upper)
+        again = fit_backend(Val(backend), balanced; merge(options, (; initial = next.θ))...)
+        # read once: a check of `next.history` does not narrow it
+        first_part, second_part = next.history, again.history
+        history =
+            first_part === nothing || second_part === nothing ? nothing :
+            append_round(first_part, second_part, 0)
+        return with_history(again, history)
+    end
+    return FitResult(
+        balanced,
+        next.θ,
+        next.parameters,
+        next.losses,
+        next.retcode,
+        next.solution,
+        next.history,
+        next.model,
+        next.callable,
+        next.constraints,
+    )
+end
+
+# whether a parameter ended at a side of the box `lo`, `hi` that is inside the bounds `lower`,
+# `upper` of the problem
+function at_inner_side(θ, lo, hi, lower, upper)
+    for j in eachindex(θ)
+        tol = HISTORY_SIDE * (hi[j] - lo[j])
+        (lo[j] > lower[j] && θ[j] <= lo[j] + tol) && return true
+        (hi[j] < upper[j] && θ[j] >= hi[j] - tol) && return true
+    end
+    return false
+end
+
+# The problem with the bounds `lower`, `upper` of its free parameters.
+function with_bounds(p::FitProblem, lower::AbstractVector, upper::AbstractVector)
+    s = p.space
+    lo = ntuple(
+        i -> s.free_index[i] == 0 ? s.lower[i] : Float64(lower[s.free_index[i]]),
+        length(s.lower),
+    )
+    hi = ntuple(
+        i -> s.free_index[i] == 0 ? s.upper[i] : Float64(upper[s.free_index[i]]),
+        length(s.upper),
+    )
+    space = typeof(s)(s.initial, lo, hi, s.fixed, s.free_index)
+    return FitProblem(
+        p.data,
+        p.build,
+        space,
+        p.loss,
+        p.deviation,
+        p.penalty,
+        p.balance,
+        p.lagrangian,
+    )
 end
 
 # A warning for the parameters that the search left at a bound.

@@ -308,6 +308,43 @@ end
     @test_throws DimensionMismatch with_balance(p3, [1.0])
 end
 
+@testitem "balance: each round searches the box of the good points of the last two" setup =
+    [HistoryFixture] tags = [:unit] begin
+    using ThermophysicalDB, Optimization, OptimizationOptimJL, ForwardDiff
+    db = HistoryFixture.history_db()
+    model = HistoryFixture.build((a = 1000.0, b = 0.5, c = 1.0))
+    data = fit_data(points(db), model; split = nothing)
+    prob = FitProblem(data, HistoryFixture.build, HistoryFixture.space())
+    lower, upper = free_lower(prob.space), free_upper(prob.space)
+    first_fit =
+        fit_parameters(prob; optimizer = OptimizationOptimJL.LBFGS(), maxiters = 300)
+    h = first_fit.history
+    lo, hi = ThermophysicalDB.history_box(h, first_fit.θ, lower, upper)
+    # inside the bounds, around the result, at least 5 % of the bounds wide and narrower than them
+    @test all(lower .<= lo .<= first_fit.θ .<= hi .<= upper)
+    @test all(hi .- lo .>= 0.05 .* (upper .- lower) .- 1e-12)
+    @test sum(hi .- lo) < sum(upper .- lower)
+    # it holds every evaluation within 5 % of the best loss
+    best = minimum(h.loss)
+    good = [x for (x, l) in zip(h.parameters, h.loss) if l <= 1.05best]
+    @test all(x -> all(lo .<= x .<= hi), good)
+    # the problem with those bounds, and the side of the box inside the bounds
+    narrowed = ThermophysicalDB.with_bounds(prob, lo, hi)
+    @test free_lower(narrowed.space) == lo && free_upper(narrowed.space) == hi
+    @test ThermophysicalDB.at_inner_side(copy(lo), lo, hi, lower, upper) == any(lo .> lower)
+    @test !ThermophysicalDB.at_inner_side((lo .+ hi) ./ 2, lo, hi, lower, upper)
+    # the balanced fit keeps the bounds of the problem in its result, and reaches the truth
+    balanced = fit_parameters(
+        prob;
+        optimizer = OptimizationOptimJL.LBFGS(),
+        maxiters = 300,
+        balance = :auto,
+    )
+    @test free_lower(balanced.problem.space) == lower
+    @test free_upper(balanced.problem.space) == upper
+    @test balanced.parameters.a ≈ 1000.0 rtol = 1e-3
+end
+
 @testitem "plot_history: the panels of the history of a fit" setup = [HistoryFixture] tags =
     [:unit] begin
     using ThermophysicalDB, Optimization, OptimizationOptimJL, ForwardDiff

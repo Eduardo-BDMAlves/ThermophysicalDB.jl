@@ -163,7 +163,7 @@ end
         model,
         nothing,
         names,
-        Pair{Symbol,Tuple{Symbol,Symbol}}[],
+        Pair{Symbol,ThermophysicalDB.OwnParameter}[],
         [
             ext.pair_setting(
                 model.model,
@@ -178,7 +178,7 @@ end
     @test r.pairs[1].rule === :upstream
     p, T, z = 5.0e6, 240.0, [0.4, 0.6]
     @test volume(r((; k12 = 0.1)).model, p, T, z) == volume(pr(0.1), p, T, z)
-    # its parameters are `Float64`: the derivatives come from the models a step away (`tangent.jl`)
+    # its parameters are `Float64` in Clapeyron: the dual numbers go in the twins of the extension
     @test ThermophysicalDB.differentiation_hint(r) === :forward
     # PC-SAFT: `k` and `l` together, against the model that Clapeyron builds with them.
     base = PCSAFT(COMPONENTS)
@@ -288,8 +288,8 @@ end
     m = ClapeyronModel(pr(0.0); molar_mass = :clapeyron)
     data = fit_data(points(db), m; split = nothing, component_keys = [CO2, CH4])
     problem = FitProblem(data, m, default_parameters(m).parameters)
-    result =
-        fit_parameters(problem; optimizer = OptimizationOptimJL.LBFGS(), maxiters = 100)
+    # Peng-Robinson has no derivatives in its parameters: the default chain goes without them
+    result = fit_parameters(problem)
     @test result.parameters.k12 ≈ 0.1 atol = 1e-6
 end
 
@@ -426,7 +426,9 @@ end
         start.mixing.params.gamma_T.values[2, 1] = 1.0
     sm = ClapeyronModel(start)
     fit = FitProblem(data, sm, (gamma_T12 = (1.0, 0.5, 2.0),))
-    result = fit_parameters(fit; optimizer = OptimizationOptimJL.LBFGS(), maxiters = 100)
+    # a multifluid model cannot carry dual numbers (Clapeyron cannot promote its ancillaries): the
+    # default chain goes without derivatives
+    result = fit_parameters(fit; maxiters = 100)
     @test result.parameters.gamma_T12 ≈ mixing.gamma_T.values[1, 2] rtol = 1e-4
 end
 
@@ -465,28 +467,18 @@ end
     m0 = ClapeyronModel(pr(0.0); molar_mass = :clapeyron)
     data = fit_data(points(db), m0; split = nothing, component_keys = [CO2, CH4])
     problem = FitProblem(data, m0, default_parameters(m0).parameters)
-    result = fit_pairs(
-        problem;
-        optimizer = OptimizationOptimJL.LBFGS(),
-        maxiters = 50,
-        polish = 20,
-    )
+    result = fit_pairs(problem; maxiters = 50, polish = 20)
     @test result.parameters.k12 ≈ 0.1 atol = 1e-5
     @test result.problem === problem
     # the balance of the groups stays in the problem of the result
-    balanced = fit_pairs(
-        problem;
-        optimizer = OptimizationOptimJL.LBFGS(),
-        maxiters = 20,
-        polish = 10,
-        balance = :auto,
-        balance_rounds = 1,
-    )
+    balanced =
+        fit_pairs(problem; maxiters = 20, polish = 10, balance = :auto, balance_rounds = 1)
     @test balanced.problem.balance == balanced.history.weights[end]
     @test balanced.losses.train ≈ objective(balanced.problem, balanced.θ)
+    # the grid of the start of a solver that is given needs finite bounds
     @test_throws "finite bounds" fit_pairs(
         FitProblem(data, m0, (k12 = (0.0, -Inf, Inf),));
-        optimizer = OptimizationOptimJL.LBFGS(),
+        optimizer = ThermophysicalDB.NLopt.LN_BOBYQA(),
     )
 end
 
@@ -558,7 +550,7 @@ end
         component_keys = [CO2, CH4],
     )
     problem = FitProblem(data, mb, (gamma_T12 = (1.0, 0.5, 2.0),))
-    result = fit_parameters(problem; optimizer = OptimizationOptimJL.LBFGS(), maxiters = 3)
+    result = fit_parameters(problem; maxiters = 3)
     fitted = with_fitted_pairs(base, result; note = "test")
     row = only(multifluid_pairs(fitted))
     @test row.origin === :fitted &&
@@ -589,7 +581,7 @@ end
 
 @testitem "A bubble point outside the phase envelope: the estimate of the measured state" tags =
     [:clapeyron] begin
-    using Clapeyron
+    using ThermophysicalDB, Clapeyron
     # propane + oxygen of GERG-2008 (beta = gamma = 1) has no bubble point at these states of the
     # archive, from any start
     m = ClapeyronModel(GERG2008(["propane", "oxygen"]))
@@ -644,24 +636,105 @@ end
     @test !e2[1]
 end
 
-@testitem "The gradient of a fit of pairs of a cubic, through bubble and dew points" tags =
-    [:clapeyron] setup = [MixtureData] begin
+@testitem "The pairs of a multifluid model carry dual numbers" tags = [:clapeyron] setup =
+    [MixtureData] begin
     using ForwardDiff
+    X = Base.get_extension(ThermophysicalDB, :ThermophysicalDBClapeyronExt)
+    gerg = GERG2008(COMPONENTS)
+    m = ClapeyronModel(gerg)
+    data = fit_data(
+        points(mixture_database(gerg)),
+        m;
+        split = nothing,
+        component_keys = [CO2, CH4],
+    )
+    problem = FitProblem(
+        data,
+        m,
+        (gamma_T12 = (1.0, 0.5, 2.0), beta_v12 = (1.0, 0.5, 2.0), F12 = (1.0, -2.0, 2.0)),
+    )
+    @test ThermophysicalDB.differentiation_hint(problem.build) === :forward
+    θ = [
+        gerg.mixing.params.gamma_T.values[1, 2],
+        gerg.mixing.params.beta_v.values[1, 2],
+        1.0,
+    ]
+    # the generic mixing rule and departure of a model of numbers are the same model
+    seeds =
+        [ForwardDiff.Dual{Nothing}(θ[k], ntuple(j -> Float64(j == k), 3)...) for k = 1:3]
+    dual = X.mixture_model(problem.build, seeds)
+    @test dual.model.mixing isa X.GenericAsymmetricMixing
+    @test dual.model.departure isa X.GenericEmpiricDeparture
+    V, T, z = 1.0e-4, 250.0, [0.4, 0.6]
+    a = Clapeyron.eos_res(dual.model, V, T, z)
+    @test ForwardDiff.value(a) == Clapeyron.eos_res(gerg, V, T, z)
+    # the residual Helmholtz energy is linear in F: its derivative is the difference of the
+    # energies with F = 1 and F = 0, exactly
+    zero_F = build_model(problem, [θ[1], θ[2], 0.0]).model
+    @test ForwardDiff.partials(a)[3] ≈
+          Clapeyron.eos_res(gerg, V, T, z) - Clapeyron.eos_res(zero_F, V, T, z) rtol = 1e-12
+    # the loss: the same value with dual numbers, a gradient and a symmetric Hessian through the
+    # bubble and dew points of Clapeyron (the implicit function theorem)
+    f(x) = objective(problem, x)
+    g = ForwardDiff.gradient(f, θ)
+    @test all(isfinite, g) && any(!iszero, g)
+    H = ForwardDiff.hessian(f, θ)
+    @test all(isfinite, H)
+    @test H ≈ H' rtol = 1e-8
+    # a fit of the pairs of a multifluid model starts with the stages that use these derivatives
+    @test first(ThermophysicalDB.default_stages(:forward, 3)) isa LevenbergMarquardtStage
+end
+@testitem "A fit of pairs of a cubic carries dual numbers in twins" tags = [:clapeyron] setup =
+    [MixtureData] begin
+    using ForwardDiff, OptimizationOptimJL
+    X = Base.get_extension(ThermophysicalDB, :ThermophysicalDBClapeyronExt)
     db = mixture_database(pr(0.1))
     m = ClapeyronModel(pr(0.05); molar_mass = :clapeyron)
     data = fit_data(points(db), m; split = nothing, component_keys = [CO2, CH4])
     problem = FitProblem(data, m, default_parameters(m).parameters)
-    # the parameters of Peng-Robinson are `Float64` in Clapeyron: the derivatives come from the
-    # implicit function theorem at each bubble and dew point and from differences of the densities
+    # the parameters of Peng-Robinson are `Float64` in Clapeyron: the dual numbers go in the twins
+    # of the extension, whose values are those of Clapeyron
     @test ThermophysicalDB.differentiation_hint(problem.build) === :forward
-    f(θ) = objective(problem, θ)
-    θ = [0.05]
-    g = ForwardDiff.gradient(f, θ)
-    h = 1.0e-5
-    @test g[1] ≈ (f(θ .+ h) - f(θ .- h)) / 2h rtol = 1e-4
-    @test f(θ) == ForwardDiff.value(f([ForwardDiff.Dual(0.05, 1.0)][1:1]))
+    tag = ForwardDiff.Tag(identity, Float64)
+    dual = X.mixture_model(problem.build, [ForwardDiff.Dual{typeof(tag)}(0.05, 1.0)]).model
+    @test X.is_twin(dual)
+    @test eltype(dual) <: ForwardDiff.Dual
+    @test !X.is_twin(m.model)
+    p(k) = bubble_pressure(X.mixture_model(problem.build, [k]).model, 230.0, [0.9, 0.1])[1]
+    value = Ref(0.0)
+    ForwardDiff.derivative(k -> (y = p(k); value[] = ForwardDiff.value(y); y), 0.05)
+    @test value[] ≈ p(0.05) rtol = 1e-10
+    # the derivative integrates to the change of the value (Gauss-Legendre, 5 points)
+    nodes = (
+        0.0,
+        0.5384693101056831,
+        -0.5384693101056831,
+        0.906179845938664,
+        -0.906179845938664,
+    )
+    weights = (
+        0.5688888888888889,
+        0.4786286704993665,
+        0.4786286704993665,
+        0.2369268850561891,
+        0.2369268850561891,
+    )
+    a, b = 0.04, 0.06
+    integral =
+        sum(
+            w * ForwardDiff.derivative(p, (a + b) / 2 + (b - a) / 2 * x) for
+            (x, w) in zip(nodes, weights)
+        ) * (b - a) / 2
+    # (the tolerance is that of the solver of the bubble point)
+    @test integral ≈ p(b) - p(a) rtol = 1e-6
+    # a solver with a gradient works, and the default chain starts with Levenberg-Marquardt
+    r = fit_parameters(problem; optimizer = OptimizationOptimJL.LBFGS())
+    @test only(collect(values(r.parameters))) ≈ 0.1 atol = 1e-4
+    @test ThermophysicalDB.default_stages(:forward, 1)[1] isa
+          ThermophysicalDB.LevenbergMarquardtStage
+    r = fit_parameters(problem)
+    @test only(collect(values(r.parameters))) ≈ 0.1 atol = 1e-6
 end
-
 @testitem "fit_model of a mixture from the constructor of the equation" tags = [:clapeyron] setup =
     [MixtureData] begin
     db = mixture_database(pr(0.1))

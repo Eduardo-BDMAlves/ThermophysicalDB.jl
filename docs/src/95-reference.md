@@ -286,6 +286,8 @@ MultifluidDeparture
 multifluid_pairs
 with_fitted_pairs
 with_estimated_pairs
+save_multifluid
+load_multifluid
 departure_problem
 fit_departure
 DepartureFit
@@ -330,6 +332,10 @@ component_molar_mass
 component_inchikey
 ClapeyronRecipe
 PairParameter
+OwnParameter
+FitConstraint
+AugmentedLagrangian
+constraint_report
 pair_parameter
 PropertySpec
 register_property!
@@ -432,6 +438,7 @@ solve_helmholtz_qp
 helmholtz_ideal_row!
 residual_derivatives
 helmholtz_fluid
+helmholtz_template
 unit_matrix!
 helmholtz_row!
 helmholtz_step

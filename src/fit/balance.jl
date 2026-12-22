@@ -83,6 +83,59 @@ function run_balance(refit, result, groups::Int; rounds::Int, damping::Float64, 
     return result
 end
 
+# The box of a round of the balance from the history of the last two rounds: in each round, the
+# parameters of the evaluations whose loss is within `HISTORY_TOLERANCE` (relative) of the best of
+# that round (the losses of two rounds have different weights, so each is compared with its own
+# best), their hull widened by `HISTORY_MARGIN` of its width on each side, never narrower than
+# `HISTORY_FLOOR` of the bounds of the problem (or of the value, for an unbounded parameter), and
+# inside those bounds.
+const HISTORY_ROUNDS = 2
+const HISTORY_TOLERANCE = 0.05
+const HISTORY_MARGIN = 0.5
+const HISTORY_FLOOR = 0.05
+# a parameter within this fraction of the width of the box from one of its sides is at that side
+const HISTORY_SIDE = 1.0e-6
+
+function history_box(
+    h::FitHistory,
+    θ::AbstractVector,
+    lower::AbstractVector,
+    upper::AbstractVector,
+)
+    isempty(h.round) && return nothing
+    n = length(θ)
+    lo, hi = Vector{Float64}(θ), Vector{Float64}(θ)
+    newest = maximum(h.round)
+    for r = max(newest-HISTORY_ROUNDS+1, 0):newest
+        best = Inf
+        for i in eachindex(h.round)
+            h.round[i] == r && isfinite(h.loss[i]) && (best = min(best, h.loss[i]))
+        end
+        isfinite(best) || continue
+        limit = best + HISTORY_TOLERANCE * abs(best)
+        for i in eachindex(h.round)
+            (h.round[i] == r && h.loss[i] <= limit) || continue
+            x = h.parameters[i]
+            length(x) == n || continue
+            for j = 1:n
+                isfinite(x[j]) || continue
+                lo[j] = min(lo[j], x[j])
+                hi[j] = max(hi[j], x[j])
+            end
+        end
+    end
+    for j = 1:n
+        span = upper[j] - lower[j]
+        floor = HISTORY_FLOOR * (isfinite(span) ? span : max(abs(θ[j]), 1.0e-3))
+        width = max(hi[j] - lo[j], floor)
+        centre = (lo[j] + hi[j]) / 2
+        half = (1 + 2HISTORY_MARGIN) * width / 2
+        lo[j] = max(lower[j], min(centre - half, θ[j]))
+        hi[j] = min(upper[j], max(centre + half, θ[j]))
+    end
+    return lo, hi
+end
+
 # The ratio of the option `balance_ratio`.
 function balance_ratio_of(ratio)
     ratio === :auto && return BALANCE_AUTOMATIC_RATIO
@@ -171,5 +224,6 @@ function with_balance(p::FitProblem, weights::AbstractVector{<:Real})
         p.deviation,
         p.penalty,
         Vector{Float64}(weights),
+        p.lagrangian,
     )
 end

@@ -165,7 +165,7 @@ end
 
 """
     fit_multifluid(source, spec::MultifluidSpec; properties = ["Vapor or sublimation pressure",
-                   "Mass density"], pairs = all, reducing = nothing, departure = true,
+                   "Mass density"], pairs = all, reducing = :auto, departure = true,
                    joint = true, estimate = :linear, min_points = 20, split = (0.5, 0.25, 0.25),
                    split_by = :stratified, seed = 1, loss = HuberLoss(1.0), penalty = 10.0,
                    ridge = 1e-3, structure = :gerg2008_generalized, maxiters = 30,
@@ -175,13 +175,14 @@ end
 Fit the pairs of the multifluid model of `spec` (with Clapeyron loaded) to the data of `source` (a
 database or a selection of it) of `properties`, pair by pair and then together:
 
-1. For each pair whose binary has at least `min_points` points: with `reducing` an optimizer
-   (`NLopt.LN_BOBYQA()`, with Optimization and OptimizationNLopt loaded), its reducing functions,
+1. For each pair whose binary has at least `min_points` points: its reducing functions,
    in two stages as in [the tutorial](@ref tutorial_multifluid_fit) (``\\beta_T`` and
    ``\\gamma_T`` to the phase equilibria, then the four parameters to all the data) by
    [`fit_pairs`](@ref); then, with `departure = true`, its departure function by
-   [`fit_departure`](@ref) (`structure`, `ridge`, `maxiters`). `reducing = nothing` keeps the
-   reducing functions that the pair has.
+   [`fit_departure`](@ref) (`structure`, `ridge`, `maxiters`). `reducing = :auto` fits the
+   reducing functions of the pairs that have none (the pairs of a fluid that is new to the base
+   model) and keeps those of the others; an optimizer of [`fit_parameters`](@ref) (`:robust`,
+   `NLopt.LN_BOBYQA()`) fits them in every pair, and `nothing` in none.
 2. The pairs without data get an estimate from their pure fluids (`estimate = :linear`, see
    [`with_estimated_pairs`](@ref); `nothing` leaves them at ``\\beta = \\gamma = 1``).
 3. With `joint = true` and data of mixtures of three or more of the components, every fitted

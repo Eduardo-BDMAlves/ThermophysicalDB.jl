@@ -56,3 +56,184 @@ end
     @test_throws ArgumentError FitLog(; level = :loud)
     @test_throws ArgumentError fit_model(F.db(), F.build; parameters = space, log = 1)
 end
+
+@testitem "fit_plan: the critical point is not data of a SAFT equation by default" tags =
+    [:clapeyron] begin
+    using ThermophysicalDB, Clapeyron
+    db = ThermophysicalDB.Database(ThermophysicalDB.Member[])
+    add_database!(db, "lit"; kind = :literature, dir = mktempdir())
+    r = add_reference!(
+        db;
+        database = "lit",
+        doi = "10.1/c",
+        authors = ["C, C."],
+        year = 2001,
+        title = "c",
+    )
+    e = add_experiment!(r; components = ["OKKJLVBELUTLKV-UHFFFAOYSA-N"])
+    for T in (290.0, 300.0, 310.0)
+        add_measurement!(
+            e;
+            property = "Mass density",
+            unit = "kg/m3",
+            value = 1060.0 - 0.94T,
+            temperature = T,
+            pressure = 100.0,
+            phase = "Liquid",
+        )
+    end
+    for (property, unit, value) in
+        (("Critical temperature", "K", 512.6), ("Critical pressure", "kPa", 8100.0))
+        add_measurement!(e; property, unit, value)
+    end
+    component_keys = ["OKKJLVBELUTLKV-UHFFFAOYSA-N"]
+    plan(eos; kwargs...) =
+        fit_plan(db, eos, ["methanol"]; split = nothing, component_keys, kwargs...)
+    n(p) = length(p.data.groups)
+    critical = ["Critical temperature", "Critical pressure"]
+    for eos in (PCSAFT, CPA)
+        p = plan(eos)
+        @test n(p) == 1 && sort(p.left_out) == sort(critical)
+        @test occursin("left out: Critical", repr(MIME("text/plain"), p))
+        @test edit_plan(p; bounds = first(keys(p.parameters)) => (0.0, 9.0)).left_out ==
+              p.left_out
+        @test n(plan(eos; critical_point = true)) == 3
+    end
+    @test n(plan(PCSAFT; property = ["Mass density", "Critical pressure"])) == 2
+    # the critical constants of a cubic are parameters, fixed by default
+    @test n(plan(PR)) == 3 && isempty(plan(PR).left_out)
+    @test n(plan(PR; critical_point = false)) == 1
+    @test_throws ArgumentError plan(PCSAFT; critical_point = :never)
+    # the parameters of the submodels, chosen by the user
+    p = plan(
+        CPA;
+        translation = ConstantTranslation,
+        idealmodel = ReidIdeal,
+        free = (:c1, :translation_v_shift, :bondvol => (0.01, 0.001, 0.1)),
+        fixed = (a = 0.4, b = 3.1e-5),
+    )
+    free = [k for k in keys(p.parameters) if !(k in p.fixed)]
+    @test Set(free) == Set([:c1, :translation_v_shift, :bondvol])
+    @test p.parameters.bondvol == (0.01, 0.001, 0.1) && p.parameters.a[1] == 0.4
+    text = repr(MIME("text/plain"), p)
+    @test occursin("translation = ConstantTranslation", text)
+    @test occursin(r"\n +a +constrained to 0.4  \(given by the user\)", text)
+    @test occursin(r"translation_v_shift +from 0.0 in .*\(default of the package\)", text)
+    @test occursin(r"epsilon_assoc +fixed at .*\(Clapeyron\)", text)
+    @test occursin(r"ideal_b +fixed at .*\(Clapeyron\)", text)
+    # the model of the fit has the values of the user
+    problem = fit_problem(p)
+    fitted = build_model(problem, free_initial(problem.space)).model
+    @test fitted.params.a[1] == 0.4 && fitted.params.bondvol.values.values == [0.01]
+    # a change of the plan reaches any parameter of the model
+    q = edit_plan(p; fix = :ideal_b => 0.1, free = :epsilon_assoc)
+    @test q.parameters.ideal_b[1] == 0.1 &&
+          !(:epsilon_assoc in q.fixed) &&
+          :ideal_b in q.given
+    @test_throws ArgumentError plan(CPA; free = :nope)
+    @test_throws ArgumentError plan(CPA; free = :c1, fixed = :c1)
+    # nothing else to fit
+    @test_throws ArgumentError plan(PCSAFT; critical_point = false, property = critical)
+end
+
+@testitem "fit_plan: fixed values and conditions as constraints of the fit" setup =
+    [RobustFixture] tags = [:unit] begin
+    using ThermophysicalDB
+    F = RobustFixture
+    space = (; b0 = (60.0, 10.0, 300.0), b1 = (-0.3, -2.0, 0.0), c = (0.2, 0.01, 0.3))
+    plan = fit_plan(
+        F.db(),
+        F.build;
+        parameters = space,
+        split = nothing,
+        fixed = (; b1 = -0.5),
+    )
+    @test plan.held == (:b1,)
+    @test occursin("constrained to -0.5", repr(MIME("text/plain"), plan))
+    problem = fit_problem(plan)
+    # the fixed value is a variable of the search, with a residual of its own
+    @test length(free_initial(problem.space)) == 3 &&
+          length(problem.lagrangian.constraints) == 1
+    r = fit_model(plan; log = :quiet)
+    # the same as the fit where the parameter is no variable
+    direct = fit_parameters(
+        FitProblem(
+            plan.data,
+            F.build,
+            ParameterSpace(; space..., b1 = (-0.5, -2.0, 0.0), fixed = (:b1,)),
+        );
+        log = :quiet,
+    )
+    @test r.retcode === :Success && r.parameters.b1 == -0.5
+    @test length(r.θ) == 2
+    @test r.losses.train ≈ direct.losses.train rtol = 1.0e-6
+    @test r.parameters.b0 ≈ direct.parameters.b0 rtol = 1.0e-4
+    row = only(constraint_report(r))
+    @test row.name == "b1" && row.kind === :parameter && abs(row.violation) <= 1.0e-6
+    # the multiplier is the change of the loss with the value (here a rise of the size is a fall of
+    # the value)
+    loss(b1) = fit_parameters(
+        FitProblem(
+            plan.data,
+            F.build,
+            ParameterSpace(; space..., b1 = (b1, -2.0, 0.0), fixed = (:b1,)),
+        );
+        log = :quiet,
+    ).losses.train
+    δ = 0.002
+    @test loss(-0.5 * (1 + δ)) - loss(-0.5 * (1 - δ)) ≈ 2δ * row.multiplier rtol = 0.02
+    # without constraints nothing changes
+    free = fit_plan(F.db(), F.build; parameters = space, split = nothing)
+    @test isempty(fit_problem(free).lagrangian) && isempty(free.held)
+    @test_throws ArgumentError fit_plan(
+        F.db(),
+        F.build;
+        parameters = space,
+        conditions = ("Mass density" => "x",),
+    )
+end
+
+@testitem "fit_plan: the critical point of the whole equation as a condition" tags =
+    [:clapeyron] begin
+    using ThermophysicalDB, Clapeyron
+    m = ClapeyronModel(PCSAFT(["methane"]); molar_mass = :clapeyron)
+    db = ThermophysicalDB.Database(ThermophysicalDB.Member[])
+    add_database!(db, "lit"; kind = :literature, dir = mktempdir())
+    r = add_reference!(
+        db;
+        database = "lit",
+        doi = "10.1/m",
+        authors = ["M, M."],
+        year = 2001,
+        title = "m",
+    )
+    e = add_experiment!(r; components = ["VNWKTOKETHGBQD-UHFFFAOYSA-N"])
+    for T in (110.0, 120.0, 130.0, 140.0)
+        value = mass_density(m.model, 5.0e6, T)
+        add_measurement!(
+            e;
+            property = "Mass density",
+            unit = "kg/m3",
+            value,
+            temperature = T,
+            pressure = 5000.0,
+            phase = "Liquid",
+        )
+    end
+    plan = fit_plan(
+        db,
+        PCSAFT,
+        ["methane"];
+        split = nothing,
+        component_keys = ["VNWKTOKETHGBQD-UHFFFAOYSA-N"],
+        conditions = ("Critical temperature" => 190.56, "Critical pressure" => 4.6e6),
+    )
+    @test occursin("Critical pressure = ", repr(MIME("text/plain"), plan))
+    fit = fit_model(plan; log = :quiet)
+    Tc, Pc, _ = crit_pure(fit.model.model)
+    @test fit.retcode === :Success
+    @test Tc ≈ 190.56 rtol = 2.0e-6
+    @test Pc ≈ 4.6e6 rtol = 2.0e-6
+    @test [c.kind for c in constraint_report(fit)] == [:property, :property]
+    @test_throws ArgumentError edit_plan(plan; conditions = "Critical temperature" => NaN)
+end

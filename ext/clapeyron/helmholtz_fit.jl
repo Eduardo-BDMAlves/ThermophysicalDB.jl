@@ -80,6 +80,11 @@ function ideal_start(template::Clapeyron.SingleFluid, exponents)
     t =
         exponents === nothing ? copy(id.t_gpe) :
         convert(Vector{Float64}, collect(exponents))
+    all(<(0), t) || throw(
+        ArgumentError(
+            "the exponents of the ideal part are negative (`n log(1 - exp(t tau))` with t = -theta / Tc), got $(t)",
+        ),
+    )
     n = [(j = findfirst(==(ti), id.t_gpe); j === nothing ? 0.0 : id.n_gpe[j]) for ti in t]
     return t, vcat(Float64(id.c0), n)
 end
@@ -706,8 +711,9 @@ end
 
 Estimate the coefficients `terms.n` (the exponents and shape parameters stay as given) so that the
 residual Helmholtz energy describes `data`, and return a [`HelmholtzFit`](@ref) whose `fluid` is a
-`SingleFluid` of Clapeyron.jl with the reducing parameters, ideal part and ancillary equations of
-`template` (the fit does not touch those; fitting `cp0` and the ancillaries are later steps).
+`SingleFluid` of Clapeyron.jl with the reducing parameters and the ideal part of `template` (unless
+`ideal = :fit`) and with ancillary equations (saturation pressure and densities) fitted to the saturation
+line of the new equation. A fluid with no equation in Clapeyron starts from [`helmholtz_template`](@ref).
 
 `data` is a [`FitData`](@ref) made for a `ClapeyronModel` of the fluid, for example
 `fit_data(points(db; component = ...), ClapeyronModel(template); property = [...])`, with the
@@ -779,7 +785,8 @@ deviations (a concentration step of least trimmed squares), so that the first eq
 the gross errors. With a flexible equation and few rows the errors can be absorbed, and no residual shows them.
 
 Balance: `balance = :auto` fits, lowers the weight of the properties that the equation misses by more than their
-uncertainty and fits again, in the rounds of [`fit_parameters`](@ref) (see [`BalanceOptions`](@ref)). `stagnation`,
+uncertainty and fits again, in the rounds of [`fit_parameters`](@ref) (see [`BalanceOptions`](@ref)). When the groups
+end more than 10 % farther from their uncertainty than in the fit without the balance, that one is returned, with a warning. `stagnation`,
 `patience`, `keep_best` and `restarts` are the rules of every fit of the package ([`SelectionOptions`](@ref)).
 
 `HelmholtzFit.groups` gives, for each property, the root-mean-square and the mean of the deviation in
@@ -795,9 +802,12 @@ function ThermophysicalDB.fit_helmholtz(
 )
     # the options of the call: the struct, with the keywords that were given flat (`ridge = 1e-9`) on top
     opts = isempty(changes) ? options : ThermophysicalDB.update_options(options; changes...)
-    opts.balance.balance === :auto &&
-        return balanced_helmholtz(data, terms, template, opts, robust_weights)
-    return helmholtz_fit_full(data, terms, template, opts, robust_weights)
+    fit =
+        opts.balance.balance === :auto ?
+        balanced_helmholtz(data, terms, template, opts, robust_weights) :
+        helmholtz_fit_full(data, terms, template, opts, robust_weights)
+    # the ancillary equations of the template describe the saturation line of another equation
+    return ThermophysicalDB.with_fields(fit; fluid = with_own_ancillaries(fit.fluid))
 end
 
 # A fit with everything that the options ask for after the first one: the perturbed restarts, the selection of
@@ -872,6 +882,18 @@ function with_group_weights(data::FitData, weights::Vector{Float64})
     )
 end
 
+# A mean deviation 10 % larger is a worse fit; less than that is the price of the balance.
+const BALANCE_WORSE = log(1.1)
+
+# How far a fit is from the uncertainty of the data over the groups, each with the same say whatever its number of
+# points: the mean logarithm of the deviation in standard uncertainties, a group within its uncertainty counting as 1.
+# It does not depend on the weights, so fits with other weights compare.
+function group_misfit(fit::ThermophysicalDB.HelmholtzFit)
+    isempty(fit.groups) && return Inf
+    s = sum(log(max(g.rms, 1.0)) for g in fit.groups) / length(fit.groups)
+    return isfinite(s) ? s : Inf
+end
+
 # The fit with the balance of the properties, by the rounds of every other fit. The rounds before the last are
 # plain fits: what the options ask for after a fit is for the final weights.
 function balanced_helmholtz(data, terms, template, opts, robust_weights)
@@ -930,6 +952,22 @@ function balanced_helmholtz(data, terms, template, opts, robust_weights)
             robust_weights,
         ) :
         helmholtz_fit_once(balanced, previous.terms, template, plain, robust_weights)
+    end
+    # The weights of the rounds can lead the fit to another minimum, where the robust weights leave out a whole
+    # property (the vapor pressure of 2,3,3,3-tetrafluoroprop-1-ene): the fit without them is then the better one.
+    before, after = group_misfit(first_fit), group_misfit(fit)
+    if after > before + BALANCE_WORSE
+        @warn "fit_helmholtz: the balance of the properties took the mean deviation of the groups from $(round(exp(before); sigdigits = 3)) to $(round(exp(after); sigdigits = 3)) standard uncertainties; kept the fit without it"
+        sel, ref = opts.selection, opts.refinement
+        extras =
+            sel.structure !== :none ||
+            opts.globalization.perturbations > 0 ||
+            ref.bank ||
+            ref.polish
+        fit =
+            extras ?
+            helmholtz_fit_full(data, terms, template, last_options, robust_weights) :
+            first_fit
     end
     return ThermophysicalDB.with_fields(fit; options = opts, balance = report)
 end

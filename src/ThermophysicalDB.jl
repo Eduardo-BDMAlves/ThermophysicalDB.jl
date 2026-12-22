@@ -34,7 +34,9 @@ using LinearAlgebra:
     svd,
     svdvals
 using Optimization: Optimization
+using OptimizationCMAEvolutionStrategy: OptimizationCMAEvolutionStrategy
 using OptimizationNLopt: NLopt
+using OptimizationNOMAD: OptimizationNOMAD
 using OptimizationOptimJL: OptimizationOptimJL
 using Preferences: Preferences
 using PrettyTables: PrettyTables
@@ -164,12 +166,15 @@ include("fit/data.jl")
 include("fit/critical.jl")
 include("fit/history.jl")
 include("fit/control.jl")
+include("fit/constraints.jl")
 include("fit/problem.jl")
+include("fit/lagrangian.jl")
 include("fit/balance.jl")
 include("fit/optimization.jl")
 include("fit/log.jl")
 include("fit/chain.jl")
 include("fit/robust.jl")
+include("fit/derivative_free.jl")
 include("fit/least_squares.jl")
 include("fit/compare.jl")
 include("fit/report.jl")
@@ -178,10 +183,12 @@ include("fit/function.jl")
 include("fit/options.jl")
 include("fit/statistics.jl")
 include("fit/helmholtz.jl")
+include("fit/helmholtz_structures.jl")
 include("fit/helmholtz_constraints.jl")
 include("fit/uncertainty.jl")
 include("fit/helmholtz_fit.jl")
 include("fit/departure_fit.jl")
+include("fit/multifluid_file.jl")
 include("fit/equation.jl")
 include("plots/history.jl")
 include("precompile.jl")
@@ -196,6 +203,10 @@ export AbstractLoss,
     ClapeyronModel,
     ClapeyronRecipe,
     PairParameter,
+    OwnParameter,
+    FitConstraint,
+    AugmentedLagrangian,
+    constraint_report,
     pair_parameter,
     default_parameters,
     parameter_catalogue,
@@ -211,6 +222,7 @@ export AbstractLoss,
     LevenbergMarquardtStage,
     NewtonStage,
     ChebyshevStage,
+    InterpolatedGaussNewtonStage,
     SolverStage,
     fit_residuals,
     ParameterCatalogue,
@@ -242,6 +254,8 @@ export AbstractLoss,
     multifluid_pairs,
     with_fitted_pairs,
     with_estimated_pairs,
+    save_multifluid,
+    load_multifluid,
     group_report,
     fit_report,
     FitReport,
@@ -255,6 +269,7 @@ export AbstractLoss,
     helmholtz_ideal_row!,
     residual_derivatives,
     helmholtz_fluid,
+    helmholtz_template,
     LinearConstraints,
     critical_point_constraints,
     stability_constraints,

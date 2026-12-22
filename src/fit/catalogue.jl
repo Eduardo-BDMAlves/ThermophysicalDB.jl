@@ -7,7 +7,9 @@
 One parameter in the [`ParameterCatalogue`](@ref) of a model: its `name` in a [`FitProblem`](@ref),
 the `part` of the model it belongs to (`:residual`, `:alpha`, `:translation`, `:ideal`, `:mixing` or
 `:activity`), its `value`, the `lower` and `upper` bounds that a fit starts with, and `default`,
-whether [`default_parameters`](@ref) fits it.
+whether [`default_parameters`](@ref) fits it. `origin` is where the value comes from: `:clapeyron`
+(its parameter files), `:given` (a file or a value that the user gave to the constructor) or
+`:package` (a start of this package, for a parameter without a value).
 """
 struct CatalogueEntry
     name::Symbol
@@ -16,7 +18,17 @@ struct CatalogueEntry
     lower::Float64
     upper::Float64
     default::Bool
+    origin::Symbol
 end
+
+CatalogueEntry(name, part, value, lower, upper, default) =
+    CatalogueEntry(name, part, value, lower, upper, default, :clapeyron)
+
+const ORIGIN_TEXT = Dict(
+    :clapeyron => "Clapeyron",
+    :given => "given by the user",
+    :package => "default of the package",
+)
 
 """
     ParameterCatalogue
@@ -46,7 +58,8 @@ function Base.show(io::IO, ::MIME"text/plain", c::ParameterCatalogue)
             round(e.lower; sigdigits = 4),
             ", ",
             round(e.upper; sigdigits = 4),
-            "]",
+            "]  ",
+            ORIGIN_TEXT[e.origin],
         )
     end
     return nothing
@@ -63,6 +76,14 @@ model (Huron-Vidal, MHV1, ...), for instance, which is found by changing it and 
 
 The names are the ones that `FitProblem(data, model, parameters)` takes. Those of a part other than
 the equation start with it: `alpha_M`, `translation_v_shift`, `ideal_a`; the parameters of a pair end
-with the positions of the components: `k12`, `a12` and `a21` of NRTL.
+with the positions of the components: `k12`, `a12` and `a21` of NRTL. In a mixture a parameter of one
+component ends with `_` and its position: `segment_1`, `acentricfactor_2`, `translation_v_shift_1`.
+A parameter whose value is zero has no bounds of its own, except a volume shift: a fit of it needs
+them.
 """
 function parameter_catalogue end
+
+# What a `FitPlan` shows of a model: every parameter that a fit can change, and its submodels as
+# `name => text`. The extension of Clapeyron adds the methods of its models.
+plan_catalogue(model) = CatalogueEntry[]
+plan_submodels(model) = Pair{Symbol,String}[]

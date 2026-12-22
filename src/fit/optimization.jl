@@ -10,9 +10,13 @@ function automatic_ad(optimizer, ad, hint::Symbol = :forward)
     needs_gradient = SciMLBase.requiresgradient(optimizer)
     if ad === :auto
         needs_hessian || needs_gradient || return nothing
-        ad = hint === :finite ? finite_difference_ad() : Optimization.AutoForwardDiff()
+        hint === :finite && throw(no_derivatives_error(optimizer))
+        ad = Optimization.AutoForwardDiff()
     end
     ad === nothing && return nothing
+    ad isa Symbol && throw(
+        ArgumentError("ad is :auto, nothing or a backend of ADTypes, got $(repr(ad))"),
+    )
     if needs_hessian && !is_second_order(ad)
         return second_order(ad)
     end
@@ -50,26 +54,13 @@ function solver_defaults(solver, lower, upper, use_bounds, kwargs)
     return (; rhobeg = min(1.0, minimum(widths) / 4))
 end
 
-# The stop of a fit by finite differences when the caller gives no `stagnation`: the loss fell by
-# less than this (relative) in this many iterations.
-const FINITE_WINDOW = 5
-const FINITE_TOLERANCE = 1.0e-9
-
-# Finite differences for the models that cannot carry dual numbers; they need `using FiniteDiff`.
-# Central differences take their step at the cube root of the machine epsilon (about 6e-6 of the
-# value) instead of its square root (1.5e-8): the error of the solvers inside the loss, about 1e-9
-# of it, then stays far below the change that the step makes.
-function finite_difference_ad()
-    try
-        return Optimization.AutoFiniteDiff(; fdtype = Val(:central))
-    catch err
-        throw(
-            ErrorException(
-                "this model cannot carry dual numbers (for example the CPA of Clapeyron), so the fit needs a derivative-free solver (`optimizer = NLopt.LN_BOBYQA()` after `using OptimizationNLopt`, the best choice, or `NelderMead()`), or finite differences (`using FiniteDiff`; one evaluation of the model per parameter at every iteration) ($(sprint(showerror, err)))",
-            ),
-        )
-    end
-end
+# A model that cannot carry dual numbers has no derivatives: the package computes no finite
+# differences, which put the noise of the solvers inside the loss in the search and cost one
+# evaluation of the model per parameter at every iteration. Such a fit takes a solver without
+# derivatives.
+no_derivatives_error(optimizer) = ArgumentError(
+    "this model cannot carry dual numbers, so it has no derivatives and $(nameof(typeof(optimizer))) needs them: use the default solver (`optimizer = :robust`, which picks solvers without derivatives for it) or one without derivatives (`NLopt.LN_BOBYQA()`, `NOMADOpt()`, `CMAEvolutionStrategyOpt()`)",
+)
 
 is_second_order(ad) = ad isa DI.SecondOrder
 second_order(ad) = DI.SecondOrder(ad, ad)
@@ -131,10 +122,11 @@ function record!(r::Recorder, state, loss)
             original !== nothing && hasproperty(original, :alpha) ?
             Float64(original.alpha) : NaN,
         )
-        if r.level === :full
-            push!(h.group_losses, group_loss_vector(r.problem, θ, :train))
+        problem = r.problem
+        if r.level === :full && problem !== nothing
+            push!(h.group_losses, group_loss_vector(problem, θ, :train))
             validation =
-                r.has_validation ? objective(r.problem, θ; subset = :validation) : NaN
+                r.has_validation ? objective(problem, θ; subset = :validation) : NaN
             push!(h.validation, validation)
             r.has_validation && watch_validation!(() -> copy(θ), r.monitor, validation)
         else
@@ -199,10 +191,9 @@ function fit_backend(
     θ0 = start_values(problem, initial)
     has_validation = npoints(problem.data, :validation) > 0
     hint = differentiation_hint(problem.build)
-    # A loss computed by iterative solvers (bubble and dew points) carries their tolerance as noise,
-    # which a solver that waits for a zero gradient never gets past: the search ends when the loss
-    # stops falling. A derivative-free solver (BOBYQA) has its own stop (`reltol`).
-    noisy = hint === :finite && SciMLBase.requiresgradient(optimizer)
+    hint === :finite &&
+        SciMLBase.requiresgradient(optimizer) &&
+        throw(no_derivatives_error(optimizer))
     rules = StopRules(;
         keep_best,
         patience,
@@ -210,11 +201,10 @@ function fit_backend(
         restarts = fallback === nothing ? restarts : max(restarts, 1),
         maxiters,
         validated = has_validation && history === :full,
-        default = noisy ? (FINITE_WINDOW, FINITE_TOLERANCE) : (0, 0.0),
     )
     lower, upper = free_lower(problem.space), free_upper(problem.space)
     s = parameter_scale(θ0, lower, upper, scale)
-    loss(z, _) = objective(problem, z .* s; subset)
+    loss(z, _) = augmented_objective(problem, z .* s; subset)
     use_bounds = bounds && (any(isfinite, lower) || any(isfinite, upper))
     function make(solver, u0)
         chosen = automatic_ad(solver, ad, hint)
@@ -276,11 +266,7 @@ function fit_backend(
     end
     θ = u .* s
     keep_best === :validation && monitor.best !== nothing && (θ = monitor.best)
-    # the default stop of a fit by finite differences is its convergence
-    retcode = if monitor.stop === :stagnation && stagnation === nothing
-        :Success
-    else
-        something(stop_retcode(monitor.stop), Symbol(solution.retcode))
-    end
+    retcode = something(stop_retcode(monitor.stop), Symbol(solution.retcode))
+
     return FitResult(problem, θ, retcode, solution; history = h)
 end

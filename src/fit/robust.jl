@@ -32,7 +32,7 @@ function Base.show(io::IO, ::MIME"text/plain", s::RobustSolution)
         println(
             io,
             "  ",
-            rpad(r.method, 20),
+            rpad(r.method, 27),
             rpad(r.status, 11),
             round(r.before; sigdigits = 6),
             " -> ",
@@ -174,6 +174,13 @@ GuardedLoss(problem, scale, subset, θ0) =
     GuardedLoss(problem, scale, subset, Inf, copy(θ0), 0.0, 0)
 
 function (g::GuardedLoss)(z::AbstractVector{T}, _ = nothing) where {T}
+    l = raw_loss(g, z)
+    return isfinite(l) ? l : T(ceiling(g))
+end
+
+# The loss at the scaled parameters `z`, `NaN` where the model has none (for the solvers that
+# take such a point as outside the domain, NOMAD), noted when it is the best.
+function raw_loss(g::GuardedLoss, z::AbstractVector{T}) where {T}
     θ = z .* g.scale
     g.evaluations += 1
     l = try
@@ -183,8 +190,7 @@ function (g::GuardedLoss)(z::AbstractVector{T}, _ = nothing) where {T}
         T(NaN)
     end
     # dual numbers come only from the solvers with a gradient, whose iterates are noted as numbers
-    isfinite(l) || return T(ceiling(g))
-    T === Float64 && note!(g, θ, l)
+    T === Float64 && isfinite(l) && note!(g, θ, l)
     return l
 end
 
@@ -224,6 +230,8 @@ robust_solver(solver, lo, hi, step, noisy::Bool) = solver
 
 function robust_solver(method::Symbol, lo, hi, step, noisy::Bool)
     method === :lbfgs && return OptimizationOptimJL.LBFGS()
+    method === :nomad && return OptimizationNOMAD.NOMADOpt()
+    method === :cmaes && return OptimizationCMAEvolutionStrategy.CMAEvolutionStrategyOpt()
     solver = NLopt.Opt(NLOPT_METHODS[method], length(lo))
     noisy && NLopt.xtol_rel!(solver, ROBUST_NOISE_STEP)
     if step !== nothing
@@ -348,6 +356,10 @@ function stage_solve!(stage::SolverStage, s::RobustSearch, lower, upper, step, m
         record!(r, state, gradient ? g(state.u) : l)
     end
     solver = robust_solver(stage.solver, lower, upper, step, s.noisy)
+    solver isa OptimizationNOMAD.NOMADOpt &&
+        return nomad_solve!(solver, s, lower, upper, maxiters)
+    solver isa OptimizationCMAEvolutionStrategy.CMAEvolutionStrategyOpt &&
+        return cmaes_solve!(solver, s, lower, upper, step, maxiters, callback)
     # a derivative that the model cannot carry fails here, and the next solver needs none
     chosen = automatic_ad(solver, s.ad, s.hint)
     f =
@@ -451,11 +463,39 @@ end
 
 # Each stage from the result of the one before, until a stage of each other kind has confirmed the
 # result of the last stage that lowered the loss (or, when none did, every kind has confirmed the
-# start). Returns whether the result was confirmed that way.
+# start); the stages on demand, and then the fallbacks, only when that does not happen. Returns
+# whether the result was confirmed.
 function run_chain!(s::RobustSearch; step = nothing)
     # a stage that failed (a model without dual numbers, for instance) is not tried again
     failed = Set(r.method for r in s.stages if r.status === :failed)
-    stages = [st for st in s.chain if !(stage_name(st) in failed)]
+    alive = ChainStage[st for st in s.chain if !(stage_name(st) in failed)]
+    stages = filter(st -> !is_fallback(st) && !is_on_demand(st), alive)
+    confirmed = run_stages!(s, stages; step)
+    # the stages of higher order: when the others did not confirm one another, or when the ones with
+    # derivatives failed and only a solver without them is left
+    on_demand = ChainStage[unwrap_stage(st) for st in alive if is_on_demand(st)]
+    if !isempty(on_demand) && (!confirmed || !any(uses_gradient, stages)) && !finished(s)
+        append!(stages, on_demand)
+        confirmed = run_stages!(s, stages; step = ROBUST_CHECK_STEP)
+    end
+    confirmed && return true
+    # the fallbacks, each more robust and more expensive than the one before: one that does not
+    # lower the loss confirms the result, and the stages before it go on from one that does
+    for fallback in filter(is_fallback, alive)
+        finished(s) && return false
+        improved =
+            run_stage!(s, fallback; step = isempty(stages) ? step : ROBUST_CHECK_STEP)
+        s.stages[end].status === :failed && continue
+        improved || return true
+        isempty(stages) || run_stages!(s, stages; step = ROBUST_CHECK_STEP) && return true
+    end
+    return false
+end
+
+# The stages in turn, from the best point, until a stage of each other kind has confirmed the
+# result of the last one that lowered the loss; a stage that fails leaves `stages`.
+function run_stages!(s::RobustSearch, stages::Vector{ChainStage}; step = nothing)
+    isempty(stages) && return false
     improver = :none                    # the kind of the last stage that lowered the loss
     confirmed = Set{Symbol}()
     k = 0
@@ -543,6 +583,75 @@ function start_from!(
     return nothing
 end
 
+# The chain again from the start `θ0` of the problem, after a chain from the candidate of the
+# search; the lower of the two results stays. Returns whether the result that stays was confirmed.
+function run_from_start!(s::RobustSearch, θ0::Vector{Float64}, lo, hi, confirmed::Bool)
+    g = s.loss
+    θ, best = copy(g.θ), g.best
+    g.best, g.θ = Inf, copy(θ0)
+    g(θ0 ./ g.scale)
+    s.lost = -1
+    from_start = g.best
+    again = run_probed_chain!(s, lo, hi)
+    kept = g.best < best
+    kept || ((g.θ, g.best) = (θ, best))
+    s.lost = -1
+    push_stage!(
+        s,
+        (;
+            method = :from_start,
+            before = from_start,
+            loss = g.best,
+            evaluations = 0,
+            status = kept ? :improved : :confirmed,
+            message = kept ?
+                      "the start of the problem reached a lower loss than the search" :
+                      "the search reached the lower loss",
+        ),
+    )
+    return kept ? again : confirmed
+end
+
+# With derivatives the chain runs from the start of the problem first, and the search (a cheaper
+# problem, `search_problem`) only when that chain did not confirm its result or left many points
+# without a value: on ethanol + water (PR + MHV1 + NRTL) Levenberg-Marquardt from the start ends in
+# 11 iterations where the search (545 evaluations) leads to a worse basin. The lower of the two
+# results stays. Returns whether the result that stays was confirmed.
+function run_from_search!(
+    s::RobustSearch,
+    quick::FitProblem,
+    θ0::Vector{Float64},
+    lo,
+    hi,
+    grid::Int,
+    maxiters::Int,
+    confirmed::Bool,
+)
+    g = s.loss
+    θ, best = copy(g.θ), g.best
+    g.best, g.θ = Inf, copy(θ0)
+    start_from!(s, quick, θ0, lo, hi, grid, maxiters)
+    from_search = g.best
+    again = run_probed_chain!(s, lo, hi; step = ROBUST_CHECK_STEP)
+    kept = g.best < best
+    kept || ((g.θ, g.best) = (θ, best))
+    s.lost = -1
+    push_stage!(
+        s,
+        (;
+            method = :from_search,
+            before = from_search,
+            loss = g.best,
+            evaluations = 0,
+            status = kept ? :improved : :confirmed,
+            message = kept ?
+                      "the search reached a lower loss than the start of the problem" :
+                      "the start of the problem reached the lower loss",
+        ),
+    )
+    return kept ? again : confirmed
+end
+
 function robust_fit(
     problem::FitProblem;
     ad = :auto,
@@ -622,17 +731,41 @@ function robust_fit(
     lost_start = unsolved_points(problem, θ0, subset)
     log_start!(search.log, problem, Int(maxiters), lost_start)
     in_trouble(lost) = lost > ROBUST_UNSOLVED * npoints(problem.data, subset)
-    if quick !== nothing
-        start_from!(search, quick, θ0, lo, hi, Int(grid), min(Int(maxiters), 200))
-    elseif in_trouble(lost_start)
-        run_grid!(search, lo, hi, θ0, ROBUST_GRID)
+    if quick !== nothing && search.hint === :forward
+        # with derivatives: the start of the problem first, the search only when needed
+        confirmed = run_probed_chain!(search, lo, hi)
+        lost = unsolved_points(problem, guarded.θ, subset)
+        if (!confirmed || in_trouble(lost)) && !finished(search)
+            confirmed = run_from_search!(
+                search,
+                quick,
+                θ0,
+                lo,
+                hi,
+                Int(grid),
+                min(Int(maxiters), 200),
+                confirmed,
+            )
+        end
+    else
+        if quick !== nothing
+            start_from!(search, quick, θ0, lo, hi, Int(grid), min(Int(maxiters), 200))
+        elseif in_trouble(lost_start)
+            run_grid!(search, lo, hi, θ0, ROBUST_GRID)
+        end
+        confirmed = run_probed_chain!(
+            search,
+            lo,
+            hi;
+            step = quick === nothing ? nothing : ROBUST_CHECK_STEP,
+        )
+        # The search may lead to another basin than the start of the problem (the measured state
+        # is a poor stand-in for the solved points near a critical point, or at a pure feed): the
+        # chain runs from the start too, and the lower loss wins.
+        if quick !== nothing && !finished(search)
+            confirmed = run_from_start!(search, θ0, lo, hi, confirmed)
+        end
     end
-    confirmed = run_probed_chain!(
-        search,
-        lo,
-        hi;
-        step = quick === nothing ? nothing : ROBUST_CHECK_STEP,
-    )
 
     # Nothing moved from the start, or points are still lost: look at the whole box once.
     lost = unsolved_points(problem, guarded.θ, subset)

@@ -157,9 +157,9 @@ the same for every model; the problem of each model has its own parameters. `kwa
 [`fit_parameters`](@ref) for all the models, and `options[name]` (a `NamedTuple`) adds to them for
 one model, for example its own `optimizer`. `derivative_free` is a solver without derivatives
 (`NLopt.LN_BOBYQA()` of `OptimizationNLopt`, `NelderMead()`) for the models that cannot carry dual
-numbers (`differentiation_hint` is `:finite`): it needs no finite differences, which cost one
-evaluation of the model for each parameter at every iteration, and it respects the bounds. A fit that throws is not the end of the
-comparison: its entry has the retcode `:Failed` and the message in `errors`.
+numbers (`differentiation_hint` is `:finite`); without it they get the default chain, which picks solvers
+without derivatives for them. The package computes no finite differences. A fit that throws is
+not the end of the comparison: its entry has the retcode `:Failed` and the message in `errors`.
 
 `baseline` adds references that are not fitted, on the same points, to the table (retcode
 `:Reference`): a model, a `name => model` pair or a collection of them (as in [`fit_report`](@ref)),
@@ -167,10 +167,10 @@ or `:initial`, the start of each fit (`"PC-SAFT (initial)"`, the parameters of t
 the problems began from them), which shows what fitting gained over the original parameters.
 
 The table is made in `subset` (`:test` if the data have test points, `:train` otherwise).
-Equations that carry no dual number (the CPA, the acentric factor and the translation of the
-cubics) need `derivative_free = NLopt.LN_BOBYQA()` (`using OptimizationNLopt`) or
-`using FiniteDiff`. The `BOBYQA()` of `OptimizationPRIMA` is the same algorithm, but its Linux
-binaries crash on glibc 2.41 and newer (PRIMA.jl issue #25).
+Equations that carry no dual number (the CPA, the cubics and their activity models) cannot take a
+solver with a gradient. The `BOBYQA()` of `OptimizationPRIMA` is the same algorithm as the one of
+NLopt, but an exception in its C code ends the Julia session, and its Linux binaries crash on glibc
+2.41 and newer (PRIMA.jl issue #25).
 """
 function compare_fits(
     problems;

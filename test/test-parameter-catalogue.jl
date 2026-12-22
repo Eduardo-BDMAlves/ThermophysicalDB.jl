@@ -38,7 +38,7 @@ end
 
 @testitem "The catalogue of a mixture: only the parameters that the mixing rule uses" tags =
     [:clapeyron] setup = [CatalogueModels] begin
-    @test names_of(PR(TWO)) == [:k12, :l12]
+    @test names_of(PR(TWO))[1:2] == [:k12, :l12]
     mhv1 = PR(TWO; mixing = MHV1Rule, activity = NRTL)
     @test fitted_of(mhv1) == [:a12, :a21, :b12, :b21]
     @test !(:k12 in names_of(mhv1)) && :l12 in names_of(mhv1)
@@ -99,4 +99,82 @@ end
         (; ideal_a = 60.0, ideal_b = 0.0, ideal_c = 0.0, ideal_d = 0.0, ideal_e = 0.0),
     )
     @test isobaric_heat_capacity(reid, 1.0, 400.0) ≈ 60.0 rtol = 1.0e-4
+end
+
+@testitem "The parameters of the submodels of the CPA and of the components of a mixture" tags =
+    [:clapeyron] setup = [CatalogueModels] begin
+    using ForwardDiff
+    shifted = CPA(
+        ["ethanol"];
+        idealmodel = ReidIdeal,
+        translation = ConstantTranslation,
+        translation_userlocations = (; v_shift = [0.0]),
+    )
+    # a zero shift is a parameter, not fitted by default
+    @test :translation_v_shift in names_of(shifted)
+    @test !(:translation_v_shift in fitted_of(shifted))
+    # `c1` is one parameter, although the alpha function has it too, and nothing in another alpha
+    @test !(:alpha_c1 in names_of(shifted))
+    twu = CPA(["ethanol"]; alpha = TwuAlpha)
+    @test Set([:alpha_M, :alpha_N, :alpha_L]) ⊆ Set(fitted_of(twu)) &&
+          !(:c1 in names_of(twu))
+    @test :Pc in names_of(CPA(["ethanol"]; translation = PenelouxTranslation))
+    # the `a` and `b` of the CPA are not those of the ideal gas of Reid
+    same = built(shifted, (; a = 0.9, b = 4.9e-5))
+    @test same.idealmodel.params.a[1] == shifted.idealmodel.params.a[1]
+    @test same.idealmodel.params.coeffs[1] == shifted.idealmodel.params.coeffs[1]
+    # the shift moves the volume and nothing else
+    v = volume(built(shifted, (; translation_v_shift = 2.0e-6)), 1.0e5, 300.0)
+    @test v ≈ volume(shifted, 1.0e5, 300.0) - 2.0e-6 rtol = 1.0e-8
+
+    # a mixture: the model is the one that Clapeyron builds from the same values, with its `k`
+    K = [0.0 0.07; 0.07 0.0]
+    fresh(Tc, Pc) = PR(TWO; userlocations = (; Mw = [46.0, 18.0], Tc, Pc, k = K))
+    start = fresh([513.0, 647.0], [6.1e6, 2.2e7])
+    @test Set([:k12, :Tc_1, :Pc_2, :acentricfactor_1]) ⊆ Set(names_of(start))
+    @test fitted_of(start) == [:k12]
+    moved = built(start, (; Tc_1 = 520.0, Pc_2 = 2.1e7))
+    reference = fresh([520.0, 647.0], [6.1e6, 2.1e7])
+    @test moved.params.a.values ≈ reference.params.a.values rtol = 1.0e-13
+    @test moved.params.b.values ≈ reference.params.b.values rtol = 1.0e-13
+    # the same in a pure substance
+    one = built(PR(["ethanol"]), (; Tc = 520.0, Pc = 5.0e6))
+    @test one.params.a[1] ≈
+          PR(["ethanol"]; userlocations = (; Mw = [46.0], Tc = [520.0], Pc = [5.0e6])).params.a[1] rtol =
+        1.0e-13
+
+    # the association of a component and between two
+    saft = PCSAFT(TWO)
+    @test Set([:segment_1, :sigma_2, :epsilon_assoc_1, :epsilon_assoc12, :bondvol12]) ⊆
+          Set(names_of(saft))
+    m = built(saft, (; epsilon_assoc12 = 2000.0, epsilon_assoc_1 = 2700.0, sigma_2 = 3.1))
+    @test Clapeyron.raw_values(m.params.epsilon_assoc)[1:3] == [2700.0, 2000.0, 2000.0]
+    @test m.params.sigma[2, 2] ≈ 3.1e-10
+    @test_throws ArgumentError built(saft, (; segment_3 = 1.0))
+    # the derivative in a parameter of a component integrates to the change of the value
+    data = FitData(ThermophysicalDB.FitGroup[], String[], UInt8[], :none, false, 0)
+    for (model, name, a, b) in ((saft, :segment_1, 2.3, 2.4), (start, :Tc_1, 510.0, 512.0))
+        r = FitProblem(data, wrap(model), NamedTuple{(name,)}((a,))).build
+        f(x) = pressure(r(NamedTuple{(name,)}((x,))).model, 6.0e-5, 330.0, [0.4, 0.6])
+        nodes = (
+            0.0,
+            0.5384693101056831,
+            -0.5384693101056831,
+            0.906179845938664,
+            -0.906179845938664,
+        )
+        weights = (
+            0.5688888888888889,
+            0.4786286704993665,
+            0.4786286704993665,
+            0.2369268850561891,
+            0.2369268850561891,
+        )
+        integral =
+            sum(
+                w * ForwardDiff.derivative(f, (a + b) / 2 + (b - a) / 2 * x) for
+                (x, w) in zip(nodes, weights)
+            ) * (b - a) / 2
+        @test integral ≈ f(b) - f(a) rtol = 1.0e-7
+    end
 end

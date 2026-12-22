@@ -3,28 +3,134 @@
 # The parts of a model whose parameters of one component are named with a prefix.
 const PART_PREFIXES = (alpha = :alpha, translation = :translation, ideal = :idealmodel)
 
-# Where a parameter of a submodel is, as (submodel, name), or `nothing` when `name` is not one:
-# the two names without a prefix (`acentricfactor`, `Vc`), or a name with the prefix of its part.
-function own_parameter(model, name::Symbol)
-    haskey(OWN_PARAMETERS, name) && return OWN_PARAMETERS[name]
+# Where the submodel `sub` of a cubic is: in the model, or in the cubic part of the CPA.
+function part_path(model, sub::Symbol)
+    hasproperty(model, sub) && return [sub]
+    hasproperty(model, :cubicmodel) &&
+        hasproperty(model.cubicmodel, sub) &&
+        return [:cubicmodel, sub]
+    return nothing
+end
+
+# The parameters at `path` (a submodel, or the equation for an empty path); `nothing` without them,
+# or when they belong to groups and not to components.
+function params_at(model, path)
+    part = getpath(model, path)
+    hasproperty(part, :params) && !hasproperty(part, :groups) || return nothing
+    return part.params
+end
+
+# Where the parameter `name` of the component `i` is, when it is one of a submodel: the two names
+# without a prefix (`acentricfactor`, `Vc`), or a name with the prefix of its part. `nothing` when
+# the model has none.
+function own_place(model, name::Symbol, i::Int)
+    if haskey(OWN_PARAMETERS, name)
+        return place_in(model, part_path(model, OWN_PARAMETERS[name]), name, i)
+    end
     text = String(name)
     for (prefix, sub) in pairs(PART_PREFIXES)
         head = string(prefix, '_')
         startswith(text, head) || continue
-        param = Symbol(chopprefix(text, head))
-        return has_single(model, sub, param) ? (sub, param) : nothing
+        return place_in(model, part_path(model, sub), Symbol(chopprefix(text, head)), i)
     end
     return nothing
 end
 
-function has_single(model, sub::Symbol, param::Symbol)
-    hasproperty(model, sub) || return false
-    part = getproperty(model, sub)
-    hasproperty(part, :params) && hasproperty(part.params, param) || return false
-    return is_single(getproperty(part.params, param))
+function place_in(model, path, param::Symbol, i::Int)
+    path === nothing && return nothing
+    params = params_at(model, path)
+    params !== nothing && hasproperty(params, param) || return nothing
+    is_component(getproperty(params, param), i) || return nothing
+    return OwnParameter(path, param, i, get(DEFAULT_FACTORS, param, 1.0))
 end
 
-is_single(p) = p isa Clapeyron.SingleParam && eltype(p.values) <: AbstractFloat
+# The same for a pure substance, where the parameters of the equation itself are set by the
+# estimation of Clapeyron: an error for a name of a submodel that the model does not have.
+function own_parameter(model, name::Symbol)
+    own = own_place(model, name, 1)
+    # the cubic part of the CPA has a critical pressure and the CPA has none
+    if own === nothing &&
+       hasproperty(model, :cubicmodel) &&
+       !hasproperty(model.params, name)
+        own = place_in(model, [:cubicmodel], name, 1)
+    end
+    own === nothing && haskey(OWN_PARAMETERS, name) || return own
+    throw(
+        ArgumentError(
+            "the parameter $(repr(name)) belongs to the $(OWN_PARAMETERS[name]) of the equation, which $(nameof(typeof(model))) does not have",
+        ),
+    )
+end
+
+# The place of `name` of a component of a mixture, `segment_1`: a parameter of a submodel, of the
+# equation, or of the cubic part of the CPA. `nothing` when the name is not one.
+function component_place(model, name::Symbol)
+    m = match(r"^(.+)_([0-9]+)$", String(name))
+    m === nothing && return nothing
+    base, i = Symbol(m.captures[1]::SubString{String}),
+    parse(Int, m.captures[2]::SubString{String})
+    1 <= i <= length(model) || return nothing
+    is_multifluid(model) && return nothing
+    own = own_place(model, base, i)
+    own === nothing || return own
+    for path in equation_paths(model)
+        own = place_in(model, path, base, i)
+        own === nothing || return own
+    end
+    return nothing
+end
+
+equation_paths(model) =
+    hasproperty(model, :cubicmodel) ? [Symbol[], [:cubicmodel]] : [Symbol[]]
+
+# Whether `p` has a number for the component `i`: one for each component, the diagonal of the pairs,
+# or the association of the sites of the component (with one value: those of a component with
+# several are parameters of the equation that a fit does not reach).
+is_component(p, i::Int) = false
+is_component(p::Clapeyron.SingleParam, i::Int) =
+    eltype(p.values) <: AbstractFloat && i <= length(p.values)
+is_component(p::Clapeyron.PairParam, i::Int) =
+    eltype(p.values) <: AbstractFloat && i <= size(p.values, 1)
+is_component(p::Clapeyron.AssocParam, i::Int) =
+    allequal(Clapeyron.raw_values(p)[k] for k in association_entries(p, i, i)) &&
+    !isempty(association_entries(p, i, i))
+
+# The positions of the association of the sites of `i` with those of `j` in the stored values.
+function association_entries(p::Clapeyron.AssocParam, i::Int, j::Int)
+    v = p.values
+    return findall(v.indices) do index
+        a, b, _, _ = Clapeyron.Compressed4DMatrices.idx_to_ijab(index)
+        return (a, b) == (i, j) || (a, b) == (j, i)
+    end
+end
+
+own_param(model, own::OwnParameter) =
+    getproperty(getpath(model, own.path).params, own.param)
+
+own_value(model, own::OwnParameter) =
+    Float64(component_value(own_param(model, own), own.i)) / own.factor
+component_value(p::Clapeyron.SingleParam, i::Int) = p.values[i]
+component_value(p::Clapeyron.PairParam, i::Int) = p.values[i, i]
+component_value(p::Clapeyron.AssocParam, i::Int) =
+    Clapeyron.raw_values(p)[first(association_entries(p, i, i))]
+
+# The parameter set in the model, which still has to be recombined.
+set_own!(model, own::OwnParameter, x) =
+    set_component!(own_param(model, own), own.i, x * own.factor)
+function set_component!(p::Clapeyron.SingleParam, i::Int, x)
+    p.values[i] = x
+    p.ismissingvalues[i] = false
+    return nothing
+end
+function set_component!(p::Clapeyron.PairParam, i::Int, x)
+    p.values[i, i] = x
+    p.ismissingvalues[i, i] = false
+    return nothing
+end
+function set_component!(p::Clapeyron.AssocParam, i::Int, x)
+    Clapeyron.raw_values(p)[association_entries(p, i, i)] .= x
+    return nothing
+end
 
 # The activity model that a model is, or that its mixing rule holds; `nothing` without one.
 function activity_of(model)
@@ -40,15 +146,21 @@ end
 # excess Gibbs energy of an activity model.
 const PROBE_PRESSURE = 1.0e5
 
-function probe(model)
+function probe(model, V = probe_volume(model))
     n = length(model)
     # not an equimolar mixture, where the effects of two parameters could cancel
     z = [Float64(i) for i = 1:n] ./ (n * (n + 1) / 2)
     T = probe_temperature(model)
     model isa Clapeyron.ActivityModel &&
         return Float64(Clapeyron.excess_gibbs_free_energy(model, PROBE_PRESSURE, T, z))
-    V = 3 * Clapeyron.lb_volume(model, T, z)
     return Float64(Clapeyron.eos(model, V, T, z))
+end
+
+function probe_volume(model)
+    model isa Clapeyron.ActivityModel && return NaN
+    n = length(model)
+    z = [Float64(i) for i = 1:n] ./ (n * (n + 1) / 2)
+    return 3 * Float64(Clapeyron.lb_volume(model, probe_temperature(model), z))
 end
 
 function probe_temperature(model)
@@ -58,20 +170,35 @@ end
 
 # Whether `change!(copy of model)` changes the equation.
 function acts(change!::F, model) where {F}
-    before = probe(model)
+    # at the same state before and after: the covolume may change too
+    V = probe_volume(model)
+    before = probe(model, V)
     changed = deepcopy(model)
     change!(changed)
-    after = probe(changed)
+    after = probe(changed, V)
     return !isapprox(before, after; rtol = 1.0e-10)
 end
 
-function own_acts(model, (sub, name)::Tuple{Symbol,Symbol})
+function own_acts(model, own::OwnParameter)
+    x = own_value(model, own)
+    isfinite(x) || return false
+    step =
+        !iszero(x) ? 0.1 * abs(x) :
+        own.param === :v_shift ? 0.1 * volume_scale(model) : 1.0e-3
     return acts(model) do m
-        values = getproperty(getproperty(m, sub).params, name).values
-        values[1] += iszero(values[1]) ? 1.0e-3 : 0.1 * abs(values[1])
+        set_own!(m, own, x + step)
         Clapeyron.recombine!(m)
     end
 end
+
+# The covolume of an equimolar mixture (m3/mol).
+volume_scale(model) = Float64(
+    Clapeyron.lb_volume(
+        model,
+        probe_temperature(model),
+        fill(1 / length(model), length(model)),
+    ),
+)
 
 # The check is for the equations whose mixing rule decides it, the cubics; the cross terms of the
 # others always enter the equation.
@@ -149,27 +276,154 @@ function either_side(x::Float64, spread::Real, least::Real)
     return (x, x - width, x + width)
 end
 
-# The parameters of one component in the submodel of `prefix`, as `name => (initial, lower, upper)`,
-# only those that change the equation (a translation computed from the critical constants writes over
-# its own shift). A coefficient that is zero is left out: the correlation does not use it.
-function own_entries(model, prefix::Symbol; spread::Real = 0.5)
-    sub = PART_PREFIXES[prefix]
+# (initial, lower, upper) of the parameter `name` of a component whose value is `x`. A value of zero
+# says nothing of the size of the parameter: only a volume shift has bounds then.
+function own_spec(model, name::Symbol, x::Float64; spread::Real = 0.5)
+    name === :sigma && return around(x, spread / 2)
+    name === :Tc && return around(x, 0.1)
+    name === :Pc && return around(x, 0.3)
+    name === :lambda_r && return around(x, spread; lower = 6.5, upper = 4x)
+    name === :acentricfactor && return (x, -0.5, 1.5)
+    name === :bondvol &&
+        1.0e-4 < x < 0.5 &&
+        return around(x, spread; lower = 1.0e-4, upper = 0.5)
+    if iszero(x)
+        name === :translation_v_shift || return (0.0, -Inf, Inf)
+        return either_side(0.0, spread, 0.3 * volume_scale(model))
+    end
+    return either_side(x, spread, 0.0)
+end
+
+# The parameters of the component `i` in the parameters at `path`, as `name => (initial, lower,
+# upper)`, only those that change the equation (a translation computed from the critical constants
+# writes over its own shift, and a cubic calculates its `a` and `b`).
+function component_entries(model, path, i::Int, prefix::Symbol; spread::Real = 0.5)
     entries = Pair{Symbol,NTuple{3,Float64}}[]
-    (hasproperty(model, sub) && hasproperty(getproperty(model, sub), :params)) ||
-        return entries
-    params = getproperty(model, sub).params
-    for name in propertynames(params)
-        name in (:Mw, :acentricfactor, :Vc, :Tc, :Pc) && continue
-        p = getproperty(params, name)
-        is_single(p) && length(p.values) == 1 || continue
-        x = Float64(p.values[1])
-        (isfinite(x) && !iszero(x) && own_acts(model, (sub, name))) || continue
-        push!(entries, Symbol(prefix, '_', name) => either_side(x, spread, 0.0))
+    # `A12` and `A21` are of the pair, not of a component
+    model isa Union{Clapeyron.MargulesModel,Clapeyron.VanLaarModel} && return entries
+    params = path === nothing ? nothing : params_at(model, path)
+    params === nothing && return entries
+    for param in propertynames(params)
+        param === :Mw && continue
+        own = place_in(model, path, param, i)
+        own === nothing && continue
+        # the diagonal of the pairs of an activity model is zero by definition
+        model isa Clapeyron.ActivityModel &&
+            getproperty(params, param) isa Clapeyron.PairParam &&
+            continue
+        is_calculated(getproperty(params, param), i) && continue
+        is_shared(model, path, getproperty(params, param)) && continue
+        own_acts(model, own) || continue
+        name =
+            prefix === Symbol("") || haskey(OWN_PARAMETERS, param) ? param :
+            Symbol(prefix, '_', param)
+        push!(entries, name => own_spec(model, name, own_value(model, own); spread))
     end
     return entries
 end
 
+# Whether Clapeyron calculated the value for the component from other parameters (the `a` and `b` of
+# a cubic): those are the ones to fit.
+is_calculated(p::Clapeyron.SingleParam, i::Int) =
+    p.ismissingvalues[i] && !iszero(p.values[i])
+is_calculated(p::Clapeyron.PairParam, i::Int) =
+    p.ismissingvalues[i, i] && !iszero(p.values[i, i])
+is_calculated(p, i::Int) = false
+
+# Whether the parameter of a submodel is the same object as one of the equation (the `c1` of the CPA
+# and of its alpha function).
+is_shared(model, path, p) = any(equation_paths(model)) do other
+    other == path && return false
+    length(other) >= length(path) && return false
+    params = params_at(model, other)
+    return params !== nothing &&
+           any(n -> getproperty(params, n) === p, propertynames(params))
+end
+
+# Those of the submodel of `prefix` of a pure substance, without the names that have no prefix.
+own_entries(model, prefix::Symbol; spread::Real = 0.5) = filter!(
+    e -> !haskey(OWN_PARAMETERS, first(e)),
+    component_entries(model, part_path(model, PART_PREFIXES[prefix]), 1, prefix; spread),
+)
+
+# Every parameter of the component `i`: of the equation, of the cubic part of the CPA and of the
+# submodels, as (name, part, spec).
+function all_entries(model, i::Int)
+    found = Tuple{Symbol,Symbol,NTuple{3,Float64}}[]
+    seen = Set{Symbol}()
+    function add(path, prefix, part)
+        for (name, spec) in component_entries(model, path, i, prefix)
+            name in seen && continue
+            push!(seen, name)
+            push!(found, (name, part, spec))
+        end
+    end
+    for path in equation_paths(model)
+        add(path, Symbol(""), :residual)
+    end
+    for (prefix, sub) in pairs(PART_PREFIXES)
+        add(part_path(model, sub), prefix, prefix)
+    end
+    return found
+end
+
+# Where the value of a parameter comes from: the files of Clapeyron, or the user (a file of theirs,
+# or a value given to the constructor, which has no file).
+const CLAPEYRON_FILES = pkgdir(Clapeyron)
+function origin_of(p)
+    files = hasproperty(p, :sourcecsvs) ? p.sourcecsvs : nothing
+    (files === nothing || isempty(files)) && return :given
+    return all(f -> startswith(f, CLAPEYRON_FILES), files) ? :clapeyron : :given
+end
+
+# The origin of a parameter of a component; `package_values` in the options of the model are the
+# parameters whose value this package gave to the constructor (`plan_model`).
+function own_origin(m::ClapeyronModel, name::Symbol, own)
+    own === nothing && return :clapeyron
+    base = is_mixture(m) ? Symbol(replace(String(name), r"_[0-9]+$" => "")) : name
+    base in get(m.options, :package_values, ()) && return :package
+    return origin_of(own_param(m.model, own))
+end
+
+# The place of a parameter of a pure substance, also of the equation itself.
+function pure_place(model, name::Symbol)
+    own = own_place(model, name, 1)
+    own === nothing || return own
+    for path in equation_paths(model)
+        own = place_in(model, path, name, 1)
+        own === nothing || return own
+    end
+    return nothing
+end
+
+# Clapeyron calculates the `a` and `b` of a cubic from `Tc` and `Pc`, and does it again only when
+# they are marked as missing, which it loses for `a` (0.6.31): a model with another `Tc` kept the `a`
+# of the first one. This is the model with the mark on every value that follows from `Tc` and `Pc`.
+function with_calculated_ab(m::ClapeyronModel)
+    model = m.model
+    model isa Clapeyron.CubicModel &&
+    hasproperty(model.params, :Pc) &&
+    model.params.a isa Clapeyron.PairParam || return m
+    diagonal = [CartesianIndex(i, i) for i = 1:length(model)]
+    marked = deepcopy(model)
+    fields = (:a, :b)
+    for f in fields
+        getproperty(marked.params, f).ismissingvalues[diagonal] .= true
+    end
+    calculated = deepcopy(marked)
+    Clapeyron.recombine!(calculated)
+    for f in fields
+        p, c = getproperty(marked.params, f), getproperty(calculated.params, f)
+        for k in diagonal
+            # a value that the user gave stays as it is
+            p.ismissingvalues[k] = isapprox(p.values[k], c.values[k]; rtol = 1.0e-10)
+        end
+    end
+    return ClapeyronModel(marked, m.constructor, m.components, m.options)
+end
+
 function ThermophysicalDB.parameter_catalogue(m::ClapeyronModel)
+    m = with_calculated_ab(m)
     entries = is_mixture(m) ? mixture_catalogue(m) : pure_catalogue(m)
     return ThermophysicalDB.ParameterCatalogue(
         string(ThermophysicalDB.model_label(m), " of ", join(m.components, " + ")),
@@ -177,8 +431,8 @@ function ThermophysicalDB.parameter_catalogue(m::ClapeyronModel)
     )
 end
 
-catalogue_entry(name, part, spec, default) =
-    ThermophysicalDB.CatalogueEntry(name, part, spec..., default)
+catalogue_entry(name, part, spec, default, origin) =
+    ThermophysicalDB.CatalogueEntry(name, part, spec..., default, origin)
 
 part_of(name::Symbol) =
     name === :acentricfactor ? :alpha :
@@ -194,18 +448,28 @@ part_of(name::Symbol) =
 function pure_catalogue(m::ClapeyronModel)
     entries = ThermophysicalDB.CatalogueEntry[]
     known = Set{Symbol}()
-    if m.model isa Clapeyron.EoSModel && has_family(m.model)
+    m.model isa Clapeyron.EoSModel && !is_multifluid(m.model) || return entries
+    if has_family(m.model)
         defaults = ThermophysicalDB.default_parameters(m)
         for (name, spec) in pairs(defaults.parameters)
             push!(known, name)
+            origin = own_origin(m, name, pure_place(m.model, name))
             push!(
                 entries,
-                catalogue_entry(name, part_of(name), spec, !(name in defaults.fixed)),
+                catalogue_entry(
+                    name,
+                    part_of(name),
+                    spec,
+                    !(name in defaults.fixed),
+                    origin,
+                ),
             )
         end
     end
-    for prefix in keys(PART_PREFIXES), (name, spec) in own_entries(m.model, prefix)
-        name in known || push!(entries, catalogue_entry(name, prefix, spec, false))
+    for (name, part, spec) in all_entries(m.model, 1)
+        name in known && continue
+        origin = own_origin(m, name, pure_place(m.model, name))
+        push!(entries, catalogue_entry(name, part, spec, false, origin))
     end
     return entries
 end
@@ -219,6 +483,9 @@ function mixture_catalogue(m::ClapeyronModel)
     kinds = collect(Symbol, defaults)
     known === nothing || append!(kinds, known.others)
     is_multifluid(m.model) || activity === m.model || append!(kinds, (:k, :l))
+    hasproperty(m.model, :params) &&
+        has_association(m.model.params) &&
+        append!(kinds, ASSOCIATION_KINDS)
     for kind in unique!(kinds)
         specs = try
             mixture_default_parameters(m; pairs = kind).parameters
@@ -230,8 +497,48 @@ function mixture_catalogue(m::ClapeyronModel)
             activity !== nothing && !(kind in (:k, :l)) ? :activity :
             is_multifluid(m.model) || m.model isa Clapeyron.CubicModel ? :mixing : :residual
         for (name, spec) in pairs(specs)
-            push!(entries, catalogue_entry(name, part, spec, kind in defaults))
+            origin = pair_origin(m.model, name, kind, first(spec), keys(specs))
+            push!(entries, catalogue_entry(name, part, spec, kind in defaults, origin))
         end
     end
+    # the parameters of each component; an activity model and a multifluid model have none here but
+    # those of the activity model itself (the `r` and `q` of UNIQUAC)
+    is_multifluid(m.model) && return entries
+    for i = 1:length(m.components), (name, part, spec) in all_entries(m.model, i)
+        full = Symbol(name, '_', i)
+        origin = own_origin(m, full, component_place(m.model, full))
+        push!(entries, catalogue_entry(full, part, spec, false, origin))
+    end
     return entries
+end
+
+# The origin of a pair parameter: `k` and `l` follow from the cross terms of Clapeyron, and a start
+# that is not the value of the model is one of this package.
+function pair_origin(model, name::Symbol, kind::Symbol, start::Float64, names)
+    kind in (:k, :l) && return :clapeyron
+    _, i, j = ThermophysicalDB.parse_pair_name(name, length(model))
+    setting = pair_setting(model, name, kind, i, j, names)
+    isequal(pair_value(model, setting), start) || return :package
+    (isempty(setting.path) || setting.rule === :departure) && return :clapeyron
+    return origin_of(getpath(model, setting.path))
+end
+
+ThermophysicalDB.plan_catalogue(m::ClapeyronModel) =
+    ThermophysicalDB.parameter_catalogue(m).entries
+
+# The submodels of the equation, by the keywords of the constructors of Clapeyron.
+function ThermophysicalDB.plan_submodels(m::ClapeyronModel)
+    found = Pair{Symbol,String}[]
+    hasproperty(m.model, :cubicmodel) &&
+        push!(found, :cubicmodel => string(nameof(typeof(m.model.cubicmodel))))
+    for sub in (:alpha, :translation, :mixing, :idealmodel)
+        path = part_path(m.model, sub)
+        path === nothing ||
+            push!(found, sub => string(nameof(typeof(getpath(m.model, path)))))
+    end
+    activity = activity_of(m.model)
+    activity === nothing ||
+        activity === m.model ||
+        push!(found, :activity => string(nameof(typeof(activity))))
+    return found
 end

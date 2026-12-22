@@ -138,6 +138,12 @@ function mixture_evaluate!(
     return mixture_loop!(out, spec.f, m.model, spec.phased, ph, args, nc, guess)
 end
 
+# The stability test of Clapeyron (`phase = :stable`) has no value for a multifluid model when a
+# component is absent (the second derivatives in its amount are infinite), so an edge of the
+# composition (a pure fluid, a binary of a model of five) had no value either. An absent component is
+# given as a trace there, which changes the properties by about as much.
+const TRACE_FRACTION = 1.0e-12
+
 # One point: the conditions before the composition, and the composition as a vector.
 function mixture_point(
     f::F,
@@ -151,6 +157,7 @@ function mixture_point(
     k = length(point) - n
     conditions = ntuple(j -> point[j], k)
     z = [point[k+j] for j = 1:n]
+    phased && phase === :stable && replace!(x -> iszero(x) ? x + TRACE_FRACTION : x, z)
     if !isnan(guess)
         return phased ? f(model, conditions..., z; phase, guess) :
                f(model, conditions..., z; guess)
@@ -191,7 +198,7 @@ end
 # is closer to the point of the model when the parameters are far from the data; then the default
 # method from its own start; then the fugacity method. The result is the whole state of the point
 # (the pressure or the temperature, the volumes of the two phases and the composition of the other
-# phase), or `nothing`.
+# phase), or `nothing`. A root very far from the `guess` is not the measured point (`near_guess`).
 function saturation_state(
     solve::F,
     estimate::E,
@@ -207,20 +214,36 @@ function saturation_state(
         # a start is a number, also in a fit with dual numbers (where the estimate is one)
         from(start) =
             method(; NamedTuple{(key,)}((Float64(Clapeyron.primalval(start)),))...)
-        state = state_or_nothing(solve, model, x, z, from(guess))
+        near(state) = near_guess(key, state, guess)
+        state = near(state_or_nothing(solve, model, x, z, from(guess)))
         state === nothing || return state
         start = estimate_or_nan(estimate, model, x, z, guess)
         if isfinite(start) && start > 0
-            state = state_or_nothing(solve, model, x, z, from(start))
+            state = near(state_or_nothing(solve, model, x, z, from(start)))
             state === nothing || return state
         end
-        state = state_or_nothing(solve, model, x, z, method())
-    else
-        state = state_or_nothing(solve, model, x, z)
+        state = near(state_or_nothing(solve, model, x, z, method()))
+        state === nothing || return state
+        state = solve(model, x, z, fallback)
+        return isfinite(first(state)) ? near(state) : nothing
     end
+    state = state_or_nothing(solve, model, x, z)
     state === nothing || return state
     state = solve(model, x, z, fallback)
     return isfinite(first(state)) ? state : nothing
+end
+
+# How far from the measured value a root may be, as a ratio. Equal chemical potentials have other
+# solutions than the measured point: a dense one at 998 MPa for propane + oxygen of GERG-2008 at
+# 120 K, measured at 0.5 MPa. A factor of 100 in the pressure is far beyond the error of a model at
+# the start of a fit, and close to a factor of 2 in the temperature (ln p is linear in 1/T, with a
+# slope near -10 times the boiling temperature).
+const FARTHEST_ROOT = (p0 = 100.0, T0 = 2.0)
+
+function near_guess(key::Symbol, state, guess)
+    state === nothing && return nothing
+    ratio = getproperty(FARTHEST_ROOT, key)
+    return guess / ratio <= first(state) <= guess * ratio ? state : nothing
 end
 
 state_value(state) = state === nothing ? NaN : first(state)
@@ -373,6 +396,8 @@ end
 # solves volumes at a fixed pressure and temperature, so it fails only where a phase does not
 # exist, and costs a small fraction of a solved point. Two phases of the same molar volume (the
 # trivial solution, K = 1, of a supercritical state) are one phase, and the point has no value.
+# The coefficients take the pressure of the volumes: without it, Clapeyron 0.6.31 multiplies by the
+# density where it should divide.
 function measured_pressure(model, T, p, z, bubble::Bool; steps::Int = 3, inner::Int = 5)
     (isfinite(p) && p > 0) || return NaN
     known, other = bubble ? (:liquid, :vapour) : (:vapour, :liquid)
@@ -383,7 +408,7 @@ function measured_pressure(model, T, p, z, bubble::Bool; steps::Int = 3, inner::
     for _ = 1:steps
         Vk = Clapeyron.volume(model, p, T, z; phase = known)
         isfinite(Vk) || return estimate
-        φk = Clapeyron.VT_fugacity_coefficient(model, Vk, T, z)
+        φk = Clapeyron.VT_fugacity_coefficient(model, Vk, T, z, p)
         # the other phase starts from the composition that φ of the known phase alone gives (of the
         # element type of the model: dual numbers in a fit with a gradient)
         w = bubble ? z .* φk : z ./ φk
@@ -393,7 +418,7 @@ function measured_pressure(model, T, p, z, bubble::Bool; steps::Int = 3, inner::
         for _ = 1:inner
             Vo = Clapeyron.volume(model, p, T, w; phase = other)
             isfinite(Vo) || return estimate
-            φo = Clapeyron.VT_fugacity_coefficient(model, Vo, T, w)
+            φo = Clapeyron.VT_fugacity_coefficient(model, Vo, T, w, p)
             w .= z .* φk ./ φo
             S = sum(w)
             w ./= S
@@ -464,9 +489,21 @@ measured_form(f) =
 # same pressure, temperature and phase: the excess enthalpy and the excess volume (those of an
 # ideal mixture are zero).
 excess_enthalpy(model, p, T, z; phase = :unknown) =
-    Clapeyron.mixing(model, p, T, z, Clapeyron.enthalpy; phase)
+    mixing_property(model, p, T, z, Clapeyron.enthalpy; phase)
 excess_volume(model, p, T, z; phase = :unknown) =
-    Clapeyron.mixing(model, p, T, z, Clapeyron.volume; phase)
+    mixing_property(model, p, T, z, Clapeyron.volume; phase)
+
+# `Clapeyron.mixing` (methods/pT.jl:1123, 0.6.31) with the type of the result left to the
+# arithmetic: Clapeyron asserts the type of the conditions, which a model with dual numbers in
+# its parameters does not give.
+function mixing_property(model, p, T, z, property; phase = :unknown)
+    pure = Clapeyron.split_pure_model(model)
+    value = property(model, p, T, z; phase)
+    for i in eachindex(z)
+        value -= z[i] * property(pure[i], p, T; phase)
+    end
+    return value
+end
 
 mixture_molar_mass(model, z) = Clapeyron.molecular_weight(model, z)
 
@@ -677,8 +714,24 @@ function departure_entries(model, i::Int, j::Int)
     return Tuple(found)
 end
 
+# The association between the sites of two components, when the model has values for it.
+const ASSOCIATION_KINDS = (:epsilon_assoc, :bondvol)
+
+function association_setting(model, name::Symbol, alias::Symbol, i::Int, j::Int)
+    p =
+        hasproperty(model, :params) && hasproperty(model.params, alias) ?
+        getproperty(model.params, alias) : nothing
+    p isa Clapeyron.AssocParam && !isempty(association_entries(p, i, j)) || throw(
+        ArgumentError(
+            "the sites of the components $i and $j have no $(repr(alias)) in $(nameof(typeof(model))); a combining rule of `assoc_options` gives it",
+        ),
+    )
+    return PairParameter(name, alias, i, j, :association, [:params, alias], true)
+end
+
 function pair_setting(model, name::Symbol, alias::Symbol, i::Int, j::Int, names)
     n = length(model)
+    alias in ASSOCIATION_KINDS && return association_setting(model, name, alias, i, j)
     is_multifluid(model) &&
         alias in MULTIFLUID_KINDS &&
         return multifluid_setting(model, name, alias, i, j)
@@ -731,23 +784,33 @@ function mixture_problem(
 )
     parameters isa NamedTuple || throw(
         ArgumentError(
-            "the parameters of a mixture are a `NamedTuple` of pair parameters (`(k12 = (0.0, -0.3, 0.3),)`), got $(typeof(parameters))",
+            "the parameters of a mixture are a `NamedTuple` of parameters of its pairs or components (`(k12 = (0.0, -0.3, 0.3),)`), got $(typeof(parameters))",
         ),
     )
     isempty(parameters) && throw(ArgumentError("there are no parameters to fit"))
     n = length(model.components)
-    names = collect(keys(parameters))
+    given = collect(keys(parameters))
     settings = PairParameter[]
     specs = Tuple{Float64,Float64,Float64}[]
-    for name in names
+    # the parameters of the components, after those of the pairs
+    places = Pair{Symbol,OwnParameter}[]
+    for name in given
+        place = component_place(model.model, name)
+        place === nothing || push!(places, name => place)
+    end
+    names = [filter(n -> !any(p -> first(p) === n, places), given); first.(places)]
+    for name in names[1:(length(names)-length(places))]
         parsed = ThermophysicalDB.parse_pair_name(name, n)
         parsed === nothing && throw(
             ArgumentError(
-                "a fit of a mixture changes the parameters of the pairs of components (`k12`, `l12`, `epsilon12`, ... with the positions of the components in the model, see `pair_parameter`), got $(repr(name)); the parameters of the pure components are those of the model",
+                "a fit of a mixture changes the parameters of the pairs of components (`k12`, `l12`, `epsilon12`, ... with the positions of the components in the model, see `pair_parameter`) and of each component (`segment_1`, `acentricfactor_2`, ..., see `parameter_catalogue`), got $(repr(name))",
             ),
         )
         alias, i, j = parsed
         push!(settings, pair_setting(model.model, name, alias, i, j, names))
+        push!(specs, bounds_of(name, parameters[name]))
+    end
+    for (name, _) in places
         push!(specs, bounds_of(name, parameters[name]))
     end
     space = ParameterSpace([p => s for (p, s) in zip(names, specs)]; fixed)
@@ -755,39 +818,77 @@ function mixture_problem(
         model,
         nothing,
         Tuple(names),
-        Pair{Symbol,Tuple{Symbol,Symbol}}[],
+        places,
         settings,
+        isempty(places) ? Tuple{PairParameter,Float64}[] : kept_pairs(model.model),
     )
     return FitProblem(data, recipe, space; loss, deviation, penalty)
 end
 
+# The `k` and `l` of the pairs of a model, for a fit of the parameters of its components.
+function kept_pairs(model)
+    kept = Tuple{PairParameter,Float64}[]
+    n = length(model)
+    (is_multifluid(model) || model isa Clapeyron.ActivityModel) && return kept
+    for alias in (:l, :k), i = 1:n, j = (i+1):n
+        setting = try
+            pair_setting(model, ThermophysicalDB.pair_name(alias, i, j, n), alias, i, j, ())
+        catch err
+            err isa ArgumentError || rethrow()
+            continue        # the equation does not use this one
+        end
+        push!(kept, (setting, pair_value(model, setting)))
+    end
+    return kept
+end
+
 # The order in which the kinds are set: the sizes (`l`) first, since the combining rule of the
 # energy of some equations (SAFT-VR Mie) uses the cross size.
-kind_order(alias::Symbol) = alias === :l ? 1 : alias === :k ? 2 : 3
+# The association comes last: Clapeyron calculates it again when it recombines the others.
+kind_order(alias::Symbol) =
+    alias === :l ? 1 : alias === :k ? 2 : alias in ASSOCIATION_KINDS ? 4 : 3
 
 # The model of the parameters `θ` (in the order of the recipe): a copy of the template, with the
 # element type of the parameters, and the pairs set in it.
 function mixture_model(r::ClapeyronRecipe, θ::AbstractVector)
     template = r.template
-    eltype(θ) <: ForwardDiff.Dual &&
-        !carries_duals(template.model) &&
-        return tangent_model(r, θ)
-    # a fit of pairs goes by finite differences, so the parameters are usually `Float64`, the
-    # element type of the model; `promote_model` is only needed for another one (and Clapeyron
-    # 0.6.29 has no method of it for every part of a multifluid model)
+    if eltype(θ) <: ForwardDiff.Dual && is_multifluid(template.model)
+        # the mixing rule and the departure of a multifluid model with parameters of the type
+        # of the fit (`multifluid_duals.jl`); the template stays as it is
+        model = dual_multifluid(eltype(θ), template.model)
+        model === nothing && throw(
+            ArgumentError(
+                "the mixing rule $(nameof(typeof(template.model.mixing))) and the departure $(nameof(typeof(template.model.departure))) of this multifluid model have no parameters that can carry dual numbers: use a solver without derivatives",
+            ),
+        )
+        return with_pairs(r, template, model, θ)
+    end
+    if eltype(θ) <: ForwardDiff.Dual
+        # a copy with parameters of the type of the fit: promoted by Clapeyron, or in the twins
+        # of the extension (`twins.jl`) for the parts that Clapeyron fixes to `Float64`
+        has_twin(template.model) || throw(
+            ArgumentError(
+                "the parameters of $(nameof(typeof(template.model))) have a fixed `Float64` type in Clapeyron and the extension has no twin of it, so a fit of its pairs has no derivatives: use a solver without derivatives (the default chain of `fit_parameters` picks them, or `NLopt.LN_BOBYQA()`)",
+            ),
+        )
+        return with_pairs(r, template, dual_twin(eltype(θ), template.model), θ)
+    end
+    # the parameters are usually `Float64`, the element type of the model
     copy_ = deepcopy(template.model)
     model = eltype(θ) === Float64 ? copy_ : Clapeyron.promote_model(eltype(θ), copy_)
-    order = sortperm(r.pairs; by = p -> kind_order(p.alias), alg = Base.Sort.MergeSort)
-    k = 1
-    while k <= length(order)
-        first_pair = r.pairs[order[k]]
-        stop = k
-        while stop < length(order) && same_target(r.pairs[order[stop+1]], first_pair)
-            stop += 1
+    return with_pairs(r, template, model, θ)
+end
+
+# The pairs of the recipe set in `model` (a copy of the template), as a model of the package.
+function with_pairs(r::ClapeyronRecipe, template::ClapeyronModel, model, θ::AbstractVector)
+    if !isempty(r.own)
+        for (k, (_, own)) in enumerate(r.own)
+            set_own!(model, own, θ[length(r.pairs)+k])
         end
-        set_pairs!(model, r.pairs, order[k:stop], θ)
-        k = stop + 1
+        Clapeyron.recombine!(model)
+        set_all_pairs!(model, first.(r.kept), convert(Vector{eltype(θ)}, last.(r.kept)))
     end
+    set_all_pairs!(model, r.pairs, θ)
     # a fresh model has no solved states yet
     return ClapeyronModel(
         model,
@@ -795,6 +896,21 @@ function mixture_model(r::ClapeyronRecipe, θ::AbstractVector)
         template.components,
         merge(template.options, (; states = States())),
     )
+end
+
+function set_all_pairs!(model, pairs, θ)
+    order = sortperm(pairs; by = p -> kind_order(p.alias), alg = Base.Sort.MergeSort)
+    k = 1
+    while k <= length(order)
+        first_pair = pairs[order[k]]
+        stop = k
+        while stop < length(order) && same_target(pairs[order[stop+1]], first_pair)
+            stop += 1
+        end
+        set_pairs!(model, pairs, order[k:stop], θ)
+        k = stop + 1
+    end
+    return model
 end
 
 same_target(a::PairParameter, b::PairParameter) =
@@ -838,6 +954,20 @@ function set_pairs!(model, pairs, which, θ)
         end
     elseif p.rule === :entry
         getpath(model, p.path).values[1] = θ[only(which)]
+    elseif p.rule === :association
+        P = getpath(model, p.path)
+        for w in which
+            q = pairs[w]
+            Clapeyron.raw_values(P)[association_entries(P, q.i, q.j)] .= θ[w]
+        end
+    elseif p.rule === :departure && model.departure isa GenericEmpiricDeparture
+        # the factors of a model of dual numbers are apart from the departure functions
+        for w in which
+            q = pairs[w]
+            for k in departure_entries(model, q.i, q.j)
+                model.departure.F[k] = θ[w]
+            end
+        end
     elseif p.rule === :departure
         values = Clapeyron.SparseArrays.nonzeros(getpath(model, p.path).values)
         for w in which
@@ -873,6 +1003,8 @@ function pair_value(model, setting::PairParameter)
     end
     P = getpath(model, setting.path)
     setting.rule === :entry && return Float64(P.values[1])
+    setting.rule === :association &&
+        return Float64(Clapeyron.raw_values(P)[first(association_entries(P, i, j))])
     setting.rule in (:value, :reciprocal) && return Float64(P.values[i, j])
     copy_ = deepcopy(model)
     Q = getpath(copy_, setting.path)
@@ -894,7 +1026,7 @@ end
 # The pairs (i, j) that a kind has: both orders for the parameters of an activity model, which are
 # not symmetric.
 function pairs_of_kind(activity, kind::Symbol, n::Int)
-    both = activity !== nothing && !(kind in (:k, :l))
+    both = activity !== nothing && !(kind in (:k, :l)) && !(kind in ASSOCIATION_KINDS)
     return [(i, j) for i = 1:n for j = 1:n if i < j || (both && i != j)]
 end
 
@@ -917,6 +1049,8 @@ function mixture_default_parameters(m::ClapeyronModel; pairs = nothing)
         isfinite(x0) || (x0 = 0.0)
         spec = if kind in (:k, :l)
             (clamp(x0, -0.5, 0.5), -0.5, 0.5)
+        elseif setting.rule === :association
+            own_spec(m.model, kind, x0)
         elseif setting.rule in (:reciprocal, :departure) || kind in (:gamma_T, :gamma_v)
             # beta and gamma are factors near one (GERG-2008 has them from about 0.7 to 1.6) and
             # F weights a departure function fitted with F = 1 or a value of the same order
@@ -947,6 +1081,7 @@ function measured_problem(problem::FitProblem; penalty::Real = 100.0)
         r.names,
         r.own,
         r.pairs,
+        r.kept,
     )
     return FitProblem(
         problem.data,
@@ -956,6 +1091,7 @@ function measured_problem(problem::FitProblem; penalty::Real = 100.0)
         problem.deviation,
         max(problem.penalty, Float64(penalty)),
         problem.balance,
+        problem.lagrangian,
     )
 end
 
@@ -986,6 +1122,7 @@ function narrowed_problem(problem::FitProblem, θ::AbstractVector, fraction::Rea
         problem.deviation,
         problem.penalty,
         problem.balance,
+        problem.lagrangian,
     )
 end
 
@@ -993,7 +1130,10 @@ end
 ThermophysicalDB.search_problem(
     problem::FitProblem{<:ClapeyronRecipe};
     penalty::Real = 100.0,
-) = isempty(problem.build.pairs) ? nothing : measured_problem(problem; penalty)
+) =
+    isempty(problem.build.pairs) ||
+    length(ThermophysicalDB.free_initial(problem.space)) >
+    length(ThermophysicalDB.HALTON_PRIMES) ? nothing : measured_problem(problem; penalty)
 
 # The problem with the balance of the groups of a result of the same data.
 balanced_as(problem::FitProblem, result::FitResult) =
@@ -1026,6 +1166,11 @@ function ThermophysicalDB.fit_pairs(
             kwargs...,
         )
     end
+    isempty(problem.lagrangian) || throw(
+        ArgumentError(
+            "a fit with constraints (`fixed` or `conditions` of `fit_plan`) uses the default solver",
+        ),
+    )
     quick = measured_problem(problem; penalty = search_penalty)
     s = problem.space
     candidates = ThermophysicalDB.start_candidates(

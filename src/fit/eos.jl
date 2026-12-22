@@ -281,6 +281,21 @@ function parse_pair_name(name::Symbol, n::Integer)
 end
 
 """
+    OwnParameter
+
+A parameter of one component that the package sets in a [`ClapeyronModel`](@ref) by itself: `param`
+in the parameters of the submodel at `path` (empty for the equation itself), at the component `i`,
+as the number of the fit times `factor`. An association parameter sets the sites of the component
+with itself.
+"""
+struct OwnParameter
+    path::Vector{Symbol}
+    param::Symbol
+    i::Int
+    factor::Float64
+end
+
+"""
     ClapeyronRecipe
 
 The function that a [`FitProblem`](@ref) of a [`ClapeyronModel`](@ref) uses to build the model
@@ -297,18 +312,25 @@ struct ClapeyronRecipe{T<:ClapeyronModel,E}
     names::Tuple{Vararg{Symbol}}
     # The parameters that sit in a submodel (the acentric factor of the alpha function, the
     # critical volume of the translation), which Clapeyron's estimation cannot reach: each is
-    # the name of the parameter with its path in the model. They come last in `names`.
-    own::Vector{Pair{Symbol,Tuple{Symbol,Symbol}}}
-    # The parameters of pairs of components of a mixture (see `PairParameter`): they come after
-    # the others in `names`.
+    # the name of the parameter with its place in the model. The parameters of the components of a
+    # mixture are here too. They come last in `names`.
+    own::Vector{Pair{Symbol,OwnParameter}}
+    # The parameters of pairs of components of a mixture (see `PairParameter`), before `own` in
+    # `names`.
     pairs::Vector{PairParameter}
+    # The `k` and `l` of the template, set again when a parameter of a component changes: Clapeyron
+    # calculates the cross terms from the components without them.
+    kept::Vector{Tuple{PairParameter,Float64}}
 end
 
 ClapeyronRecipe(template, estimation, names) =
-    ClapeyronRecipe(template, estimation, names, Pair{Symbol,Tuple{Symbol,Symbol}}[])
+    ClapeyronRecipe(template, estimation, names, Pair{Symbol,OwnParameter}[])
 
 ClapeyronRecipe(template, estimation, names, own) =
     ClapeyronRecipe(template, estimation, names, own, PairParameter[])
+
+ClapeyronRecipe(template, estimation, names, own, pairs) =
+    ClapeyronRecipe(template, estimation, names, own, pairs, Tuple{PairParameter,Float64}[])
 
 Base.show(io::IO, r::ClapeyronRecipe) =
     print(io, "ClapeyronRecipe(", r.template, ", ", r.names, ")")
@@ -318,10 +340,14 @@ Base.show(io::IO, r::ClapeyronRecipe) =
 
 The automatic differentiation that the function `build` of a [`FitProblem`](@ref) can go
 through: `:forward` (dual numbers of ForwardDiff, the default) or `:finite` when the model cannot
-carry dual numbers (the parameters of the CPA of Clapeyron have a fixed `Float64` type). The
-`:optimization` backend takes it when `ad = :auto`.
+carry dual numbers (a part of it has parameters of a fixed `Float64` type and no twin): such a fit
+takes solvers without derivatives. The `:optimization` backend reads it when `ad = :auto`.
 """
 differentiation_hint(build) = :forward
+
+# Whether the critical point is data of the default fit of `model` ([`fit_plan`](@ref),
+# `critical_point = :auto`): not for the SAFT equations and the CPA of the extension of Clapeyron.
+fits_critical_point(model) = true
 
 """
     default_parameters(model; critical = nothing, free_critical = false, spread = 0.5, free = (), pairs = nothing)
@@ -338,8 +364,7 @@ Clapeyron for each family of equations:
   - Cubic (PR, SRK, ...): `Tc` and `Pc`, fixed at the values of `critical` when it is given (the
     equation is built on them), and the acentric factor of the alpha function and, when the
     equation has a Peneloux translation, the critical volume that sets its shift. The last two are
-    set by this package and not by Clapeyron (see `FitProblem`); the optimizer differentiates them
-    by finite differences. An alpha function with parameters of its own (Twu, Mathias-Copeman, ...)
+    set by this package and not by Clapeyron (see `FitProblem`). An alpha function with parameters of its own (Twu, Mathias-Copeman, ...)
     gives those (`alpha_M`, `alpha_N`, ...) and a translation with a shift of its own
     `translation_v_shift`.
 

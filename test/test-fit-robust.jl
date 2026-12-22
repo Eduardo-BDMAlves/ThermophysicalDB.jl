@@ -53,8 +53,15 @@ end
     @test result.parameters.b0 ≈ F.TRUTH.b0 rtol = 1.0e-3
     s = result.solution
     @test s isa RobustSolution
-    # the stages of growing order of a model with dual numbers
-    @test [r.method for r in s.stages[1:3]] == [:levenberg_marquardt, :newton, :chebyshev]
+    # Newton and Chebyshev wait for a result that is not confirmed
+    @test first(s.stages).method === :levenberg_marquardt
+    @test !any(r -> r.method in (:newton, :chebyshev), s.stages)
+    names(n) = [
+        ThermophysicalDB.stage_name(st) for
+        st in ThermophysicalDB.default_stages(:forward, n)
+    ]
+    @test names(3) == [:levenberg_marquardt, :bobyqa, :newton, :chebyshev, :nomad, :cmaes]
+    @test names(1)[1:2] == [:levenberg_marquardt, :interpolated_gauss_newton]
     @test any(r -> r.status === :confirmed, s.stages)
     @test all(r -> r.loss <= r.before, s.stages)
     @test occursin("stages", repr(MIME("text/plain"), s))
@@ -142,6 +149,11 @@ end
     @test sol.u ≈ [1.0, 1.0] atol = 1e-6
     @test [r.method for r in sol.original.stages[1:2]] == [:chebyshev, :sbplx]
     @test occursin("chebyshev → sbplx", repr(chain))
+    # a chain whose stages all have the same type (also what is left when the others failed)
+    single = SolverChain(SolverStage(:sbplx); global_search = :never)
+    sol = solve(OptimizationProblem(f, [-1.2, 1.0]), single)
+    @test first(sol.original.stages).method === :sbplx
+    @test sol.objective < rosenbrock([-1.2, 1.0], nothing)
     @test_throws ArgumentError SolverChain(; global_search = :sometimes)
     # the same chain as the optimizer of a fit, and the residuals of its problem
     problem = FitProblem(F.data(), F.build, F.space())

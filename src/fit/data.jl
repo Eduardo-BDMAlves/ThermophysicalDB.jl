@@ -476,8 +476,8 @@ function fit_data(
     conditions = Dict{Symbol,Vector{Float64}}()
     condition(name) = get!(conditions, name) do
         mixture && name === :component && return component_column
-        mixture && is_composition_arg(name) ? composition_column(amounts, name) :
-        conditions_si(d, name)
+        amounts !== nothing && is_composition_arg(name) ?
+        composition_column(amounts, name) : conditions_si(d, name)
     end
     entries = Tuple{String,String,Tuple{Vararg{Symbol}},Vector{Int}}[]
     skipped = 0

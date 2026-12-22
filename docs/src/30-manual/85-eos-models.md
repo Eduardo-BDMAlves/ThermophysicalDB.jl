@@ -115,6 +115,31 @@ plan = edit_plan(plan; drop = "Bubble pressure" => "Gas", fix = :b21)
 result = fit_model(plan)
 ```
 
+The submodels are those of Clapeyron, by the keywords of its constructors (`alpha`, `translation`, `mixing`, `activity`, `idealmodel`, `cubicmodel`, ...); a model that Clapeyron does not have is written for Clapeyron first. Every parameter of the equation and of its submodels can be fitted. `free` says which ones the fit changes, with a start or `(initial, lower, upper)` when wanted, and `fixed` gives values to others:
+
+```julia
+plan = fit_plan(db, CPA, ["ethanol"]; translation = ConstantTranslation, idealmodel = ReidIdeal,
+                free = (:c1, :epsilon_assoc, :bondvol, :translation_v_shift),
+                fixed = (a = 0.85, b = 4.9e-5))
+```
+
+The plan lists every parameter with its value and where it comes from: the user, the files of Clapeyron or a default of the package (the shift of `ConstantTranslation`, which Clapeyron has no values for, starts at zero). The parameters in `fixed` are equality constraints of the fit, and so are the `conditions` on what the whole equation calculates, such as its critical point (in the CPA, with the association):
+
+```julia
+fit_plan(db, CPA, ["ethanol"]; idealmodel = ReidIdeal,
+         conditions = ("Critical temperature" => 514.8, "Critical pressure" => 6.149e6))
+```
+
+The solvers minimize the augmented Lagrangian ([`AugmentedLagrangian`](@ref)): the loss of the points plus a term for each constraint, in rounds that update the multipliers until every constraint is met within a relative ``10^{-6}``. [`constraint_report`](@ref) has the value that each one reached and its multiplier, which says how much the loss would change with the target.
+
+[`parameter_catalogue`](@ref) has the names: a prefix for the submodels (`alpha_M`, `translation_v_shift`, `ideal_a`), and in a mixture the position of the component (`segment_1`, `epsilon_assoc_2`) or of the pair (`k12`, `epsilon_assoc12`).
+
+The critical temperature, pressure and density are not data of the default fit of a SAFT equation or of the CPA: these equations cannot meet the critical point and the liquid at once, and a few critical points would count as much as thousands of densities. The plan says what it left out; `critical_point = true` keeps them:
+
+```julia
+fit_model(db, PCSAFT, ["ethanol"]; critical_point = true)
+```
+
 While it runs, the fit writes its own log ([`FitLog`](@ref)), apart from the log of the database (`audit.log`): a line at the start, one at the end of each stage of the solver (its loss before and after, its iterations, its time and the points without a value) and one at the end, and a bar of the iterations in a terminal. `log = :verbose` adds a line every few iterations, `log = :quiet` silences it, and `FitLog(; file = "fit.log")` also writes the lines to a file, with the time of day.
 
 ## Fitting the parameters of the equation
@@ -266,7 +291,7 @@ result = fit_parameters(
 
 [`fit_families`](@ref) fits several equations to the *same* [`fit_data`](@ref) (the same split, weights and loss) and returns a [`FitComparison`](@ref): a table by model (parameters, root mean square deviation of the training, validation and test points, AIC and BIC, time, retcode) and by property, and the fitted models for [`plot_comparison`](@ref) (`fitted_models`). [`default_parameters`](@ref) gives the parameters of each family, and [`critical_constants`](@ref) the critical point of the substance from the literature, weighted by the uncertainties, which fixes `Tc` and `Pc` of the cubic equations and of CPA.
 
-The CPA of Clapeyron (fixed `Float64` fields) and the parameters of a submodel (`acentricfactor`, `Vc`) cannot carry the dual numbers of the automatic differentiation: `differentiation_hint` says `:finite`, and `fit_families(...; derivative_free = NLopt.LN_BOBYQA())` (`using OptimizationNLopt`) fits those models without derivatives, which costs far fewer evaluations than finite differences. The `:clapeyron` backend cannot set `acentricfactor` and `Vc` (upstream limitation) and says so. See the [tutorial](@ref tutorial_eos_families).
+Clapeyron keeps the parameters of the cubics, of CPA and of their submodels (`acentricfactor`, `Vc`) in fixed `Float64` fields; the extension has twins of those models, with the same equations and parametric fields, so they carry the dual numbers of the automatic differentiation and `differentiation_hint` says `:forward`. A model with a part that has no twin says `:finite`, and `fit_families(...; derivative_free = NLopt.LN_BOBYQA())` (`using OptimizationNLopt`) fits it without derivatives. The `:clapeyron` backend cannot set `acentricfactor` and `Vc` (upstream limitation) and says so. See the [tutorial](@ref tutorial_eos_families).
 
 ## Mixtures
 
@@ -367,6 +392,13 @@ A pair given in the description replaces the one of the base. Clapeyron fills th
 an asymmetric parameter only when it is missing, and its reducing functions read the entry below
 the diagonal, so the pair is written in both orders (``\beta`` and ``1/\beta``).
 
+A fluid that has no equation gets one from the data: [`helmholtz_template`](@ref) (its critical point,
+molar mass, acentric factor, ideal gas and the terms of a published structure) is the start of
+[`fit_helmholtz`](@ref), and `MultifluidPure(name, result.fit)` the component. The ancillary equations
+of the saturation line are those of the fitted equation. [`save_multifluid`](@ref) and
+[`load_multifluid`](@ref) keep a description in a JSON file. The end of the tutorial [Adding a fluid
+to a multifluid model](@ref tutorial_multifluid_fit) goes through it.
+
 ### Departure functions and a model fitted from the data
 
 A pair can also have a departure function ([`MultifluidDeparture`](@ref)), the part of the residual
@@ -386,8 +418,8 @@ are fitted), the fit of the ten coefficients to 351 training points takes 20 s a
 from 3.44 to 0.156; the mean deviation of the dew points goes from 4.5 % to 0.28 %.
 
 [`fit_multifluid`](@ref) builds a whole model from the data of a database: each pair with enough
-points is fitted alone (its reducing functions with `reducing = optimizer`, then its departure
-function), the pairs without data get an estimate from their pure fluids
+points is fitted alone (its reducing functions if the base model has none for it, or with
+`reducing = optimizer`, then its departure function), the pairs without data get an estimate from their pure fluids
 ([`with_estimated_pairs`](@ref): the reducing temperature and volume linear in the composition), and
 the departure functions are fitted again together to the data of the binaries and of the mixtures
 of three or more of the components.
@@ -460,12 +492,19 @@ SAFT-VR Mie uses the cross size. Clapeyron 0.6.29 does not read a `k` for SAFT-V
 `k` here is the usual (1 - k) factor of that rule.
 
 The parameters of the pure components are those of the model: fit each pure substance first.
-A fit of pairs goes by finite differences (`differentiation_hint` is `:finite`): the bubble and
-dew points are solved at every point, and dual numbers through those solvers cost about a
-thousand times more. The solver recommended for them is BOBYQA, which needs no derivatives
-(`optimizer = NLopt.LN_BOBYQA()` after `using OptimizationNLopt`); a solver that asks for a
-gradient gets central differences, and the search ends when the loss stops falling (the solvers
-leave a noise of about 1e-9 of the loss, which keeps the gradient from reaching zero). In a fit the
+A fit of pairs of a model that carries dual numbers (PC-SAFT, SAFT-VR Mie, the cubics and their
+activity models, CPA, the reducing functions and the departure factors of a multifluid model) has
+derivatives: the bubble and dew points of Clapeyron give them by the implicit function theorem,
+and the default chain uses Gauss-Newton by automatic differentiation, and Newton and Chebyshev
+when a solver without derivatives does not confirm its result.
+Clapeyron 0.6.31 fixes the parameters of the cubics, of the activity models and of CPA to
+`Float64`; the extension swaps those parts, in a model of dual numbers, for twins with the same
+equations and parametric fields (and the mixing rule and departure of a multifluid model for
+generic types), a bridge until Clapeyron has parametric types for them. A model with a part that
+has neither (`differentiation_hint` is `:finite`) has no derivatives: the package computes no
+finite differences, and the default chain goes without derivatives (a Gauss-Newton on
+interpolated residuals, BOBYQA of NLopt, then NOMAD and CMA-ES as fallbacks). A solver that asks
+for a gradient throws an `ArgumentError` for it. In a fit the
 solver of a bubble or a dew point starts from the measured value of the point
 ([`evaluate_near!`](@ref)), which finds points that the initial guess of Clapeyron misses; the
 value is still the root of the model. Then the default method of Clapeyron from its own start is

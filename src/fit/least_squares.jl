@@ -146,8 +146,9 @@ function fit_backend(
     moved = 0.0
     iteration = 0
     fresh, converged = true, false
-    event!(kind) = record === nothing || push!(record.events, (; iteration, kind))
-    retcode = :none
+    event!(kind, iteration) =
+        record === nothing || push!(record.events, (; iteration, kind))
+    retcode::Symbol = :none
     while retcode === :none
         if fresh
             # a new iterate: what the history keeps and what the rules see
@@ -189,19 +190,19 @@ function fit_backend(
             state = (; iter = iteration, u = θ, grad = gradient)
             if callback !== nothing && callback(state, current) === true
                 retcode = :Stopped
-                event!(:stop)
+                event!(:stop, iteration)
                 break
             end
             if should_stop!(monitor)
                 if monitor.stop === :stagnation && use_restart!(monitor)
                     μ = DAMPING_START        # longer steps again
-                    event!(:restart)
+                    event!(:restart, iteration)
                 else
                     # a stagnation that the caller did not ask about is the convergence
                     retcode =
                         monitor.stop === :stagnation && stagnation === nothing ? :Success :
-                        stop_retcode(monitor.stop)
-                    monitor.stop === :maxiters || event!(:stop)
+                        something(stop_retcode(monitor.stop), :Failure)
+                    monitor.stop === :maxiters || event!(:stop, iteration)
                     break
                 end
             end
@@ -233,10 +234,10 @@ function fit_backend(
             if at_minimum
                 retcode = :Success
             elseif use_restart!(monitor)
-                event!(:restart)        # the damping stays: shorter steps are tried
+                event!(:restart, iteration)        # the damping stays: shorter steps are tried
             else
                 retcode = :Stalled
-                event!(:stop)
+                event!(:stop, iteration)
             end
             continue
         end

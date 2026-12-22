@@ -278,12 +278,22 @@ end
     @test with_estimated_pairs(estimated) === estimated
     @test_throws "rule" with_estimated_pairs(spec; rule = :other)
 
+    # by default only the pairs without values get reducing functions of their own
+    X = Base.get_extension(ThermophysicalDB, :ThermophysicalDBClapeyronExt)
+    new_pair(s) = MultifluidSpec(s, ["propane", PAIR[1]])
+    @test X.reducing_optimizer(:auto, new_pair(spec)) === :robust
+    @test X.reducing_optimizer(:auto, new_pair(estimated)) === :robust
+    @test X.reducing_optimizer(:auto, MultifluidSpec(spec, PAIR)) === nothing
+    @test X.reducing_optimizer(nothing, new_pair(spec)) === nothing
+    @test X.reducing_optimizer(:robust, MultifluidSpec(spec, PAIR)) === :robust
+
     # the binary of the data, fitted pair by pair (one pair: no joint fit)
     db = departure_database(ClapeyronModel(true_spec()).model)
     base = MultifluidSpec(PAIR; base = :GERG2008)
     fit = fit_multifluid(db, base; split = nothing, min_points = 10, loss = SquaredLoss())
     @test only(fit.pairs).status === :fitted && fit.joint === nothing
     @test only(fit.pairs).departure isa DepartureFit
+    @test isempty(only(fit.pairs).reducing)
     @test only(fit.spec.pairs).departure.n == only(fit.pairs).departure.θ
     @test occursin("1 of 1 pairs fitted", sprint(show, fit))
     same = fit_multifluid(

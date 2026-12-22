@@ -33,7 +33,7 @@ T_r(\bm{x}) = \sum_i x_i^2 T_{c,i} + \sum_{i<j} 2 x_i x_j\,\beta_{T,ij}\gamma_{T
 
 and the same for ``1/\rho_r`` with ``\beta_{v,ij}``, ``\gamma_{v,ij}`` and the combination ``\frac{1}{8}\left(\rho_{c,i}^{-1/3} + \rho_{c,j}^{-1/3}\right)^3`` of the critical volumes. With ``\beta = \gamma = 1`` the rule is a plain combination of the critical points; ``\gamma`` scales the cross term and ``\beta`` makes it asymmetric in the composition. The temperature parameters move the phase equilibrium most, and the density parameters the volume of the mixture.
 
-A new pair has no departure function, so only ``\beta_T, \gamma_T, \beta_v, \gamma_v`` are fitted. This is the first level of the development of a multifluid model: the departure functions of EOS-CG-2021 and GERG-2008 were fitted, after the reducing functions, for the pairs with the most and the best data.
+A new pair has no departure function, and this page fits only ``\beta_T, \gamma_T, \beta_v, \gamma_v`` ([`fit_departure`](@ref) and [`fit_multifluid`](@ref) fit one, see the last sections). This is the first level of the development of a multifluid model: the departure functions of EOS-CG-2021 and GERG-2008 were fitted, after the reducing functions, for the pairs with the most and the best data.
 
 ## The new fluid
 
@@ -272,8 +272,59 @@ evaluate(m, "Mass density", 10e6, 300.0, z...)   # Pa, K: kg/m³
 
 The description is the state of the model. It holds the equation of propane, the base, and the values and origin of each pair; it builds the same model each time, and it does not depend on the files of Clapeyron beyond those of the base. Fitting another pair, or the same pair to more data, is one more `with_fitted_pairs`.
 
+## Saving the model
+
+[`save_multifluid`](@ref) writes the description to a JSON file and [`load_multifluid`](@ref) reads it back: the base, the equations of the pure fluids that it adds and every pair with its values, departure function, origin and note. The model built from the file is the same:
+
+```@example multifluid
+path = save_multifluid(joinpath(mktempdir(), "eos-cg-propane.json"), fitted)
+same = ClapeyronModel(load_multifluid(path))
+evaluate(same, "Mass density", 10e6, 300.0, z...) == evaluate(m, "Mass density", 10e6, 300.0, z...)
+```
+
+## A fluid without an equation
+
+Propane has a reference equation. A fluid that has none is fitted first, with [`fit_helmholtz`](@ref). [`helmholtz_template`](@ref) makes the start of that fit from the critical point, the molar mass, the acentric factor, an ideal gas and the terms of a published structure, all of whose coefficients are fitted. Here it is propane again, as if it had no equation, so that the result can be compared with the reference:
+
+```julia
+critical = (T = 369.89, p = 4.2512e6, rho = 5000.0)      # K, Pa, mol/m³
+template = helmholtz_template(
+    "propane"; critical, molar_mass = 44.0956, acentric = 0.1521,
+    ideal = ReidIdeal(["propane"]), structure = :propane_lemmon2009,
+)
+property = [
+    "Mass density", "Speed of sound", "Molar heat capacity at constant pressure",
+    "Molar heat capacity at constant volume", "Vapor or sublimation pressure",
+]
+pure = fit_helmholtz(
+    db, template;
+    critical, balance = :auto, data = DataOptions(seed = 1),
+    filters = (; component = "propane", pure = true, property),
+)
+pure.fit.groups                                           # the deviation of each property
+
+spec = MultifluidSpec(
+    ["propane", "carbon dioxide"]; base = :EOS_CG, pures = [MultifluidPure("propane", pure.fit)],
+)
+mixture = fit_multifluid(db, spec; pairs = [("propane", "carbon dioxide")], fit_options = (; balance = :auto))
+save_multifluid("eos-cg-new-propane.json", mixture)
+```
+
+For the pair, `fit_multifluid` fits the reducing functions, since the base has none, and then a departure function: the bubble pressures of the training points deviate by 1.1 % on average, the densities of the liquid by 0.17 % and those of the fluid by 0.03 %. The fit of the pure fluid takes under a minute, that of the pair two to three, and the equation of the pure fluid gives the vapor pressure of the reference equation within 0.06 % from 200 K to the critical point, the liquid density within 0.04 % and the speed of sound within 0.03 % at the three states compared. The structure is the one that was optimized for propane, so this is the favourable case. With the same structure, for two fluids that it was not made for and that Clapeyron does not have:
+
+| fluid | vapor pressure, above ``0.75\,T_c`` | vapor pressure at ``0.55\,T_c`` | pairs with data |
+|:--|--:|--:|:--|
+| dimethyl ether | 0.4 % | 2.6 to 3.6 % | carbon dioxide, nitrogen |
+| 2,3,3,3-tetrafluoroprop-1-ene | 0.03 % | 2.6 % | nitrogen, argon (about 20 points each) |
+
+(largest difference from the published equation of each fluid). What to look at in a new fluid:
+
+- `fit.groups` has the deviation of each property in standard uncertainties. A property with a deviation much larger than the others is one that the equation does not follow; another structure (`:span_wagner_nonpolar`, `:span_wagner_polar`), `balance = :none` or another split are the first things to try.
+- Without an ideal gas in Clapeyron, `ideal = :fit` with `ideal_exponents = [-1.0, -2.5, -5.0]` fits its heat capacity to the heat capacities and speeds of sound of the data.
+- `pairs` of [`fit_multifluid`](@ref) says which pairs are fitted. Without it every pair with data is, those that the base model already has included.
+
 ## What is not done yet
 
-- The departure functions: a pair of the description has the four parameters of its reducing functions. Fitting the factor ``F_{ij}`` of a published departure function is possible on a model ([`default_parameters`](@ref) with `pairs = (:F,)`), but the description does not keep it yet, and new departure functions are not fitted.
-- The phase equilibria are fitted as bubble and dew pressures, with the composition of one phase. The compositions of the other phase, and the dew points of the retrograde region, are not used.
-- Saving and reading a description (and writing the model as a ThermoML equation) is the next step.
+- [`fit_multifluid`](@ref) uses the bubble and dew pressures and the densities. The composition of the other phase and the dew points of the retrograde region are not used.
+- A pair keeps one departure function, of power terms: the exponential and Gaussian terms of the departure functions of some pairs of the base models are kept when they come from the base, and not fitted.
+- Writing the model as a ThermoML equation.
