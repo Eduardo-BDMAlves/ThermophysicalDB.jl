@@ -391,7 +391,7 @@ LevenbergMarquardtStage
 NewtonStage
 ChebyshevStage
 SolverStage
-fit_residuals
+InterpolatedGaussNewtonStage
 fit_backend
 group_report
 fit_report

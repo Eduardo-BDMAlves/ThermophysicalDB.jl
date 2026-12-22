@@ -38,7 +38,10 @@ function MultifluidPure(
     json::AbstractString;
     source::AbstractString = "",
 )
-    text = isfile(json) ? read(json, String) : String(json)
+    # The content says which of the two it is: asking the system for a file whose name is a whole
+    # JSON text is an error on Linux and macOS (ENAMETOOLONG), not `false`.
+    is_text = startswith(lstrip(json), ('{', '['))
+    text = !is_text && isfile(json) ? read(json, String) : String(json)
     stripped = lstrip(text)
     # CoolProp gives a list of fluids; one fluid is the object inside it
     if startswith(stripped, "[")

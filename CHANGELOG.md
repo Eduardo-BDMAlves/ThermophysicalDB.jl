@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning].
   - `fit_multifluid` fits the reducing functions of the pairs that have none (the new default `reducing = :auto`) before their departure function: for propane + carbon dioxide in EOS-CG-2021, the mean deviation of the bubble pressures goes from 5 % to 1 %.
   - `save_multifluid` and `load_multifluid`: the description of a multifluid model in a JSON file.
   - `fit_helmholtz` with `balance = :auto` returns the fit without the balance when the balance takes the properties more than 10 % farther from their uncertainty, with a warning.
+  - Fixed: `MultifluidPure` with the equation as JSON text, and so `load_multifluid`, was an `IOError` on Linux and macOS.
   - Fixed: a component of a `MultifluidSpec` could not have commas in its name (2,3,3,3-tetrafluoroprop-1-ene).
   - Fixed: a homogeneous property of a multifluid model had no value (`NaN`) in the default phase when a component was absent (a mole fraction of zero).
   - Fixed: positive `ideal_exponents` in `fit_helmholtz` gave an ideal gas of `NaN` and left out the heat capacities and speeds of sound without a word; they are now an `ArgumentError`.
