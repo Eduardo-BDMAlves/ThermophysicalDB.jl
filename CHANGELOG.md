@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning].
 
 ## [Unreleased]
 
+- The search for series published again (once for each state of a database, at its first query or duplicate check) takes about half the time and a tenth of the allocations, with the same result.
 - Electrolyte solutions: `fit_model(db, ePCSAFT, ["water", "sodium chloride"])`, or with the solvents and the ions, `fit_model(db, ePCSAFT, ["water"], ["sodium", "potassium", "chloride"])`, fits `ePCSAFT`, `eSAFTVRMie` and `SAFTVREMie` to the densities, activity coefficients, osmotic coefficients, activities and vapour pressures of the solutions. The ions of a salt are read from its InChI. Several salts are fitted in two stages: the pairs of the solvent and each ion to all of them, then the pair of the ions of each salt. `ElectrolyteModel` is the model, whose components are the solvents and the salts, as in the data.
 - Molar masses come from the experiment when it states one (the number average of a polymer), then from the compound database. The models of `fit_plan` and `fit_model` take those of the compound database attached to the source in place of those of the files of Clapeyron, except in a multifluid equation.
 - A fluid without an equation of state can be fitted and added to a multifluid model (EOS-CG-2021, GERG-2008, ...):

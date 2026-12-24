@@ -172,28 +172,41 @@ end
 # Series published again by the same first author, inside one dataset
 # ----------------------------------------------------------------------------------
 
-# The point at row `r` of experiment `e`, in the numbers of its own dataset (local compounds,
+# What the points of experiment `e` have in common, in the numbers of its own dataset (local compounds,
 # properties and scales: the comparison stays inside the dataset).
-function local_point(ds::Dataset, e::Integer, r::Integer)
-    m, ex = ds.measurements, ds.experiments
+function local_experiment(ex::ExperimentTable, e::Integer)
     n = Int(ex.ncomp[e])
     ids = ntuple(i -> i <= n ? Int32(ex.components[i][e]) : typemax(Int32), 3)
-    order = sortperm(collect(ids))      # the absent ones (typemax) go last
+    order = sorted_positions(ids)       # the absent ones (typemax) go last
     comp = ntuple(i -> i <= n ? ids[order[i]] : Int32(0), 3)
     kind_of(i) = (id = ex.kinds[i][e]; id == NO_ID ? Int32(0) : Int32(id))
     kind = ntuple(i -> i <= n ? kind_of(order[i]) : Int32(0), 3)
-    amount = ntuple(i -> i <= n ? m.composition[order[i]][r] : NaN, 3)
+    return ExperimentInfo(comp, order, kind, n)
+end
+
+# The stable order of three numbers, without an allocation.
+function sorted_positions(x::NTuple{3,Int32})
+    i, j, k = Int8(1), Int8(2), Int8(3)
+    x[j] < x[i] && ((i, j) = (j, i))
+    x[k] < x[j] && ((j, k) = (k, j))
+    x[j] < x[i] && ((i, j) = (j, i))
+    return (i, j, k)
+end
+
+# The point at row `r` of experiment `e`, whose description is `info`.
+function local_point(m::MeasurementTable, info::ExperimentInfo, e::Integer, r::Integer)
+    amount = ntuple(i -> i <= info.ncomp ? m.composition[info.order[i]][r] : NaN, 3)
     return Point(
         1,
         Int32(e),
         Int32(r),
-        comp,
+        info.comp,
         Int32(m.property[r]),
         m.temperature[r],
         m.pressure[r],
         m.value[r],
         amount,
-        kind,
+        info.kind,
     )
 end
 
@@ -236,14 +249,15 @@ function find_republished(ds::Dataset, rules::DuplicateRules)
     end
     rows_of(e) = view(rows, (start[e]+1):start[e+1])
 
+    # The key of the work of each reference, read many times below.
+    keys = [work_key(ds, ref) for ref = 1:length(ds.references)]
     # The experiments of each author and system.
     groups = Dict{Tuple{String,NTuple{3,Int32}},Vector{Int32}}()
     for e = 1:nexp
         start[e+1] == start[e] && continue
-        key = work_key(ds, ex.reference[e])
+        key = keys[ex.reference[e]]
         isempty(key.surname) && continue
-        n = Int(ex.ncomp[e])
-        comp = Tuple(sort!(Int32[i <= n ? ex.components[i][e] : Int32(0) for i = 1:3]))
+        comp = local_experiment(ex, e).comp
         push!(get!(Vector{Int32}, groups, (key.surname, comp)), Int32(e))
     end
 
@@ -254,8 +268,11 @@ function find_republished(ds::Dataset, rules::DuplicateRules)
         refs = unique(ex.reference[e] for e in es)
         length(refs) < 2 && continue
         empty!(pts)
-        for e in es, r in rows_of(e)
-            isnan(m.temperature[r]) || push!(pts, local_point(ds, e, r))
+        for e in es
+            info = local_experiment(ex, e)
+            for r in rows_of(e)
+                isnan(m.temperature[r]) || push!(pts, local_point(m, info, e, r))
+            end
         end
         length(pts) < 2 && continue        # a point without temperature is never compared
         sort!(pts; by = p -> (p.prop, p.temperature))
@@ -265,7 +282,7 @@ function find_republished(ds::Dataset, rules::DuplicateRules)
         for i = 1:n
             pa = pts[i]
             ra = ex.reference[pa.experiment]
-            ka = work_key(ds, ra)
+            ka = keys[ra]
             for j = (i+1):n
                 pb = pts[j]
                 pb.prop == pa.prop || break
@@ -273,7 +290,7 @@ function find_republished(ds::Dataset, rules::DuplicateRules)
                 rules.temperature + 8 * eps(pb.temperature) && break
                 rb = ex.reference[pb.experiment]
                 ra == rb && continue
-                kb = work_key(ds, rb)
+                kb = keys[rb]
                 same_work(ka, kb) && continue
                 kind, bits = compare_points(pa, pb, ncomp, rules)
                 kind === :duplicate || continue

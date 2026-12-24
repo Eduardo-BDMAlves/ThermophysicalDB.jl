@@ -928,3 +928,116 @@ end
     @test_throws ArgumentError fit_model(db, PR, COMPONENTS; stages = :pairs)
     @test_throws ArgumentError fit_model(db, PR, COMPONENTS; joint = true)
 end
+
+@testitem "The compositions of the phases in equilibrium" tags = [:clapeyron] setup =
+    [MixtureData] begin
+    using ForwardDiff
+    X = Base.get_extension(ThermophysicalDB, :ThermophysicalDBClapeyronExt)
+    raw = pr(0.1)
+    m = ClapeyronModel(raw; molar_mass = :clapeyron)
+    T, x = 230.0, [0.9, 0.1]        # far from the retrograde dew points
+    p, _, _, y = Clapeyron.bubble_pressure(raw, T, x)
+    # the vapor of a bubble point and the liquid of a dew point, of each component
+    for k = 1:2
+        @test evaluate(m, "Bubble vapor mole fraction at temperature", T, k, x...) ≈ y[k] rtol =
+            1e-8
+        @test evaluate(m, "Bubble vapor mole fraction at pressure", p, k, x...) ≈ y[k] rtol =
+            1e-6
+        @test evaluate(m, "Dew liquid mole fraction at temperature", T, k, y...) ≈ x[k] rtol =
+            1e-5
+        @test evaluate(m, "Dew liquid mole fraction at pressure", p, k, y...) ≈ x[k] rtol =
+            1e-5
+        # the flash at the same temperature and pressure has the same two phases
+        flash = "Equilibrium mole fraction"
+        @test evaluate(m, flash, T, p, k; phase = "Liquid") ≈ x[k] rtol = 1e-6
+        @test evaluate(m, flash, T, p, k; phase = "Gas") ≈ y[k] rtol = 1e-6
+    end
+    @test isnan(evaluate(m, "Bubble vapor mole fraction at temperature", T, 3, x...))
+    # one phase only: a gas at low pressure has no flash
+    @test isnan(evaluate(m, "Equilibrium mole fraction", 300.0, 1.0e5, 1; phase = "Gas"))
+
+    # Newton's method from a measured value of either phase, and the flash of Clapeyron without one
+    for (phase, k, guess) in
+        ((:liquid, 1, 0.88), (:vapour, 2, 1.05 * y[2]), (:liquid, 1, NaN))
+        liquid, vapor = X.flash_state(raw, T, p, k, phase, guess)
+        @test liquid ≈ x rtol = 1e-6
+        @test vapor ≈ y rtol = 1e-6
+        @test maximum(abs, X.flash_residual(raw, [liquid[1], vapor[1]], T, p)) < 1e-8
+    end
+    @test X.flash_start(raw, T, p, 1, :liquid, 1.5) === nothing
+    @test X.flash_start(raw, T, p, 3, :liquid, 0.5) === nothing
+    @test X.two_phases([0.3, 0.3]) === nothing
+
+    # which property a "Mole fraction" of the archive is
+    named(known, own, has_T, has_p) =
+        ThermophysicalDB.mixture_property(m, "Mole fraction", known, own, has_T, has_p)
+    @test named("Liquid", "Gas", true, false) == "Bubble vapor mole fraction at temperature"
+    @test named("Liquid", "Gas", false, true) == "Bubble vapor mole fraction at pressure"
+    @test named("Gas", "Liquid", true, false) == "Dew liquid mole fraction at temperature"
+    @test named("Gas", "Liquid", false, true) == "Dew liquid mole fraction at pressure"
+    @test named("Liquid", "Liquid", true, true) == "Equilibrium mole fraction"
+    @test named("Liquid", "Liquid", true, false) === nothing
+    @test named("Liquid", "Gas", false, false) === nothing
+    @test named("Crystal", "Gas", true, false) === nothing
+    @test ThermophysicalDB.group_rank(m, "Bubble vapor mole fraction at pressure") == 1
+    @test ThermophysicalDB.group_rank(m, "Bubble pressure") == 0
+end
+
+@testitem "Fit of the compositions of the phases, linked to their bubble points" tags =
+    [:clapeyron] setup = [MixtureData] begin
+    truth = pr(0.1)
+    db = ThermophysicalDB.Database(ThermophysicalDB.Member[])
+    add_database!(db, "lit"; kind = :literature, dir = mktempdir())
+    r = add_reference!(
+        db;
+        database = "lit",
+        doi = "10.1/vle",
+        authors = ["A, A."],
+        year = 2001,
+        title = "vle",
+    )
+    e = add_experiment!(r; components = [CO2, CH4])
+    for T in (220.0, 230.0, 240.0), x in (0.7, 0.8, 0.9)
+        p, _, _, y = Clapeyron.bubble_pressure(truth, T, [x, 1 - x])
+        common = (; temperature = T, composition = (x,))
+        add_measurement!(
+            e;
+            property = "Vapor or sublimation pressure",
+            unit = "kPa",
+            value = p / 1000,
+            phase = "Liquid",
+            common...,
+        )
+        add_measurement!(
+            e;
+            property = "Mole fraction",
+            value = y[2],
+            phase = "Gas",
+            common...,
+        )
+    end
+    # the archive says which phase the composition is of and which component is measured
+    t = table(points(db); mixture = true, composition = :mole_fraction)
+    columns = parent(t)
+    n = length(columns.property)
+    fraction = columns.property .== "Mole fraction"
+    columns = merge(
+        columns,
+        (; xphase1 = fill("Liquid", n), property_compound = ifelse.(fraction, CH4, "")),
+    )
+    m = ClapeyronModel(pr(0.02); molar_mass = :clapeyron)
+    data = fit_data(
+        ThermophysicalDB.PointTable(columns),
+        m;
+        split = nothing,
+        component_keys = [CO2, CH4],
+    )
+    names = [g.property for g in data.groups]
+    @test sort(names) == ["Bubble pressure", "Bubble vapor mole fraction at temperature"]
+    # the two values of an experiment share its weight
+    @test all(g -> all(≈(0.5), g.weights), data.groups)
+    problem = FitProblem(data, m, (k12 = (0.02, -0.3, 0.3),))
+    @test fit_loss(data, ClapeyronModel(truth; molar_mass = :clapeyron)) < 1e-8
+    result = fit_parameters(problem)
+    @test result.parameters.k12 ≈ 0.1 atol = 1e-6
+end
