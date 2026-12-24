@@ -227,6 +227,13 @@ plot_txy
 plot_xy
 plot_saturation
 plot_deviation_map
+ModelComparison
+model_scores
+plot_scorecard
+plot_deviation_cdf
+plot_deviation_trend
+plot_reference_scores
+plot_subset_scores
 plot_excess
 plot_ternary
 plot_history
@@ -330,6 +337,7 @@ subset_losses
 ClapeyronModel
 component_molar_mass
 component_inchikey
+ElectrolyteModel
 ClapeyronRecipe
 PairParameter
 OwnParameter

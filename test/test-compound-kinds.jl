@@ -142,3 +142,28 @@ end
     migrated = T.restore_dataset(k -> old[k])
     @test isempty(migrated.compound_kinds) && all(iszero, migrated.compounds.cas)
 end
+
+@testitem "the molar mass of an experiment goes before that of the compound database" setup =
+    [CompoundKindsFixture] tags = [:unit, :fast] begin
+    T = ThermophysicalDB
+    F = CompoundKindsFixture
+    ds = F.parse_dataset(Vector{UInt8}(F.JSON))
+    ids = Int32[
+        findfirst(n -> name in n, ds.compounds.names) for name in ("polystyrene", "ethanol")
+    ]
+    compounds = T.CompoundDB()
+    T.insert_record!(compounds; names = ["polystyrene"], molar_mass = 104.15)
+    T.insert_record!(compounds; names = ["ethanol"], molar_mass = 46.069)
+    resolve(ds, given = nothing) = T.resolve_molar_masses(ds, ids, given, compounds, false)
+    masses, reasons = resolve(ds)
+    @test masses[ids[1]] == 95000.0 && masses[ids[2]] == 46.069 && isempty(reasons)
+    # what the user gives goes before both
+    @test first(resolve(ds, Dict("polystyrene" => 90000.0)))[ids[1]] == 90000.0
+    # samples of different molar masses have none in common
+    t = ds.compound_kinds
+    row = findfirst(==(95000.0), t.value)
+    foreach(c -> push!(c, c[row]), (getfield(t, f) for f in fieldnames(typeof(t))))
+    t.value[end] = 50000.0
+    masses, reasons = resolve(ds)
+    @test !haskey(masses, ids[1]) && reasons[ids[1]] === :ambiguous_molar_mass
+end

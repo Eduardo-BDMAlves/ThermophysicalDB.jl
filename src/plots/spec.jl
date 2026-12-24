@@ -7,9 +7,12 @@
 
 One thing drawn in a panel. `kind` is one of `:scatter`, `:lines`, `:band` (between `y` and
 `upper`), `:errorbars` (from `y - lower` to `y + upper`), `:polygon`, `:heatmap` (`x` and `y` are
-the edges and `z` the matrix of values), `:hline`, `:vline` (at the values in `y` or `x`) and
+the edges and `z` the matrix of values), `:contour` (filled contours: `x` and `y` are the centres
+of the cells, `z` the matrix of values, `NaN` where there is none, and `levels` the edges of the
+bands), `:hline`, `:vline` (at the values in `y` or `x`) and
 `:text`. `color` is a colour (text), a vector of numbers that the colour map of the panel
-turns into colours, or `nothing` (the colour of the style).
+turns into colours, or `nothing` (the colour of the style). The numbers of a `:text` are the
+values of the cells under the texts: each text is black or white, whichever reads over its cell.
 """
 Base.@kwdef struct Layer
     kind::Symbol
@@ -27,6 +30,7 @@ Base.@kwdef struct Layer
     width::Float64 = 0.0
     size::Float64 = 0.0
     text::Vector{String} = String[]
+    levels::Vector{Float64} = Float64[]
 end
 
 Base.length(l::Layer) = length(l.x) == 0 ? length(l.y) : length(l.x)
@@ -47,7 +51,7 @@ end
     PanelSpec
 
 An axes: its `layers`, the LaTeX of `xlabel` and `ylabel`, a `title` (empty by default), the
-`tag` of the panel (`"(a)"`), the scales (`:linear`, `:log10`), `xticks` as `(positions, labels)`
+`tag` of the panel (`"(a)"`), the scales (`:linear`, `:log10`), `xticks` and `yticks` as `(positions, labels)`
 for a categorical axis, the colour bar and whether it has a legend; `frame = false` hides the axes, ticks and labels (a ternary diagram). `colorrange` is the range
 of the values that the numeric colours of its layers use and `limits` the `(xlow, xhigh,
 ylow, yhigh)` of the axes when they are not those of the layers.
@@ -61,6 +65,7 @@ Base.@kwdef struct PanelSpec
     xscale::Symbol = :linear
     yscale::Symbol = :linear
     xticks::Union{Nothing,Tuple{Vector{Float64},Vector{String}}} = nothing
+    yticks::Union{Nothing,Tuple{Vector{Float64},Vector{String}}} = nothing
     colorbar::Union{Nothing,ColorbarSpec} = nothing
     legend::Bool = true
     aspect_equal::Bool = false

@@ -755,3 +755,176 @@ end
     @test result.parameters.k12 ≈ 0.1 atol = 1e-6
     @test occursin("fit: Success", String(take!(io)))
 end
+
+@testitem "The derivatives of a flash with a dense phase rich in carbon dioxide" tags =
+    [:clapeyron] setup = [MixtureData] begin
+    using ForwardDiff
+    X = Base.get_extension(ThermophysicalDB, :ThermophysicalDBClapeyronExt)
+    H2O = "XLYOFNOQVPJJNP-UHFFFAOYSA-N"
+    components = ["carbon dioxide", "water"]
+    m = ClapeyronModel(SAFTVRMie(components); molar_mass = :clapeyron)
+    db = ThermophysicalDB.Database(ThermophysicalDB.Member[])
+    add_database!(db, "lit"; kind = :literature, dir = mktempdir())
+    r = add_reference!(
+        db;
+        database = "lit",
+        doi = "10.1/flash",
+        authors = ["A, A."],
+        year = 2001,
+        title = "flash",
+    )
+    e = add_experiment!(r; components = [CO2, H2O])
+    add_measurement!(
+        e;
+        property = "Mass density",
+        unit = "kg/m3",
+        value = 1000.0,
+        temperature = 300.0,
+        pressure = 10.0e3,
+        composition = (0.99,),
+        phase = "Liquid",
+    )
+    data = fit_data(points(db), m; split = nothing, component_keys = [CO2, H2O])
+    problem = FitProblem(data, m, (k12 = (0.06, -0.5, 0.5),))
+    # at 375.5 K and 40.3 MPa the phase rich in carbon dioxide is dense: it has no root of a vapour,
+    # and the derivatives come from the volumes of the solved phases
+    T, p = 375.5, 40.3e6
+    flash(k) = begin
+        state = X.flash_state(
+            X.mixture_model(problem.build, [k]).model,
+            T,
+            p,
+            1,
+            :liquid,
+            0.0256,
+        )
+        state === nothing ? [NaN, NaN] : [state[1][1], state[2][1]]
+    end
+    k, h = 0.0584, 1.0e-6
+    ad = ForwardDiff.derivative(flash, k)
+    fd = (flash(k + h) .- flash(k - h)) ./ (2h)
+    @test all(isfinite, flash(k))
+    @test all(isfinite, ad)
+    @test ad ≈ fd rtol = 1.0e-6
+end
+
+@testitem "The NaN of a type in Clapeyron is a point without a value" tags = [:clapeyron] begin
+    using ThermophysicalDB, Clapeyron
+    X = Base.get_extension(ThermophysicalDB, :ThermophysicalDBClapeyronExt)
+    # `oftype(TT, NaN)` with `TT` a type, in `critical_vsat_extrapolation` of Clapeyron 0.6.31 and 0.6.32
+    err = try
+        oftype(Float64, NaN)
+    catch e
+        e
+    end
+    @test X.numerical_failure(err)
+    @test !X.numerical_failure(MethodError(convert, (DataType, 1.0)))
+    @test !X.numerical_failure(MethodError(sin, ("a",)))
+end
+
+@testitem "A mixture from the fits of its pure fluids, with a site of solvation" tags =
+    [:clapeyron] begin
+    using ThermophysicalDB, Clapeyron
+    X = Base.get_extension(ThermophysicalDB, :ThermophysicalDBClapeyronExt)
+    dir = mktempdir()
+    like = joinpath(dir, "co2.csv")
+    write(
+        like,
+        """
+        Clapeyron Database File,,,
+        CPA Like Parameters,,,
+        species,b,a,c1,n_H,n_e,source
+        carbon dioxide,2.55e-05,0.385,0.0,0,0,test
+        """,
+    )
+    parts = (; cubicmodel = PR, alpha = tcTwuAlpha, translation = PenelouxTranslation)
+    co2 = CPA(
+        ["carbon dioxide"];
+        parts...,
+        userlocations = [like],
+        alpha_userlocations = (; acentricfactor = [0.2239]),
+    )
+    water = CPA(["water"]; parts..., alpha_userlocations = (; acentricfactor = [0.3443]))
+    water.params.a.values[1] = 0.13                  # as a fit would leave it
+    components = ["carbon dioxide", "water"]
+    m = X.plan_model(
+        CPA,
+        components,
+        parts;
+        pures = (ClapeyronModel(co2), water),
+        sites = ("carbon dioxide" => (e = 1,),),
+    )
+    mix = m.model
+    @test mix.params.a.values[1, 1] == 0.385
+    @test mix.params.a.values[2, 2] == 0.13
+    @test mix.cubicmodel.alpha.params.acentricfactor.values == [0.2239, 0.3443]
+    @test mix.sites.n_sites[1] == [1]
+    # the solvation starts from half the energy of water and its volume (modified CR-1)
+    eps = mix.params.epsilon_assoc.values
+    @test 0.5 * maximum(eps.values) in eps.values
+    catalogue = parameter_catalogue(m)
+    origin(name) = only(e.origin for e in catalogue.entries if e.name === name)
+    @test origin(:a_1) === :fitted
+    @test origin(:a_2) === :fitted
+    @test isfinite(first(bubble_pressure(mix, 323.15, [0.01, 0.99])))
+    # the fits must have the submodels of the mixture
+    @test_throws ArgumentError X.plan_model(
+        CPA,
+        components,
+        (; cubicmodel = PR, alpha = TwuAlpha, translation = PenelouxTranslation);
+        pures = (co2, water),
+    )
+    @test_throws ArgumentError X.plan_model(CPA, components, parts; pures = (co2, co2))
+    @test_throws ArgumentError X.plan_model(
+        CPA,
+        components,
+        parts;
+        sites = ("methane" => (e = 1,),),
+    )
+end
+
+@testitem "fit_model of a mixture in stages: the pure fluids, then the pairs" tags =
+    [:clapeyron] setup = [MixtureData] begin
+    db = mixture_database(pr(0.1))
+    methane = PR(
+        ["methane"];
+        userlocations = (;
+            Tc = [190.564],
+            Pc = [4.5992e6],
+            Mw = [16.043],
+            acentricfactor = [0.01142],
+        ),
+    )
+    staged(; options...) = fit_model(
+        db,
+        PR,
+        COMPONENTS;
+        stages = :pures_then_pairs,
+        pures = (methane,),
+        pure_options = (
+            "carbon dioxide" =>
+                (; component_keys = [CO2], free = (:acentricfactor,), split = nothing),
+        ),
+        component_keys = [CO2, CH4],
+        property = ["Vapor or sublimation pressure"],
+        split = nothing,
+        log = :quiet,
+        options...,
+    )
+    r = staged()
+    co2 = r.pures[1]
+    @test co2 isa FitResult
+    free(r) = [n for (i, n) in enumerate(keys(r.parameters)) if !r.problem.space.fixed[i]]
+    @test free(co2) == [:acentricfactor]
+    @test r.pures[2] === methane
+    @test r.joint === nothing
+    # the mixture keeps the fitted acentric factor of carbon dioxide and fits the pair
+    @test r.mixture.model.model.alpha.params.acentricfactor.values[1] ≈
+          co2.parameters.acentricfactor
+    @test r.mixture.parameters.k12 ≈ 0.1 atol = 0.02
+    together = staged(; joint = true).joint
+    @test free(together) == [:k12, :acentricfactor_1]
+    @test together.losses.train <= r.mixture.losses.train * (1 + 1e-8)
+    @test_throws ArgumentError fit_model(db, PR, COMPONENTS; stages = :pairs)
+    @test_throws ArgumentError fit_model(db, PR, COMPONENTS; joint = true)
+end

@@ -226,12 +226,57 @@ function flash_state(model, T, p, k, phase, guess)
     solved === nothing && (solved = clapeyron_flash(primal, Float64(T), Float64(p)))
     solved === nothing && return nothing
     if primal !== model
-        # the derivatives in the parameters of a dual model: one step from the solution
-        J = ForwardDiff.jacobian(v -> flash_residual(primal, v, T, p), solved)
-        solved = solved .- J \ flash_residual(model, solved, T, p)
+        solved = flash_derivatives(model, primal, solved, Float64(T), Float64(p))
+        solved === nothing && return nothing
     end
     x1, y1 = solved
     return ([x1, 1 - x1], [y1, 1 - y1])
+end
+
+# The derivatives of a solved flash in the parameters of a dual model, by the implicit function
+# theorem on the state of both phases: the mole fractions and the logarithms of the molar volumes,
+# with equal chemical potentials and the pressure of the point in each phase. The volumes are those
+# of the stable root at each composition, so no root of a given phase is searched for: at high
+# pressure the phase rich in carbon dioxide of carbon dioxide + water is dense, and a root of the
+# vapour does not exist there. A step that is not finite leaves the point without a value.
+function flash_derivatives(model, primal, u, T, p)
+    v = try
+        x = [u[1], 1 - u[1]]
+        y = [u[2], 1 - u[2]]
+        vl = Clapeyron.volume(primal, p, T, x; threaded = false)
+        vv = Clapeyron.volume(primal, p, T, y; threaded = false)
+        [u[1], u[2], log(vl), log(vv)]
+    catch err
+        numerical_failure(err) || rethrow()
+        return nothing
+    end
+    all(isfinite, v) || return nothing
+    J = ForwardDiff.jacobian(w -> flash_volume_residual(primal, w, T, p), v)
+    all(isfinite, J) || return nothing
+    F = flash_volume_residual(model, v, T, p)
+    step = try
+        J \ F
+    catch err
+        err isa SingularException || rethrow()
+        return nothing
+    end
+    all(isfinite, step) || return nothing
+    return [v[1] - step[1], v[2] - step[2]]
+end
+
+function flash_volume_residual(model, w, T, p)
+    x = (w[1], 1 - w[1])
+    y = (w[2], 1 - w[2])
+    vl, vv = exp(w[3]), exp(w[4])
+    RT = Clapeyron.R̄ * T
+    μl = Clapeyron.VT_chemical_potential(model, vl, T, collect(x))
+    μv = Clapeyron.VT_chemical_potential(model, vv, T, collect(y))
+    return [
+        (μl[1] - μv[1]) / RT,
+        (μl[2] - μv[2]) / RT,
+        Clapeyron.pressure(model, vl, T, collect(x)) / p - 1,
+        Clapeyron.pressure(model, vv, T, collect(y)) / p - 1,
+    ]
 end
 
 function flash_start(model, T, p, k, phase, guess)

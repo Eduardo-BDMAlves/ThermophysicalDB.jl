@@ -56,8 +56,11 @@ include("clapeyron/twins.jl")
 include("clapeyron/twin_methods.jl")
 include("clapeyron/twin_rules.jl")
 include("clapeyron/equilibrium.jl")
+include("clapeyron/ideal.jl")
+include("clapeyron/groups.jl")
 include("clapeyron/catalogue.jl")
 include("clapeyron/plan.jl")
+include("clapeyron/electrolytes.jl")
 include("clapeyron/multifluid.jl")
 include("clapeyron/coolprop_json.jl")
 include("clapeyron/helmholtz_template.jl")
@@ -89,6 +92,9 @@ function clapeyron_phase(phase::AbstractString)
     ) && return :vapour
     return :stable                                           # "Fluid (supercritical or subcritical phases)"
 end
+
+# Whether the points are of the ideal gas, which is a part of the equation and not one of its phases.
+is_ideal_gas(phase::AbstractString) = lowercase(phase) == "ideal gas"
 
 # ---- constructors -----------------------------------------------------------------------
 function ThermophysicalDB.ClapeyronModel(
@@ -219,6 +225,7 @@ function ThermophysicalDB.evaluate(
     spec.phased || return spec.f(m.model, args...)
     ph = clapeyron_phase(phase)
     ph === nothing && return NaN
+    is_ideal_gas(phase) && return spec.f(ideal_part(m.model), args...; phase = ph)
     return spec.f(m.model, args...; phase = ph)
 end
 
@@ -258,6 +265,9 @@ function ThermophysicalDB.evaluate!(
         fill!(out, NaN)
         return out
     end
+    spec.phased &&
+        is_ideal_gas(phase) &&
+        return evaluate_loop!(out, spec.f, ideal_part(m.model), true, ph, args)
     return evaluate_loop!(out, spec.f, m.model, spec.phased, ph, args)
 end
 
@@ -289,13 +299,26 @@ end
 # it stops the fit. The root finder of the fugacity method of a bubble or a dew point (Roots.jl)
 # throws an `ArgumentError` when its interval does not bracket a root. A solver that runs in a task
 # (the volume solver of a multifluid model) wraps its error in a `TaskFailedException`.
+# Clapeyron 0.6.31 and 0.6.32 return `oftype(TT, NaN)` with `TT` a type in
+# `critical_vsat_extrapolation` (the start of a saturation pressure near the critical point, where
+# the extrapolation has no value): `convert(DataType, NaN)` throws, where Clapeyron means no value.
 numerical_failure(err::TaskFailedException) = numerical_failure(err.task.exception)
 numerical_failure(err) =
     err isa
     Union{DomainError,ErrorException,BoundsError,InexactError,OverflowError,DivideError} ||
     nameof(typeof(err)) === :SingularException ||
     (err isa ArgumentError && occursin("bracketing", err.msg)) ||
-    (err isa MethodError && parentmodule(err.f) === Clapeyron)
+    (err isa MethodError && parentmodule(err.f) === Clapeyron) ||
+    type_of_nan(err)
+
+type_of_nan(err) =
+    err isa MethodError &&
+    err.f === convert &&
+    length(err.args) == 2 &&
+    err.args[1] isa Type &&
+    err.args[1] <: Type &&
+    err.args[2] isa AbstractFloat &&
+    isnan(err.args[2])
 
 # ---- the parameters of a fit ----------------------------------------------------------------
 # The factor of a parameter is the number that Clapeyron multiplies it by to have it in SI: the
@@ -610,7 +633,7 @@ function (r::ClapeyronRecipe)(p::NamedTuple)
     for (k, (_, own)) in enumerate(r.own)
         set_own!(model, own, θ[nclapeyron+k])
     end
-    isempty(r.own) || Clapeyron.recombine!(model)
+    isempty(r.own) || recombine_model!(model)
     return ClapeyronModel(
         model,
         template.constructor,
@@ -656,9 +679,16 @@ function group_estimation_data(g::FitGroup, range, loss, mean::Bool, balance::Re
     table = merge(inputs, (; out_value = g.y[range]))
     n = length(range)
     weight = balance * g.scale * (mean ? 1 / n : 1.0)
+    method = if is_ideal_gas(g.phase) && spec.phased
+        (model, c...) -> (spec.f(ideal_part(model), c...; phase),)
+    elseif states
+        estimation_method(spec, phase, g.args)
+    else
+        estimation_method(spec, phase)
+    end
     return Clapeyron.EstimationData(
         table,
-        states ? estimation_method(spec, phase, g.args) : estimation_method(spec, phase),
+        method,
         loss;
         data_weights = isempty(g.weights) ? fill(weight, n) : weight .* g.weights[range],
         normalize = false,

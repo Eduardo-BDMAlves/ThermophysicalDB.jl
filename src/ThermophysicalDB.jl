@@ -149,6 +149,8 @@ include("database/template.jl")
 include("fit/model.jl")
 include("fit/eos.jl")
 include("fit/catalogue.jl")
+include("fit/groups.jl")
+include("fit/electrolytes.jl")
 include("fit/multifluid.jl")
 include("plots/symbols_table.jl")
 include("plots/labels.jl")
@@ -162,6 +164,7 @@ include("plots/builders.jl")
 include("plots/vle.jl")
 include("plots/extra.jl")
 include("plots/api.jl")
+include("plots/quality.jl")
 include("fit/data.jl")
 include("fit/critical.jl")
 include("fit/history.jl")
@@ -202,6 +205,7 @@ export AbstractLoss,
     FitProblem,
     ClapeyronModel,
     ClapeyronRecipe,
+    ElectrolyteModel,
     PairParameter,
     OwnParameter,
     FitConstraint,
@@ -451,6 +455,13 @@ export AbstractLoss,
     plot_parity,
     plot_pxy,
     plot_residuals,
+    ModelComparison,
+    model_scores,
+    plot_scorecard,
+    plot_deviation_cdf,
+    plot_deviation_trend,
+    plot_reference_scores,
+    plot_subset_scores,
     plot_saturation,
     plot_style,
     plot_txy,

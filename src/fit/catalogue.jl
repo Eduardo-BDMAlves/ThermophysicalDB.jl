@@ -8,8 +8,12 @@ One parameter in the [`ParameterCatalogue`](@ref) of a model: its `name` in a [`
 the `part` of the model it belongs to (`:residual`, `:alpha`, `:translation`, `:ideal`, `:mixing` or
 `:activity`), its `value`, the `lower` and `upper` bounds that a fit starts with, and `default`,
 whether [`default_parameters`](@ref) fits it. `origin` is where the value comes from: `:clapeyron`
-(its parameter files), `:given` (a file or a value that the user gave to the constructor) or
-`:package` (a start of this package, for a parameter without a value).
+(its parameter files), `:given` (a file or a value that the user gave to the constructor),
+`:fitted` (a fit of the pure fluid, given as `pures` to [`fit_plan`](@ref)), `:ions` (the first stage of a fit of salts), `:groups` (a group
+contribution method), `:unifac` (the activity coefficients of UNIFAC), `:reid` (the curve of
+`ReidIdeal`, for a component that the model of the ideal gas has no values for), `:measured` (heat capacities
+measured in the ideal gas) or `:package` (a start of this
+package, for a parameter without a value).
 """
 struct CatalogueEntry
     name::Symbol
@@ -27,7 +31,13 @@ CatalogueEntry(name, part, value, lower, upper, default) =
 const ORIGIN_TEXT = Dict(
     :clapeyron => "Clapeyron",
     :given => "given by the user",
+    :fitted => "fit of the pure fluid",
+    :ions => "fit of the ions",
     :package => "default of the package",
+    :groups => "group contribution",
+    :reid => "heat capacity of Reid",
+    :measured => "data of the ideal gas",
+    :unifac => "UNIFAC",
 )
 
 """
@@ -86,4 +96,11 @@ function parameter_catalogue end
 # What a `FitPlan` shows of a model: every parameter that a fit can change, and its submodels as
 # `name => text`. The extension of Clapeyron adds the methods of its models.
 plan_catalogue(model) = CatalogueEntry[]
+
+# The coefficients of the ideal gas of a model that a fit changes by default, as `name => (initial,
+# lower, upper)`; none for a model without them.
+ideal_parameters(model) = (;)
+
+# The model with the coefficients of its ideal gas fitted to `groups`, heat capacities of the ideal gas.
+with_measured_ideal(model, groups) = model
 plan_submodels(model) = Pair{Symbol,String}[]

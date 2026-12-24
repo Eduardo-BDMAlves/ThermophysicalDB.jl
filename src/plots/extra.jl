@@ -20,8 +20,16 @@ function figure_deviation_map(
     alpha::Real = 0.01,
     epsilon::Real = 1.0e-4,
     limit::Union{Nothing,Real} = nothing,
+    kind::Symbol = :points,
+    bandwidth::Union{Nothing,Real} = nothing,
+    grid::Integer = 80,
+    levels::Integer = 12,
+    xscale::Symbol = :linear,
+    yscale::Symbol = :linear,
     kwargs...,
 )
+    kind in (:points, :contour) ||
+        throw(ArgumentError("kind must be :points or :contour, got $(repr(kind))"))
     opts, filters = split_options(kwargs)
     d = prepare_data(data, unit_keywords(x => xunit, y => yunit); filters...)
     o = resolve_options(; opts...)
@@ -41,6 +49,20 @@ function figure_deviation_map(
     colormap = absolute_value ? o.style.colormap : o.style.diverging
     groups = point_groups(d, o.marker_by; label_style = o.label_style)
     layers = group_layers(o.style, groups, xs, ys; color = dev)
+    if kind === :contour
+        cx, cy, z = smoothed_deviation(xs, ys, dev, xscale, yscale, bandwidth, grid)
+        # the points stay over the surface, so that a point far from its neighbours still shows
+        pushfirst!(
+            layers,
+            Layer(;
+                kind = :contour,
+                x = cx,
+                y = cy,
+                z,
+                levels = collect(Base.range(range[1], range[2]; length = levels + 1)),
+            ),
+        )
+    end
     label = deviation_label(
         spec,
         symbol_of(property),
@@ -54,8 +76,60 @@ function figure_deviation_map(
         colorbar = ColorbarSpec(label, colormap, range),
         colormap,
         colorrange = range,
+        xscale,
+        yscale,
     )
     return FigureSpec(; panels = [panel], style = o.style, size = (680, 480))
+end
+
+# The deviation of scattered points as a smooth surface on a grid of `grid` by `grid` cells: the
+# mean of the deviations weighted by a Gaussian kernel of the distance (Nadaraya-Watson), in
+# coordinates scaled to [0, 1] (the logarithm on an axis with `:log10` scale). `bandwidth` is the
+# width of the kernel in those coordinates; by default the rule of Scott, `n^(-1/6)` times the
+# mean standard deviation of the points, within [0.02, 0.25]. A cell farther than two widths from
+# every point has no value (`NaN`): the surface does not reach where there are no data.
+function smoothed_deviation(xs, ys, dev, xscale, yscale, bandwidth, grid::Integer)
+    grid >= 2 || throw(ArgumentError("grid must be at least 2, got $grid"))
+    tx(v) = xscale === :log10 ? log10(v) : v
+    ty(v) = yscale === :log10 ? log10(v) : v
+    keep = [
+        i for i in eachindex(dev) if isfinite(dev[i]) &&
+            isfinite(xs[i]) &&
+            isfinite(ys[i]) &&
+            (xscale !== :log10 || xs[i] > 0) &&
+            (yscale !== :log10 || ys[i] > 0)
+    ]
+    isempty(keep) && throw(ArgumentError("no point has a deviation and both conditions"))
+    px, py, pv = tx.(xs[keep]), ty.(ys[keep]), dev[keep]
+    (xlo, xhi), (ylo, yhi) = extrema(px), extrema(py)
+    sx, sy = max(xhi - xlo, eps()), max(yhi - ylo, eps())
+    u, w = (px .- xlo) ./ sx, (py .- ylo) ./ sy
+    n = length(pv)
+    h = if bandwidth === nothing
+        spread(v) = sqrt(sum(abs2, v .- sum(v) / n) / max(n - 1, 1))
+        clamp((spread(u) + spread(w)) / 2 * n^(-1 / 6), 0.02, 0.25)
+    else
+        bandwidth > 0 || throw(ArgumentError("bandwidth must be positive, got $bandwidth"))
+        Float64(bandwidth)
+    end
+    gu = collect(range(0.0, 1.0; length = grid))
+    z = fill(NaN, grid, grid)
+    inv2h2 = 1 / (2h^2)
+    reach2 = (2h)^2
+    @inbounds for j = 1:grid, i = 1:grid
+        num = den = 0.0
+        near = false
+        for k = 1:n
+            r2 = (gu[i] - u[k])^2 + (gu[j] - w[k])^2
+            near |= r2 <= reach2
+            wk = exp(-r2 * inv2h2)
+            num += wk * pv[k]
+            den += wk
+        end
+        near && den > 0 && (z[i, j] = num / den)
+    end
+    back(v, lo, s, scale) = scale === :log10 ? 10.0^(lo + v * s) : lo + v * s
+    return [back(v, xlo, sx, xscale) for v in gu], [back(v, ylo, sy, yscale) for v in gu], z
 end
 
 # ----------------------------------------------------------------------------------

@@ -168,7 +168,8 @@ are put together by `equilibrium` ([`EquilibriumPoints`](@ref)).
 A `model` is `model(T, x)` in SI (`T` in K, `x` the liquid mole fraction of the first
 component) that returns `(p, y)`, the bubble pressure in Pa and the vapour composition, as the
 bubble-point functions of Clapeyron.jl give; it draws the bubble line (continuous) and the dew
-line (dashed).
+line (dashed). Several models are drawn together, each in its colour: a vector of them, a vector
+of `label => model` pairs or a `NamedTuple`, with `labels` as in [`plot_comparison`](@ref).
 
 $PLOT_COMMON
 """
@@ -217,6 +218,12 @@ its deviation, with a colour map centred on zero (`vik`) whose range is the larg
 (`limit` sets it). It shows where in temperature and pressure a model is good. The
 options of the deviation are those of [`plot_comparison`](@ref); with `absolute_value = true`
 the map starts at zero.
+
+`kind = :contour` draws under the points the deviation as filled contours (`levels` bands): a
+surface smoothed by a Gaussian kernel of width `bandwidth` (in the coordinates of the axes scaled
+to `[0, 1]`; by default from the spread of the points) on a grid of `grid` by `grid` cells, blank
+where no point is near, so that a drift of the model shows as a gradual change. `xscale` and
+`yscale` (`:linear` or `:log10`) are the scales of the axes, and the smoothing follows them.
 
 $PLOT_COMMON
 """

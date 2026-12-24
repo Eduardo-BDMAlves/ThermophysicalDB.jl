@@ -37,6 +37,7 @@ end
              loss = SquaredLoss(),
              deviation = DeviationSpec(), penalty = :auto, filters...) -> FitPlan
     fit_plan(source, eos, components; mixing, activity, alpha, translation, idealmodel,
+             pures = (), sites = (), groups = :auto, ideal = :auto,
              free = nothing, fixed = (), conditions = (), kwargs...) -> FitPlan
 
 The plan of a fit of `model` (an [`AbstractModel`](@ref) that knows its parameters, such as a
@@ -68,9 +69,75 @@ model, with `parameters` given) to the points of `source` (a database or a selec
 With an equation of state of Clapeyron the model is built from its constructor and the names of
 the components, with the submodels that are given (`mixing = MHV1Rule`, `activity = NRTL`,
 `alpha = TwuAlpha`, `translation = PenelouxTranslation`, `idealmodel = ReidIdeal`, `cubicmodel` and
-`assoc_options` where the equation takes them) and the molar masses of Clapeyron. A model that
-Clapeyron does not have needs its methods of Clapeyron first; then it goes here like any other.
+`assoc_options` where the equation takes them). The molar masses are those of the compound database
+attached to `source`; Clapeyron gives them for a component that is not there, and for a multifluid
+equation, whose molar masses are part of it. A model that Clapeyron does not have needs its methods of Clapeyron first; then it goes here like any other.
 `ConstantTranslation` has no values in Clapeyron: its shift starts at zero.
+
+A mixture can take the fits of its pure fluids: `pures` are their results (of [`fit_model`](@ref))
+or their models, and the model of the mixture takes all their parameters (those of the equation, the
+alpha function, the translation and the ideal gas), shown in the plan as "fit of the pure fluid". They
+are not fitted again unless `free` names them (`a_1`, `Vc_2`, ...). The fits must have the equation
+and the submodels of the mixture (an `ArgumentError` says which part differs); a component without a
+fit keeps the values of Clapeyron or of the files of the user. `sites` adds association sites to
+components (`sites = ("carbon dioxide" => (e = 1,),)`, the solvation of carbon dioxide by water in
+the CPA). A new site associates with the opposite site of each component that associates with itself,
+starting from half its energy and its volume (the modified CR-1 rule), unless the files give that pair:
+
+```julia
+co2 = fit_model(db, CPA, ["carbon dioxide"]; cubicmodel = PR, alpha = tcTwuAlpha, ...)
+water = fit_model(db, CPA, ["water"]; cubicmodel = PR, alpha = tcTwuAlpha, ...)
+fit_plan(db, CPA, ["carbon dioxide", "water"]; cubicmodel = PR, alpha = tcTwuAlpha, ...,
+         pures = (co2, water), sites = ("carbon dioxide" => (e = 1,),),
+         free = (:k12, :epsilon_assoc12, :bondvol12))
+```
+
+A component that Clapeyron has no parameters for starts from a group contribution method, and a pair
+without parameters from UNIFAC (modified, Dortmund). Both are starts only: the parameters of the groups
+are not fitted, and no value of UNIFAC is data of the fit. With `using GCIdentifier` the groups come from
+the structure of the compound in the compound database; `groups` gives them by hand:
+
+  - `SAFTVRMie` starts from the averages of SAFT-γ Mie, `PCSAFT`, `PCPSAFT` and `sPCSAFT` from those of
+    the homosegmented gc-PCP-SAFT, and the cubics (`PR`, `PR78`, `RK`, `SRK`) from the critical point
+    of Joback, with the acentric factor of Lee and Kesler. `ReidIdeal` takes the heat
+    capacity of Joback. For another equation, give `userlocations`.
+  - the `k` of a pair, or the parameters of its activity model (NRTL, Wilson, UNIQUAC, ...), start from
+    the values whose activity coefficients are closest to those of UNIFAC between 298 K and 348 K. A
+    pair keeps its published parameters, and starts as usual when UNIFAC does not have its groups.
+  - `groups = :none` turns both off, and `groups = ("hexane" => ["CH3" => 2, "CH2" => 4],)` gives the
+    groups of a component in the list of the method of its equation, also in place of the parameters
+    that Clapeyron has. A `NamedTuple` gives those of each method:
+    `"hexane" => (; SAFTgammaMie = [...], UNIFAC = [...])` (also `gcPCPSAFT` and `Joback`).
+
+```julia
+using GCIdentifier
+fit_plan(db, SAFTVRMie, ["2,2,4-trimethylpentane"])        # no parameters in Clapeyron
+```
+
+The plan shows these values as "group contribution" and "UNIFAC".
+
+The ideal gas of a pure fluid is fitted too, when its model has coefficients of each substance
+(`ReidIdeal`, `ShomateIdeal`, `AlyLeeIdeal` or `PPDSIdeal`, chosen with `idealmodel`):
+
+  - with heat capacities measured in the ideal gas (phase `"Ideal gas"`), the coefficients are fitted
+    to them alone, and they are fixed while the equation is fitted to the other data. The plan shows
+    them as "data of the ideal gas";
+  - without them, the coefficients are fitted with the equation to the heat capacities and speeds of
+    sound of the real fluid. The model is then accurate for those data, but the heat capacity of its
+    ideal gas also takes part of the error of the equation: it is not a measurement of the ideal gas.
+    The fit changes three coefficients (`ideal_a`, `ideal_b` and `ideal_c` of Reid and Shomate;
+    `ideal_A`, `ideal_B` and `ideal_D` of Aly-Lee; `ideal_B`, `ideal_C` and `ideal_D` of PPDS);
+  - `ideal = :fixed` keeps the coefficients of the model. With a `free` of your own the fit changes
+    only those parameters, and `ideal = :fit` adds the coefficients of the ideal gas to them; `free`
+    and `fixed` also take the coefficients by name;
+  - a model without values for the substance starts from the curve of Reid, or from the groups of
+    Joback;
+  - in a mixture the coefficients are those of the pure fluids (`pures`, or
+    `stages = :pures_then_pairs`).
+
+Points of the ideal gas are calculated with the ideal gas of the model alone. Enthalpies and entropies
+have a reference state of their own, so they stay out of a fit of the ideal gas unless `property` names
+them.
 
 Any parameter of the equation and of its submodels can be fitted ([`parameter_catalogue`](@ref) has
 their names):
@@ -99,6 +166,18 @@ This holds the critical point of the whole equation, association included:
 ```julia
 fit_plan(db, CPA, ["ethanol"]; idealmodel = ReidIdeal,
          conditions = ("Critical temperature" => 514.8, "Critical pressure" => 6.149e6))
+```
+
+A solution of salts takes the names of the salts, or the solvents and the ions apart (the salts are then
+those of one cation and one anion that have data), with an equation of electrolytes (`ePCSAFT`,
+`eSAFTVRMie`, `SAFTVREMie`; see [`ElectrolyteModel`](@ref)). `stage` chooses the parameters: `:salts` (the
+default), the pair of the cation and the anion of each salt, or `:ions`, the pairs of the solvent and each
+ion. The data of salts fix the sum of their ions, so in each group of salts that share ions one ion, an
+anion, keeps its value.
+
+```julia
+fit_plan(db, ePCSAFT, ["water", "sodium chloride"])
+fit_plan(db, ePCSAFT, ["water"], ["sodium", "potassium", "chloride"]; stage = :ions)
 ```
 
 The plan shows every parameter with its value and where it comes from: the user, the files of
@@ -138,15 +217,18 @@ function fit_plan(
     loss::AbstractLoss = SquaredLoss(),
     deviation::DeviationSpec = DeviationSpec(),
     penalty = :auto,
+    ideal::Symbol = :auto,
     filters...,
 )
+    ideal in (:auto, :fit, :fixed) ||
+        throw(ArgumentError("`ideal` is :auto, :fit or :fixed, got $(repr(ideal))"))
     components = model_components(model)
     mixture = components !== nothing && length(components) > 1
     # the components by their keys when the model names them otherwise (`component_keys`)
     wanted = get(filters, :component_keys, components)
     selected =
-        source isa Database && wanted !== nothing ?
-        points(source; component = wanted, exact = true, match = :all) : source
+        source isa Database && wanted !== nothing ? plan_points(source, model, wanted) :
+        source
     critical_point isa Bool ||
         critical_point === :auto ||
         throw(
@@ -165,16 +247,24 @@ function fit_plan(
             unique(g.property for g in data.groups if g.property in CRITICAL_PROPERTIES)
         data = without_groups(data, g -> g.property in CRITICAL_PROPERTIES)
     end
+    ideal_specs = (;)
+    if parameters === :auto
+        gas =
+            ideal_choice(model, data, ideal, free, fixed, get(filters, :property, nothing))
+        build === model && (build = gas.model)
+        model, data, ideal_specs = gas.model, gas.data, gas.specs
+        append!(left_out, gas.notes)
+    end
     npoints(data, :train) > 0 || throw(
         ArgumentError(
-            "there are no points of $(components === nothing ? "the model" : join(components, " + ")) that the model can calculate in the source (with these filters)$(isempty(left_out) ? "" : "; the critical point was left out, `critical_point = true` keeps it")",
+            "there are no points of $(components === nothing ? "the model" : join(components, " + ")) that the model can calculate in the source (with these filters)$(!any(in(CRITICAL_PROPERTIES), left_out) ? "" : "; the critical point was left out, `critical_point = true` keeps it")",
         ),
     )
     # the names of a function of parameters are its own, not those of the model that it returns
     catalogue = build isa AbstractModel ? plan_catalogue(build) : CatalogueEntry[]
     chosen, defaults_fixed = if parameters === :auto
         d = pairs === nothing ? default_parameters(model) : default_parameters(model; pairs)
-        d.parameters, Tuple(Symbol.(d.fixed))
+        merge(d.parameters, ideal_specs), Tuple(Symbol.(d.fixed))
     else
         parameters isa NamedTuple || throw(
             ArgumentError(
@@ -184,7 +274,14 @@ function fit_plan(
         parameters, ()
     end
     selection = PlanSelection(chosen, defaults_fixed, catalogue)
-    free === nothing || select_only!(selection, chosen_names(free))
+    if free !== nothing
+        asked = chosen_names(free)
+        more = [k => nothing for k in keys(ideal_specs) if !any(p -> first(p) === k, asked)]
+        select_only!(selection, [asked; more])
+    elseif !isempty(ideal_specs) && all(is_ideal_group, data.groups)
+        # only the ideal gas has data: the equation keeps its values
+        select_only!(selection, [k => nothing for k in keys(ideal_specs)])
+    end
     for (name, value) in chosen_names(fixed)
         free !== nothing &&
             any(p -> first(p) === name, chosen_names(free)) &&
@@ -355,13 +452,96 @@ const CRITICAL_PROPERTIES = (
     "Critical compressibility factor",
 )
 
+# ---- the ideal gas in a plan ---------------------------------------------------------------------
+
+# The properties that depend on the heat capacity of the ideal gas.
+const CALORIC_PROPERTIES = (
+    "Molar heat capacity at constant pressure",
+    "Molar heat capacity at constant volume",
+    "Specific heat capacity at constant pressure",
+    "Specific heat capacity at constant volume",
+    "Speed of sound",
+    "Adiabatic compressibility",
+    "Joule-Thomson coefficient",
+)
+# Those with a reference state, which is not that of the model: the coefficients would follow the
+# difference between the two.
+const REFERENCE_PROPERTIES = ("Molar enthalpy", "Molar entropy")
+
+# The heat capacities, which say the same in the ideal gas at any pressure.
+const IDEAL_PROPERTIES = CALORIC_PROPERTIES[1:4]
+
+is_ideal_group(g::FitGroup) = lowercase(g.phase) == "ideal gas"
+is_ideal_name(name::Symbol) = startswith(String(name), "ideal_")
+names_ideal(names) = any(p -> is_ideal_name(first(p)), chosen_names(names))
+
+# What a plan does with the ideal gas of the model: with heat capacities measured in the ideal gas,
+# its coefficients are fitted to them alone and fixed; without them, the fit of the equation changes
+# them (`specs`) when some training point depends on them. The coefficients that the user names are
+# the choice of the user, and then the points of the ideal gas are data like the others. `notes` says
+# what is not in the data of the fit, with the reason.
+function ideal_choice(model, data::FitData, ideal::Symbol, free, fixed, property)
+    notes = String[]
+    mine = (free !== nothing && names_ideal(free)) || names_ideal(fixed)
+    specs = mine || ideal === :fixed ? (;) : ideal_parameters(model)
+    ideal === :fit &&
+        !mine &&
+        isempty(specs) &&
+        throw(
+            ArgumentError(
+                "the ideal gas of $(model) has no coefficients to fit; those with coefficients of one substance are ReidIdeal, ShomateIdeal, AlyLeeIdeal and PPDSIdeal (in a mixture they come from the fits of the pure fluids, `pures` or `stages = :pures_then_pairs`)",
+            ),
+        )
+    measured = filter(is_measured_ideal, data.groups)
+    if !isempty(specs) && !isempty(measured) && !all(is_ideal_group, data.groups)
+        model = with_measured_ideal(model, measured)
+        n = sum(length, measured)
+        push!(
+            notes,
+            "$n heat capacities of the ideal gas (its coefficients are fixed to them)",
+        )
+        data = without_groups(data, is_measured_ideal)
+        specs = (;)
+    elseif !isempty(specs) && !uses_ideal(data, ideal, free)
+        specs = (;)
+    end
+    fitted = mine || !isempty(specs)
+    left(g) =
+        (is_ideal_group(g) && !fitted) ||
+        (fitted && property === nothing && g.property in REFERENCE_PROPERTIES)
+    for g in data.groups
+        left(g) || continue
+        reason =
+            fitted ? "relative to a reference state" : "nothing in the fit changes them"
+        push!(notes, "$(g.property), $(g.phase) ($reason)")
+    end
+    isempty(notes) || (data = without_groups(data, left))
+    return (; model, data, specs, notes)
+end
+
+# Whether the fit of the equation changes the coefficients of the ideal gas, when they have no data
+# of their own: the user asked for it, or did not choose the parameters and a point depends on them.
+function uses_ideal(data::FitData, ideal::Symbol, free)
+    ideal === :fit && return true
+    free === nothing || return false
+    return any(data.groups) do g
+        g.property in CALORIC_PROPERTIES && !isempty(subset_range(g, :train))
+    end
+end
+
+is_measured_ideal(g::FitGroup) =
+    is_ideal_group(g) && g.property in IDEAL_PROPERTIES && :temperature in g.args
+
 names_critical_property(::Nothing) = false
 names_critical_property(p::AbstractString) = p in CRITICAL_PROPERTIES
 names_critical_property(p) = any(x -> x isa AbstractString && x in CRITICAL_PROPERTIES, p)
 
 # A copy of the data without the groups that `dropped` takes.
-without_groups(data::FitData, dropped) = FitData(
-    [g for g in data.groups if !dropped(g)],
+without_groups(data::FitData, dropped) =
+    with_groups(data, [g for g in data.groups if !dropped(g)])
+
+with_groups(data::FitData, groups) = FitData(
+    groups,
     data.references,
     data.reference_subset,
     data.split_by,
@@ -404,12 +584,16 @@ function Base.show(io::IO, ::MIME"text/plain", plan::FitPlan)
             ")",
         )
     end
-    isempty(plan.left_out) || println(
+    critical = filter(in(CRITICAL_PROPERTIES), plan.left_out)
+    isempty(critical) || println(
         io,
         "    left out: ",
-        join(plan.left_out, ", "),
+        join(critical, ", "),
         " (`critical_point = true` keeps them)",
     )
+    for text in plan.left_out
+        text in CRITICAL_PROPERTIES || println(io, "    left out: ", text)
+    end
     println(io, "  parameters:")
     rest = [e for e in plan.catalogue if !haskey(plan.parameters, e.name)]
     names = [collect(Symbol, keys(plan.parameters)); [e.name for e in rest]]
@@ -559,6 +743,8 @@ end
     fit_model(source, model; log = :normal, kwargs...) -> FitResult
     fit_model(source, eos, components; mixing, activity, alpha, translation, idealmodel,
               log = :normal, kwargs...) -> FitResult
+    fit_model(source, eos, components; stages = :pures_then_pairs, pure_options = (;),
+              joint = false, kwargs...) -> NamedTuple
 
 Fit a model with everything chosen by the package: the plan of [`fit_plan`](@ref) (the keywords
 that it takes go to it), run by [`fit_parameters`](@ref) with the solver of the plan. `log` is
@@ -573,6 +759,35 @@ db = database()
 result = fit_model(db, PR, ["ethanol", "water"]; mixing = MHV1Rule, activity = NRTL,
                    temperature = (280.0, 420.0))
 group_report(result)
+```
+
+A mixture can be fitted in stages: with `stages = :pures_then_pairs` each pure fluid is fitted
+alone first (with its own points and the submodels of the mixture), then the mixture takes those
+fits (`pures` of [`fit_plan`](@ref)) and fits its pairs. A pure fluid already in `pures` (a fit or
+a model) is not fitted again. `pure_options` are keywords of the fits of the pure fluids: one
+`NamedTuple` for all, or `name => NamedTuple` for each (`"water" => (free = (:a, :b, :Vc),)`); the
+keywords of the solver (`log`, `maxiters`, `balance`, ...) go to every stage, the others only to
+the mixture. With `joint = true` a last fit frees together the parameters that every stage fitted,
+from where the stages ended. The result is `(; pures, mixture, joint)`: the fits of the pure fluids
+in the order of `components`, the fit of the mixture, and the joint fit (or `nothing`).
+
+```julia
+r = fit_model(db, CPA, ["methanol", "water"]; stages = :pures_then_pairs,
+              pure_options = (free = (:a, :b, :c1, :epsilon_assoc, :bondvol),),
+              free = (:k12,), joint = true)
+group_report(r.mixture)
+```
+
+Solutions of salts (see [`fit_plan`](@ref)) are fitted in stages by default: first the pairs of the solvent
+and each ion, to the data of every salt together, then the pair of the cation and the anion of each salt,
+with the first ones fixed. One salt, or salts without a common ion, have only the second stage. The result
+is `(; ions, salts, joint)`, with `nothing` for a stage that was not run; `stages = :together`, or `free`,
+makes a single fit and returns its `FitResult`, and `stages = :ions_then_salts` is an error when the first
+stage cannot be run.
+
+```julia
+r = fit_model(db, ePCSAFT, ["water"], ["sodium", "potassium", "chloride", "bromide"])
+group_report(r.salts)
 ```
 """
 function fit_model(plan::FitPlan; log = :normal, kwargs...)

@@ -114,6 +114,33 @@ ranks the first one higher, so that the states are there when it is evaluated. `
 """
 group_rank(::AbstractModel, ::AbstractString) = 0
 
+# The keywords of `table` with which the compositions of the points become the mole fractions of `model`
+# (the solvent of a molality, for a model of a solution).
+composition_options(::AbstractModel) = (;)
+
+# Whether `model` describes the composition `x`, mole fractions of its components: `false` leaves the
+# point out of a fit (a pure solvent, in a model of its solutions).
+takes_composition(::AbstractModel, x) = true
+
+# The values `column` of the condition `name` of the points for `property` of `model`, which may fill the
+# ones that the data do not state (the pressure of an activity coefficient) or take out points that it
+# cannot calculate (`NaN`). `temperature()` gives the temperatures of the points.
+adapt_condition(
+    ::AbstractModel,
+    property::AbstractString,
+    name::Symbol,
+    column,
+    temperature,
+) = column
+
+# The InChIKeys of the components of `model`, from their names in the compound database.
+component_keys_of(model::AbstractModel) =
+    [component_inchikey(c) for c in model_components(model)]
+
+# The points of the database `source` that a plan of `model` takes, `components` by name or key.
+plan_points(source, ::AbstractModel, components) =
+    points(source; component = components, exact = true, match = :all)
+
 # The condition that holds the mole fraction of the component `k` of a model of a mixture.
 composition_arg(k::Integer) = Symbol(:z, k)
 

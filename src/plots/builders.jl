@@ -135,7 +135,8 @@ function group_layers(
     return layers
 end
 
-# The line of a model through its values: the points in the order of x, once for each x.
+# The line of a model through its values: the points in the order of x (`sorted`), or in the
+# order given for a curve that turns back, such as the dew line of a mixture.
 function model_line(
     x::AbstractVector{Float64},
     y::AbstractVector{Float64};
@@ -143,9 +144,10 @@ function model_line(
     label = "",
     linestyle = :solid,
     width = 2.0,
+    sorted::Bool = true,
 )
     keep = [i for i in eachindex(x) if isfinite(x[i]) && isfinite(y[i])]
-    order = keep[sortperm(x[keep])]
+    order = sorted ? keep[sortperm(x[keep])] : keep
     return Layer(;
         kind = :lines,
         x = x[order],

@@ -187,7 +187,7 @@ function own_acts(model, own::OwnParameter)
         own.param === :v_shift ? 0.1 * volume_scale(model) : 1.0e-3
     return acts(model) do m
         set_own!(m, own, x + step)
-        Clapeyron.recombine!(m)
+        recombine_model!(m)
     end
 end
 
@@ -317,7 +317,11 @@ function component_entries(model, path, i::Int, prefix::Symbol; spread::Real = 0
         name =
             prefix === Symbol("") || haskey(OWN_PARAMETERS, param) ? param :
             Symbol(prefix, '_', param)
-        push!(entries, name => own_spec(model, name, own_value(model, own); spread))
+        spec = own_spec(model, name, own_value(model, own); spread)
+        if prefix === :ideal && length(model) == 1
+            spec = something(ideal_spec(ideal_part(model), param), spec)
+        end
+        push!(entries, name => spec)
     end
     return entries
 end
@@ -373,6 +377,9 @@ const CLAPEYRON_FILES = pkgdir(Clapeyron)
 function origin_of(p)
     files = hasproperty(p, :sourcecsvs) ? p.sourcecsvs : nothing
     (files === nothing || isempty(files)) && return :given
+    any(f -> occursin(PURE_FILES, basename(f)), files) && return :fitted
+    any(f -> occursin(GROUP_FILES, basename(f)), files) && return :groups
+    any(f -> occursin(IDEAL_FILES, basename(f)), files) && return :reid
     return all(f -> startswith(f, CLAPEYRON_FILES), files) ? :clapeyron : :given
 end
 
@@ -382,7 +389,18 @@ function own_origin(m::ClapeyronModel, name::Symbol, own)
     own === nothing && return :clapeyron
     base = is_mixture(m) ? Symbol(replace(String(name), r"_[0-9]+$" => "")) : name
     base in get(m.options, :package_values, ()) && return :package
-    return origin_of(own_param(m.model, own))
+    name in get(m.options, :measured_ideal, ()) && return :measured
+    origin = origin_of(own_param(m.model, own))
+    # the files are of the parameter and not of each component, and some components of a mixture may
+    # not be in the files of the fits or of the groups
+    component = m.components[own.i]
+    origin === :fitted &&
+        !(component in get(m.options, :fitted_components, (component,))) &&
+        (origin = component in get(m.options, :group_components, ()) ? :groups : :clapeyron)
+    origin === :groups &&
+        !(component in get(m.options, :group_components, (component,))) &&
+        (origin = :clapeyron)
+    return origin
 end
 
 # The place of a parameter of a pure substance, also of the equation itself.
@@ -411,7 +429,7 @@ function with_calculated_ab(m::ClapeyronModel)
         getproperty(marked.params, f).ismissingvalues[diagonal] .= true
     end
     calculated = deepcopy(marked)
-    Clapeyron.recombine!(calculated)
+    recombine_model!(calculated)
     for f in fields
         p, c = getproperty(marked.params, f), getproperty(calculated.params, f)
         for k in diagonal
@@ -497,7 +515,9 @@ function mixture_catalogue(m::ClapeyronModel)
             activity !== nothing && !(kind in (:k, :l)) ? :activity :
             is_multifluid(m.model) || m.model isa Clapeyron.CubicModel ? :mixing : :residual
         for (name, spec) in pairs(specs)
-            origin = pair_origin(m.model, name, kind, first(spec), keys(specs))
+            origin = get(get(m.options, :pair_origins, (;)), name) do
+                pair_origin(m.model, name, kind, first(spec), keys(specs))
+            end
             push!(entries, catalogue_entry(name, part, spec, kind in defaults, origin))
         end
     end

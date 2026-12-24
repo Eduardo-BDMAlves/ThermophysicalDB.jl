@@ -885,7 +885,7 @@ function with_pairs(r::ClapeyronRecipe, template::ClapeyronModel, model, θ::Abs
         for (k, (_, own)) in enumerate(r.own)
             set_own!(model, own, θ[length(r.pairs)+k])
         end
-        Clapeyron.recombine!(model)
+        recombine_model!(model)
         set_all_pairs!(model, first.(r.kept), convert(Vector{eltype(θ)}, last.(r.kept)))
     end
     set_all_pairs!(model, r.pairs, θ)
@@ -934,7 +934,7 @@ function set_pairs!(model, pairs, which, θ)
             P.ismissingvalues[q.i, q.j] = true
             P.ismissingvalues[q.j, q.i] = true
         end
-        Clapeyron.recombine!(model)
+        recombine_model!(model)
         for w in which
             q = pairs[w]
             factor = 1 - θ[w]
@@ -1009,7 +1009,7 @@ function pair_value(model, setting::PairParameter)
     copy_ = deepcopy(model)
     Q = getpath(copy_, setting.path)
     Q.ismissingvalues[i, j] = Q.ismissingvalues[j, i] = true
-    Clapeyron.recombine!(copy_)
+    recombine_model!(copy_)
     return 1 - Float64(P.values[i, j] / Q.values[i, j])
 end
 

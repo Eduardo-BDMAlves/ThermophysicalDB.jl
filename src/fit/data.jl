@@ -407,7 +407,10 @@ function fit_data(
     states = takes_states(model) ? collect(FIT_STATE_COLUMNS) : false
     components = model_components(model)
     mixture = components !== nothing && length(components) > 1
-    table_options = mixture ? (; mixture = true, composition = :mole_fraction) : (;)
+    table_options =
+        mixture ?
+        (; mixture = true, composition = :mole_fraction, composition_options(model)...) :
+        (;)
     d = if outliers === nothing
         plotdata(source; filters..., states, state_units = nothing, table_options)
     else
@@ -423,8 +426,10 @@ function fit_data(
     # The mole fractions of the components of a model of a mixture, in its order, and the
     # property of the model that each point measures (see `mixture_property`).
     amounts, fitted, component_column = if mixture
-        keys_ = model_compound_keys(components::Vector{String}, component_keys)
-        mixture_amounts(d, keys_),
+        keys_ =
+            component_keys === nothing ? component_keys_of(model) :
+            model_compound_keys(components::Vector{String}, component_keys)
+        described_amounts!(mixture_amounts(d, keys_), model),
         mixture_properties(d, model),
         property_components(d, keys_)
     else
@@ -479,6 +484,11 @@ function fit_data(
         amounts !== nothing && is_composition_arg(name) ?
         composition_column(amounts, name) : conditions_si(d, name)
     end
+    # the conditions as the model takes them for each property (`adapt_condition`)
+    adapted = Dict{Tuple{String,Symbol},Vector{Float64}}()
+    target_condition(target, a) = get!(adapted, (target, a)) do
+        adapt_condition(model, target, a, condition(a), () -> condition(:temperature))
+    end
     entries = Tuple{String,String,Tuple{Vararg{Symbol}},Vector{Int}}[]
     skipped = 0
     needs_uncertainty = weighted && missing_uncertainty === :drop
@@ -500,7 +510,7 @@ function fit_data(
                 continue
             end
             args = model_args(model, target)
-            columns = map(condition, args)
+            columns = map(a -> target_condition(target, a), args)
             ip = density_column === nothing ? nothing : findfirst(==(:pressure), args)
             # a point without its pressure counts when it states its density instead
             conditions_known(i) =
@@ -613,7 +623,7 @@ function fit_data(
                 unit_column[rows[1]],
                 to_si,
                 args,
-                map(a -> condition(a)[rows], args),
+                map(a -> target_condition(name, a)[rows], args),
                 value_column[rows] .* to_si,
                 reference_of[rows],
                 ranges,
@@ -715,7 +725,6 @@ end
 
 # The identities of the components of a model, as `table(...; mixture = true)` writes them.
 function model_compound_keys(components::AbstractVector{<:AbstractString}, given)
-    given === nothing && return [component_inchikey(c) for c in components]
     length(given) == length(components) || throw(
         DimensionMismatch(
             "component_keys has $(length(given)) entries and the model $(length(components)) components",
@@ -754,6 +763,16 @@ function mixture_amounts(d::PlotData, keys_::AbstractVector{<:AbstractString})
         end
     end
     return out
+end
+
+# The amounts without those of the points that the model does not describe (`takes_composition`).
+function described_amounts!(amounts, model)
+    for i in eachindex(first(amounts))
+        x = [c[i] for c in amounts]
+        all(isfinite, x) && !takes_composition(model, x) || continue
+        foreach(c -> c[i] = NaN, amounts)
+    end
+    return amounts
 end
 
 # The component of the model that the property of each point refers to (the mole fraction of a
@@ -1167,4 +1186,131 @@ function fit_loss(
         )
     end
     return total
+end
+
+"""
+    plotdata(data::FitData; property = nothing, subset = :all, database = nothing,
+             pressure_unit = "kPa") -> PlotData
+
+The points of a fit as data of a figure, with the properties as the fit reads them: the vapour
+pressure of a mixture is a `"Bubble pressure"` or a `"Dew pressure"`, the mole fraction of a phase
+a `"Bubble vapor mole fraction at temperature"`, and so on, which a model of a mixture can
+calculate. So every figure that compares a model with the data ([`plot_residuals`](@ref),
+[`plot_parity`](@ref), [`plot_deviation_map`](@ref), [`plot_comparison`](@ref)) shows the
+deviations that the fit sees, for any model:
+
+```julia
+d = fit_data(selection, model)
+plot_residuals(plotdata(d; property = "Bubble pressure", database = db);
+               model = ["start" => start, "fitted" => result.model],
+               args = (:pressure, :temperature, :x1, :x2))
+```
+
+`property` keeps the groups of one property (a model is evaluated for one property at a time;
+`unique(g.property for g in d.groups)` lists them), `subset` the points of `:train`, `:validation`, `:test` or
+`:all` (the column `subset` says which one each point is in, for [`plot_subset_scores`](@ref)). The values are in the unit of the data, the temperature in kelvin and the pressure in
+`pressure_unit`. `args` of a model are those of the fit (`(:pressure, :temperature, :x1, :x2)`
+for a binary mixture). `database` (the database or a view of it) gives the authors of the
+references, for the legend; without it the references are named by their DOI.
+"""
+function plotdata(
+    data::FitData;
+    property = nothing,
+    subset::Symbol = :all,
+    database = nothing,
+    pressure_unit::AbstractString = "kPa",
+    calc = nothing,
+)
+    groups = [g for g in data.groups if property === nothing || g.property == property]
+    isempty(groups) && throw(
+        ArgumentError(
+            "the data of the fit have no group of $(repr(property)); they have $(join(unique(g.property for g in data.groups), ", "))",
+        ),
+    )
+    to_pa = PRESSURE_TO_PASCAL[pressure_unit]
+    n = sum(g -> length(subset_range(g, subset)), groups)
+    source, doi = Vector{String}(undef, n), Vector{String}(undef, n)
+    year = Vector{Int16}(undef, n)
+    prop, phase, unit = (Vector{String}(undef, n) for _ = 1:3)
+    temperature, pressure, value = (fill(NaN, n) for _ = 1:3)
+    xs = ntuple(_ -> fill(NaN, n), 3)
+    # the other conditions of the models (the composition in the order of a model, `:z1`, ...)
+    others = Dict{Symbol,Vector{Float64}}(
+        a => fill(NaN, n) for g in groups for
+        a in g.args if !(a in (:temperature, :pressure, :x1, :x2, :x3))
+    )
+    subsets = Vector{String}(undef, n)
+    k = 0
+    for g in groups, i in subset_range(g, subset)
+        k += 1
+        subsets[k] = string(FIT_SUBSETS[findfirst(r -> i in r, g.ranges)])
+        parts = split(data.references[g.reference[i]], '|')
+        source[k] = parts[1]
+        doi[k] = length(parts) > 1 ? parts[2] : ""
+        year[k] = length(parts) > 2 ? something(tryparse(Int16, parts[3]), Int16(0)) : 0
+        prop[k], phase[k], unit[k] = g.property, g.phase, g.unit
+        value[k] = g.y[i] / g.to_si
+        for (a, c) in zip(g.args, g.conditions)
+            if a === :temperature
+                temperature[k] = c[i]
+            elseif a === :pressure
+                pressure[k] = c[i] / to_pa
+            elseif a in (:x1, :x2, :x3)
+                xs[parse(Int, string(a)[2])][k] = c[i]
+            else
+                others[a][k] = c[i]
+            end
+        end
+    end
+    columns = (;
+        source,
+        doi,
+        year,
+        components = fill("", n),
+        xkind = fill("Mole fraction", n),
+        property = prop,
+        method = fill("", n),
+        phase,
+        temperature,
+        pressure,
+        x1 = xs[1],
+        x2 = xs[2],
+        x3 = xs[3],
+        value,
+        unit,
+        unc_k2 = fill(NaN, n),
+        subset = subsets,
+    )
+    names = sort!(collect(keys(others)))
+    columns = merge(columns, NamedTuple{Tuple(names)}(Tuple(others[a] for a in names)))
+    refs = Dict{RefKey,RefInfo}()
+    if database !== nothing
+        for d in unique(doi)
+            isempty(d) && continue
+            view = points(database; doi = d)
+            for part in (view isa DatabaseView ? view.parts : (view,))
+                reference_infos(part, refs)
+            end
+        end
+    end
+    return PlotData(PointTable(columns, "K", pressure_unit), calc, refs)
+end
+
+"""
+    ModelComparison(data::FitData; model, labels = nothing, subset = :all, database = nothing)
+
+The comparison of models on the points of a fit, each property with the conditions that the fit
+gives to the model (the composition in its order, the temperature of a bubble point, ...): the
+same as `ModelComparison(plotdata(data; subset, database); model, labels, args)` with the `args`
+of each group of the fit.
+"""
+function ModelComparison(
+    data::FitData;
+    model,
+    labels = nothing,
+    subset::Symbol = :all,
+    database = nothing,
+)
+    args = Dict{Any,Any}(g.property => g.args for g in data.groups)
+    return ModelComparison(plotdata(data; subset, database); model, labels, args)
 end

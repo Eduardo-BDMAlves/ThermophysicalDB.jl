@@ -271,6 +271,10 @@ function conditions_si(d::PlotData, name::Symbol)
         return PRESSURE_TO_PASCAL[unit] .* column(d, :pressure)
     elseif name in (:x1, :x2, :x3)
         return column(d, name)
+    elseif name in keys(parent(d.table)) && eltype(column(d, name)) <: Real
+        # another condition that the points carry, such as the composition of a model of a
+        # mixture in its own order (`:z1`, `:z2`) in the data of a fit
+        return Float64.(column(d, name))
     end
     throw(
         ArgumentError(
@@ -583,6 +587,9 @@ const VARIABLE_SYMBOLS = Dict{Symbol,String}(
     :x1 => "x_1",
     :x2 => "x_2",
     :x3 => "x_3",
+    :z1 => "z_1",
+    :z2 => "z_2",
+    :z3 => "z_3",
     :year => raw"\mathrm{year}",
 )
 
