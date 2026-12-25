@@ -39,6 +39,15 @@ function reducing_optimizer(reducing, binary::MultifluidSpec)
     return origin in (:default, :estimated) ? :robust : nothing
 end
 
+# The loss of the model of a description that a stage is judged by: that of the validation points, or of
+# the training ones when there are none.
+function spec_loss(spec::MultifluidSpec, data; settings...)
+    subset = ThermophysicalDB.npoints(data, :validation) > 0 ? :validation : :train
+    return Float64(
+        ThermophysicalDB.fit_loss(data, ClapeyronModel(spec); subset, settings...),
+    )
+end
+
 # The two stages of the reducing functions of a binary (see the tutorial of the multifluid fit).
 function fit_reducing(
     source,
@@ -48,11 +57,12 @@ function fit_reducing(
     optimizer,
     data_settings,
     problem_settings,
-    options,
+    options;
+    keys = binary.components,
 )
     stages = Any[]
     model = ClapeyronModel(binary)
-    vle_points = system_points(source, binary.components, vle)
+    vle_points = system_points(source, keys, vle)
     if length(vle_points) > 0
         data = ThermophysicalDB.fit_data(vle_points, model; data_settings...)
         space =
@@ -102,8 +112,23 @@ function ThermophysicalDB.fit_multifluid(
     fit_options::NamedTuple = (;),
     reducing_options::NamedTuple = (;),
     verbose::Bool = false,
+    improve::Bool = false,
+    component_keys = nothing,
+    log = nothing,
 )
     names = spec.components
+    keys_ = component_keys === nothing ? names : collect(String, component_keys)
+    length(keys_) == length(names) ||
+        throw(ArgumentError("`component_keys` has one key for each component"))
+    keyed(positions) =
+        component_keys === nothing ? (;) : (; component_keys = keys_[positions])
+    log = ThermophysicalDB.fit_log(log)
+    say(text) = log === nothing || ThermophysicalDB.log_line(log, text)
+    started = time()
+    # with `improve`, the pairs that have values are fitted from them
+    improve && reducing === :auto && (reducing = :robust)
+    # the least-squares solver of the departure functions has no log of its own
+    log === nothing || (reducing_options = merge((; log), reducing_options))
     length(names) >= 2 ||
         throw(ArgumentError("a multifluid fit needs two or more components"))
     vle = "Vapor or sublimation pressure"
@@ -118,46 +143,65 @@ function ThermophysicalDB.fit_multifluid(
         (:a, :b, :points, :status, :reducing, :departure),
         Tuple{String,String,Int,Symbol,Vector{Any},Any},
     }[]
+    # the loss of each fitted pair before and after its stages
+    changes = Tuple{Float64,Float64}[]
     fitted_pairs = Tuple{String,String}[]
     selections = Any[]
     for i in eachindex(names), j = (i+1):length(names)
         a, b = names[i], names[j]
-        sel = system_points(source, [a, b], props)
+        sel = system_points(source, keys_[[i, j]], props)
         n = length(sel)
         n > 0 && push!(selections, sel)
         if !((i, j) in selected) || n < min_points
             status = (i, j) in selected ? :few_points : :kept
+            push!(changes, (NaN, NaN))
             push!(rows, (; a, b, points = n, status, reducing = Any[], departure = nothing))
             continue
         end
         verbose && @info "fit_multifluid: $a + $b" points = n
         binary = MultifluidSpec(current, [a, b])
+        pair_settings_ = merge(data_settings, keyed([i, j]))
+        whole = ThermophysicalDB.fit_data(sel, ClapeyronModel(binary); pair_settings_...)
+        before = best = spec_loss(binary, whole; problem_settings...)
+        say("$a + $b: $n points, loss $(ThermophysicalDB.short(before)) at the start")
+        # keeps the description of a stage when it is better than the last one
+        function accept(stage, candidate, previous)
+            loss_ = spec_loss(candidate, whole; problem_settings...)
+            better = loss_ < best || (isfinite(loss_) && !isfinite(best))
+            say(
+                "$a + $b: $stage, loss $(ThermophysicalDB.short(best)) -> $(ThermophysicalDB.short(loss_))$(better || !improve ? "" : ", not kept")",
+            )
+            (better || !improve) || return previous
+            best = loss_
+            return candidate
+        end
         stages = Any[]
         optimizer = reducing_optimizer(reducing, binary)
         if optimizer !== nothing
-            binary, stages = fit_reducing(
+            candidate, stages = fit_reducing(
                 source,
                 sel,
                 binary,
                 vle,
                 optimizer,
-                data_settings,
+                pair_settings_,
                 problem_settings,
-                merge(fit_options, reducing_options),
+                merge(fit_options, reducing_options);
+                keys = keys_[[i, j]],
             )
+            binary = accept("reducing functions", candidate, binary)
         end
         fd = nothing
         if departure
-            data = ThermophysicalDB.fit_data(sel, ClapeyronModel(binary); data_settings...)
-            fd = ThermophysicalDB.fit_departure(data, binary; departure_settings...)
-            binary = fd.spec
-            push!(fitted_pairs, (a, b))
+            fd = ThermophysicalDB.fit_departure(whole, binary; departure_settings...)
+            binary = accept("departure function", fd.spec, binary)
+            # a function that is not kept is not part of the joint fit
+            binary === fd.spec && push!(fitted_pairs, (a, b))
         end
+        push!(changes, (before, best))
+        status = !improve || best < before ? :fitted : :not_improved
         current = with_pair_of(current, binary, a, b)
-        push!(
-            rows,
-            (; a, b, points = n, status = :fitted, reducing = stages, departure = fd),
-        )
+        push!(rows, (; a, b, points = n, status, reducing = stages, departure = fd))
     end
     # the pairs without values, and those with too few points that have none
     if estimate !== nothing
@@ -175,7 +219,7 @@ function ThermophysicalDB.fit_multifluid(
     if joint && departure && !isempty(fitted_pairs)
         wider = Any[]
         for set in component_sets(length(names), 3)
-            sel = system_points(source, names[set], props)
+            sel = system_points(source, keys_[set], props)
             length(sel) > 0 && push!(wider, sel)
         end
         if !isempty(wider)
@@ -187,6 +231,7 @@ function ThermophysicalDB.fit_multifluid(
                 all_points,
                 ClapeyronModel(current);
                 data_settings...,
+                keyed(eachindex(names))...,
             )
             verbose && @info "fit_multifluid: joint fit" points =
                 ThermophysicalDB.npoints(data, :train)
@@ -196,8 +241,21 @@ function ThermophysicalDB.fit_multifluid(
                 pairs = fitted_pairs,
                 departure_settings...,
             )
-            current = joint_fit.spec
+            before = spec_loss(current, data; problem_settings...)
+            after = spec_loss(joint_fit.spec, data; problem_settings...)
+            better = after < before || !improve
+            say(
+                "joint fit of $(length(fitted_pairs)) departure functions, loss $(ThermophysicalDB.short(before)) -> $(ThermophysicalDB.short(after))$(better ? "" : ", not kept")",
+            )
+            if better
+                current = joint_fit.spec
+            else
+                joint_fit = nothing
+            end
         end
     end
-    return ThermophysicalDB.MultifluidFit(current, rows, joint_fit)
+    say(
+        "fit: $(count(r -> r.status === :fitted, rows)) of $(length(rows)) pairs fitted in $(ThermophysicalDB.seconds(time() - started))",
+    )
+    return ThermophysicalDB.MultifluidFit(current, rows, joint_fit, changes)
 end

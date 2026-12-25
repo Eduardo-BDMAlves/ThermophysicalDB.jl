@@ -1185,6 +1185,10 @@ function helmholtz_fit_core(data, terms, template, opts, robust_weights)
     ideal_t, m = fit_ideal ? ideal_start(template, ideal_exponents) : (nothing, Float64[])
     Mi = length(m)
     base_template = template
+    # where the ridge holds the coefficients that the data do not determine
+    center =
+        opts.solver.ridge_to === :start ? vcat(convert(Vector{Float64}, terms.n), m) :
+        nothing
     rows = helmholtz_rows(
         data,
         subset,
@@ -1196,9 +1200,12 @@ function helmholtz_fit_core(data, terms, template, opts, robust_weights)
     isempty(rows.kind) &&
         throw(ArgumentError("there are no rows to fit in `data` (subset $(repr(subset)))"))
     current = ThermophysicalDB.with_coefficients(terms, convert(Vector{Float64}, terms.n))
-    saturation_on = !any(in(SATURATION_KINDS), rows.kind)     # the saturation rows come in after the others converge
+    # the rows of the saturation line are in the fit from the first iteration when the start describes it
+    from_start = opts.saturation.from_start
+    saturation_on = from_start || !any(in(SATURATION_KINDS), rows.kind)     # the saturation rows come in after the others converge
     n_saturation = count(in(SATURATION_KINDS), rows.kind)
-    saturation_scale = n_saturation > 0 ? opts.saturation.initial_weight : 1.0        # weight of the saturation rows, raised to 1 by continuation (see below)
+    saturation_scale =
+        n_saturation > 0 && !from_start ? opts.saturation.initial_weight : 1.0        # weight of the saturation rows, raised to 1 by continuation (see below)
     only_pressure = all(iszero, current.n) && any(==(:pressure), rows.kind)
     free = free_mask(current, fixed)
     equalities, inequalities = shape_constraints(
@@ -1341,6 +1348,7 @@ function helmholtz_fit_core(data, terms, template, opts, robust_weights)
                     wd,
                     nvec;
                     ridge = ridge0,
+                    center,
                     free = free_all,
                     equalities,
                     inequalities,
@@ -1361,6 +1369,7 @@ function helmholtz_fit_core(data, terms, template, opts, robust_weights)
             wd,
             vcat(current.n, m);
             ridge,
+            center,
             free = free_all,
             equalities,
             inequalities,

@@ -192,6 +192,7 @@ include("fit/uncertainty.jl")
 include("fit/helmholtz_fit.jl")
 include("fit/departure_fit.jl")
 include("fit/multifluid_file.jl")
+include("fit/equation_plans.jl")
 include("fit/equation.jl")
 include("plots/history.jl")
 include("precompile.jl")
@@ -218,6 +219,8 @@ export AbstractLoss,
     SolverChain,
     FitLog,
     FitPlan,
+    HelmholtzPlan,
+    MultifluidPlan,
     fit_plan,
     edit_plan,
     fit_problem,

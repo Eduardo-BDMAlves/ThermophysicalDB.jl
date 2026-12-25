@@ -308,3 +308,35 @@ end
     few = fit_multifluid(db, base; split = nothing, min_points = 1000)
     @test only(few.pairs).status === :few_points
 end
+
+@testitem "fit_model of a multifluid model improves published pairs" tags = [:clapeyron] setup =
+    [DepartureData] begin
+    db = departure_database(ClapeyronModel(true_spec()).model)
+    plan = fit_plan(db, GERG2008, PAIR; min_points = 10)
+    @test plan isa MultifluidPlan
+    row = only(plan.pairs)
+    @test row.selected && row.departure && row.origin === :published
+    text = sprint(show, MIME("text/plain"), plan)
+    @test occursin("carbon dioxide + methane", text) && occursin("fitted", text)
+    @test only(edit_plan(plan; pairs = PAIR |> Tuple).pairs).selected
+    @test edit_plan(plan; departure = false).options.departure == false
+    @test_throws "no option" edit_plan(plan; other = 1)
+    @test_throws "chooses the points" edit_plan(plan; properties = ["Mass density"])
+    @test_throws "not two different" edit_plan(plan; pairs = [("methane", "water")])
+    @test_throws "`min_points`" fit_plan(db, GERG2008, PAIR; min_points = 1000)
+    # the parameters of the pairs by name are the plan of the common solver
+    @test fit_plan(db, GERG2008, PAIR; pairs = (:beta_T, :gamma_T)) isa FitPlan
+
+    fit = fit_model(plan; maxiters = 10, log = :quiet)
+    @test fit isa MultifluidFit
+    @test only(fit.pairs).status === :fitted
+    before, after = only(fit.losses)
+    @test after < before / 5
+    @test !isempty(only(fit.pairs).reducing)
+    @test occursin("->", sprint(show, MIME("text/plain"), fit))
+
+    # nothing is better than the model that the data come from: the pair stays as it was
+    kept = fit_multifluid(db, true_spec(); improve = true, min_points = 10, maxiters = 3)
+    @test only(kept.pairs).status === :not_improved
+    @test last(only(kept.losses)) == first(only(kept.losses))
+end

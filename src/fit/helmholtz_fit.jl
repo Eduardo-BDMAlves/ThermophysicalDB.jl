@@ -313,7 +313,7 @@ end
 
 """
     helmholtz_step(J, r, w, n; ridge = 1e-10, rank_tolerance = 1e-13, free = nothing,
-                   equalities = nothing, inequalities = nothing) -> HelmholtzStep
+                   equalities = nothing, inequalities = nothing, center = nothing) -> HelmholtzStep
 
 Minimize `sum_i (w_i (J_i . dn - r_i))^2 + ridge^2 sum_j (s_j (n_j + dn_j))^2` over `dn`, where `J` is the
 design matrix (one row per data point), `r` the residuals `y - f(n)`, `w` the weights (`1 / sigma`) and
@@ -321,6 +321,9 @@ design matrix (one row per data point), `r` the residuals `y - f(n)`, `w` the we
 `ridge` is relative: `1e-10` only keeps a singular problem solvable, `1e-3` regularizes strongly). A column
 whose norm is below `column_floor` times the largest is scaled by that floor, so that terms that the data
 hardly see stay bounded when constraints use them.
+
+With `center` (a vector of coefficients) the ridge is `ridge^2 sum_j (s_j (n_j + dn_j - center_j))^2`: what the data
+do not determine stays at `center`, and not near zero. There can be fewer rows than coefficients.
 
   - `free`: a vector of booleans; the coefficients that are `false` are kept (their change is zero), which
     is how a value that the user sets is adopted and not fitted.
@@ -343,6 +346,7 @@ function helmholtz_step(
     inequalities::Union{Nothing,LinearConstraints} = nothing,
     equality_method::Symbol = :nullspace,
     equality_tolerance::Real = 1.0e-10,
+    center::Union{Nothing,AbstractVector{Float64}} = nothing,
 )
     equality_method in (:nullspace, :penalty) || throw(
         ArgumentError(
@@ -355,6 +359,9 @@ function helmholtz_step(
     free === nothing ||
         length(free) == N ||
         throw(DimensionMismatch("`free` needs $N entries"))
+    center === nothing ||
+        length(center) == N ||
+        throw(DimensionMismatch("`center` needs $N entries"))
     A = J .* w
     b = r .* w
     s = [norm(view(A, :, j)) for j = 1:N]
@@ -370,14 +377,15 @@ function helmholtz_step(
     sse_before = sum(abs2, b)
     λ = Float64(ridge)
     # One QR of the data rows, `As = Q R`: everything after it (ridge, constraints, singular values) works on
-    # the `nl x nl` factor `R` and on `c = Q' b`, so the cost of the data is `O(m nl^2)` once per step and
+    # the factor `R` (`nl x nl`, or `m x nl` with fewer rows than coefficients) and on `c = Q' b`, so the cost of the data is `O(m nl^2)` once per step and
     # the rest does not depend on the number of rows.
     F = qr(As)
     R = Matrix{Float64}(F.R)
-    c = (F.Q'*b)[1:nl]
+    c = (F.Q'*b)[1:min(m, nl)]
     outside = max(sse_before - sum(abs2, c), 0.0)      # the part of `b` that no coefficient can reach
     aug = vcat(R, λ * Matrix{Float64}(I, nl, nl))
-    rhs = vcat(c, -λ .* (s[live] .* n[live]))
+    away = center === nothing ? n[live] : n[live] .- center[live]
+    rhs = vcat(c, -λ .* (s[live] .* away))
     # the constraints in the scaled variables z_j = dn_j s_j
     function scaled(cons::LinearConstraints)
         size(cons.rows, 2) == N ||

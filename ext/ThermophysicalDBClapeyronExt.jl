@@ -66,6 +66,7 @@ include("clapeyron/coolprop_json.jl")
 include("clapeyron/helmholtz_template.jl")
 include("clapeyron/departure_fit.jl")
 include("clapeyron/multifluid_fit.jl")
+include("clapeyron/equation_plans.jl")
 
 # ---- phase ------------------------------------------------------------------------------
 """

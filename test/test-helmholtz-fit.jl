@@ -75,6 +75,13 @@
     strong = helmholtz_step(A, r, w, zeros(5); ridge = 1.0)
     @test norm(strong.delta_n .* [norm(A[:, j] .* 2) for j = 1:5]) < norm(ntrue .* [norm(A[:, j] .* 2) for j = 1:5])
     @test_throws DimensionMismatch helmholtz_step(A, r[1:10], w, zeros(5))
+    # fewer rows than coefficients: the rows are met, and the rest stays at the center
+    start = [1.0, -2.0, 0.5, 3.0, -1.0]
+    wide = helmholtz_step(A[1:2, :], r[1:2], w[1:2], start; ridge = 1.0e-6, center = start)
+    @test A[1:2, :] * wide.delta_n ≈ r[1:2] rtol = 1.0e-4
+    unseen = helmholtz_step(A[1:2, :], zeros(2), w[1:2], start; ridge = 1.0, center = start)
+    @test norm(unseen.delta_n) < 1.0e-12
+    @test_throws DimensionMismatch helmholtz_step(A, r, w, start; center = zeros(3))
     @test_throws ArgumentError fit_helmholtz(1, 2, 3)
 end
 

@@ -389,6 +389,8 @@ search_problem
 RobustSolution
 SolverChain
 FitPlan
+HelmholtzPlan
+MultifluidPlan
 fit_plan
 edit_plan
 fit_problem

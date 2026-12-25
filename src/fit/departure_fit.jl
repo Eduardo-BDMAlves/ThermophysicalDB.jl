@@ -128,13 +128,17 @@ The result of [`fit_multifluid`](@ref):
 - `pairs`: one entry for each pair of the model, `(; a, b, points, status, reducing, departure)`:
   the number of points of the binary, `status` (`:fitted`; `:few_points`, fewer than `min_points`,
   with the values that the description had; `:estimated`, the same for a pair that had none, see
-  [`with_estimated_pairs`](@ref); `:kept`, a pair that was not asked for),
+  [`with_estimated_pairs`](@ref); `:kept`, a pair that was not asked for; `:not_improved`, a pair
+  whose fits did not lower the loss, which keeps the values that it had, with `improve = true`),
   and the results of the stages of the pair: the fits of its reducing functions (a vector of
   `FitResult`, empty when they are not fitted) and the [`DepartureFit`](@ref) of its departure
   function (`nothing` when it is not fitted).
 - `joint`: the [`DepartureFit`](@ref) of all the fitted departure functions together, to the data of
-  the binaries and of the mixtures of more components, or `nothing` (no such mixtures, or
-  `joint = false`).
+  the binaries and of the mixtures of more components, or `nothing` (no such mixtures,
+  `joint = false`, or a joint fit that did not lower the loss with `improve = true`).
+- `losses`: the loss of each pair `(before, after)` its fit, in the order of `pairs` (`NaN` for the
+  pairs that were not fitted): that of the validation points, or of the training points when the
+  split has none. The joint fit comes after them.
 """
 struct MultifluidFit
     spec::MultifluidSpec
@@ -145,6 +149,7 @@ struct MultifluidFit
         },
     }
     joint::Any
+    losses::Vector{Tuple{Float64,Float64}}
 end
 
 function Base.show(io::IO, f::MultifluidFit)
@@ -163,6 +168,16 @@ function Base.show(io::IO, f::MultifluidFit)
     )
 end
 
+function Base.show(io::IO, ::MIME"text/plain", f::MultifluidFit)
+    print(io, f)
+    for (p, (before, after)) in zip(f.pairs, f.losses)
+        print(io, "\n  ", rpad(p.a * " + " * p.b, 36), lpad(p.points, 6), " points, ")
+        print(io, p.status)
+        isnan(before) || print(io, ": loss ", short(before), " -> ", short(after))
+    end
+    return nothing
+end
+
 """
     fit_multifluid(source, spec::MultifluidSpec; properties = ["Vapor or sublimation pressure",
                    "Mass density"], pairs = all, reducing = :auto, departure = true,
@@ -170,6 +185,7 @@ end
                    split_by = :stratified, seed = 1, loss = HuberLoss(1.0), penalty = 10.0,
                    ridge = 1e-3, structure = :gerg2008_generalized, maxiters = 30,
                    data_options = (;), fit_options = (;), reducing_options = (;),
+                   improve = false, component_keys = nothing, log = nothing,
                    verbose = false) -> MultifluidFit
 
 Fit the pairs of the multifluid model of `spec` (with Clapeyron loaded) to the data of `source` (a
@@ -196,5 +212,11 @@ are made by [`fit_data`](@ref) with `split`, `split_by`, `seed` and the keywords
 properties and the stopping rules are the same in all of them (`(; balance = :auto, keep_best =
 :validation, patience = 20)`), and `reducing_options` those of [`fit_pairs`](@ref) alone (`grid`,
 `polish`, `maxiters`, the options of the solver), which win over `fit_options`.
+
+`improve = true` (what [`fit_model`](@ref) uses) also refits the reducing functions of the pairs that
+have published values, starting from them, and keeps the result of a stage only when it lowers the
+loss of the pair (of the validation points, or of the training points without them), so that no pair
+ends worse than it started. `component_keys` are the names or keys of the components in the source, when they are
+not those of the model, and `log` is that of [`fit_parameters`](@ref).
 """
 function fit_multifluid end

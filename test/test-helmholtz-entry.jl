@@ -165,3 +165,85 @@
     )
     @test out.fit.converged
 end
+
+@testitem "fit_model of the Helmholtz equation of a pure fluid" tags = [:clapeyron] begin
+    using ThermophysicalDB, Clapeyron
+    # vapour pressures and liquid densities of a model
+    function liquid_database(key, truth, temperatures; scale = 1.0)
+        db = ThermophysicalDB.Database(ThermophysicalDB.Member[])
+        add_database!(db, "lit"; kind = :literature, dir = mktempdir())
+        r = add_reference!(
+            db;
+            database = "lit",
+            doi = "10.1/liquid",
+            authors = ["L, L."],
+            year = 2001,
+            title = "liquid",
+        )
+        e = add_experiment!(r; components = [key])
+        for T in temperatures
+            ps = first(saturation_pressure(truth, T))
+            add_measurement!(
+                e;
+                property = "Vapor or sublimation pressure",
+                unit = "kPa",
+                temperature = T,
+                phase = "Liquid",
+                value = ps / 1000,
+            )
+            for p in (1.2 * ps + 1.0e5, 1.0e7, 3.0e7)
+                add_measurement!(
+                    e;
+                    property = "Mass density",
+                    unit = "kg/m3",
+                    temperature = T,
+                    pressure = p / 1000,
+                    phase = "Liquid",
+                    value = scale * mass_density(truth, p, T; phase = :liquid),
+                )
+            end
+        end
+        return db
+    end
+
+    # a fluid with an equation: the fit starts from it
+    water = SingleFluid("water")
+    key = "XLYOFNOQVPJJNP-UHFFFAOYSA-N"
+    db = liquid_database(key, water, range(280, 580; length = 20); scale = 1.002)
+    plan = fit_plan(db, SingleFluid, ["water"]; component_keys = [key])
+    @test plan isa HelmholtzPlan
+    @test plan.options.saturation.from_start
+    @test plan.critical_origin == (T = :equation, p = :equation, rho = :equation)
+    text = sprint(show, MIME("text/plain"), plan)
+    @test occursin("the equation of Clapeyron", text) && occursin("Mass density", text)
+    @test edit_plan(plan; stability = true).options.constraints.stability
+    @test length(edit_plan(plan; drop = "Mass density").data.groups) == 1
+    @test_throws "critical" edit_plan(plan; critical = (T = 650.0,))
+    @test_throws "no rows" fit_plan(
+        db,
+        SingleFluid,
+        ["water"];
+        component_keys = [key],
+        property = "Viscosity",
+    )
+    fit = fit_model(plan; log = :quiet)
+    @test fit isa FitResult && fit.solution isa HelmholtzFit
+    # the density of the data, and the saturation line of the start
+    for row in group_report(fit)
+        @test row.missing == 0
+        @test row.rms < 0.05
+    end
+    @test equation_spec(fit) isa EquationSpec
+
+    # data that the equation describes exactly cannot improve it (and fewer points than coefficients)
+    exact = liquid_database(key, water, range(280, 580; length = 10))
+    same = fit_model(
+        exact,
+        SingleFluid,
+        ["water"];
+        component_keys = [key],
+        iterations = 3,
+        log = :quiet,
+    )
+    @test all(row -> row.rms < 0.01, group_report(same))
+end

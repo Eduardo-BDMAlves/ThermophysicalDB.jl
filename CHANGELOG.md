@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning].
 
 ## [Unreleased]
 
+- `fit_plan`, `edit_plan` and `fit_model` also fit the Helmholtz equation of a pure fluid and the pairs of a multifluid model, with the solvers of `fit_helmholtz` and `fit_multifluid`:
+  - `fit_model(db, SingleFluid, ["water"])` starts from the equation of Clapeyron, or from `helmholtz_template` for a fluid without one, and returns a `FitResult`, so the reports and figures of the other fits work with it.
+  - `fit_model(db, EOS_CG, ["propane", "carbon dioxide"])` (also `GERG2008` and `EOS_LNG`) fits every pair with data, or those in `pairs`, the published ones included, and returns a `MultifluidFit`. A stage that does not lower the loss of its pair is not kept. `pures` takes the fits of `SingleFluid`, and `stages = :pures_then_pairs` makes them.
+  - `fit_multifluid` has the keywords `improve`, `component_keys` and `log`, and `MultifluidFit` the `losses` of each pair before and after its fit.
+  - `SaturationOptions(from_start = true)` has the saturation line in `fit_helmholtz` from the first iteration. Without it, a fit from a published equation could lose the saturation line in the iterations before its rows came in.
+  - `SolverOptions(ridge_to = :start)` holds the coefficients that the data do not determine at those of the start, and not near zero. `fit_model` uses it for a fluid with an equation: fitted to 84 synthetic densities and vapour pressures of water, the heat capacity (not in the fit) moves 0.3 % instead of 2.8 %.
+  - Fixed: `fit_helmholtz` stopped with a `BoundsError` with fewer points than coefficients.
 - The search for series published again (once for each state of a database, at its first query or duplicate check) takes about half the time and a tenth of the allocations, with the same result.
 - Electrolyte solutions: `fit_model(db, ePCSAFT, ["water", "sodium chloride"])`, or with the solvents and the ions, `fit_model(db, ePCSAFT, ["water"], ["sodium", "potassium", "chloride"])`, fits `ePCSAFT`, `eSAFTVRMie` and `SAFTVREMie` to the densities, activity coefficients, osmotic coefficients, activities and vapour pressures of the solutions. The ions of a salt are read from its InChI. Several salts are fitted in two stages: the pairs of the solvent and each ion to all of them, then the pair of the ions of each salt. `ElectrolyteModel` is the model, whose components are the solvents and the salts, as in the data.
 - Molar masses come from the experiment when it states one (the number average of a polymer), then from the compound database. The models of `fit_plan` and `fit_model` take those of the compound database attached to the source in place of those of the files of Clapeyron, except in a multifluid equation.

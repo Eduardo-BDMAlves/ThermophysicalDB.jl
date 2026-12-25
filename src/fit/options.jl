@@ -423,11 +423,13 @@ end
 # ---- empirical Helmholtz equations ---------------------------------------------------------------------
 
 """
-    SolverOptions(; subset, ridge, iterations, tolerance, default_uncertainty)
+    SolverOptions(; subset, ridge, iterations, tolerance, default_uncertainty, ridge_to)
 
 The numerical options of [`fit_helmholtz`](@ref): the `subset` of the data that is fitted, the relative
 `ridge` of the least-squares step, the iteration budget and the relative `tolerance` of the sum of squares,
-and the relative uncertainty assumed for the points that have none.
+and the relative uncertainty assumed for the points that have none. The ridge draws the coefficients that the
+data do not determine to zero (`ridge_to = :zero`) or to those of the start (`:start`, for a start that is a
+published equation, with a `ridge` near `1e-4`).
 """
 Base.@kwdef struct SolverOptions <: AbstractFitOptions
     subset::Symbol = :train
@@ -435,13 +437,22 @@ Base.@kwdef struct SolverOptions <: AbstractFitOptions
     iterations::Int = 30
     tolerance::Float64 = 1.0e-8
     default_uncertainty::Float64 = 1.0e-3
-    function SolverOptions(subset, ridge, iterations, tolerance, default_uncertainty)
+    ridge_to::Symbol = :zero
+    function SolverOptions(
+        subset,
+        ridge,
+        iterations,
+        tolerance,
+        default_uncertainty,
+        ridge_to,
+    )
         check_choice(:SolverOptions, :subset, subset, (:train, :validation, :test, :all))
         check_positive(:SolverOptions, :ridge, ridge; strict = false)
         check_positive(:SolverOptions, :iterations, iterations)
         check_positive(:SolverOptions, :tolerance, tolerance)
         check_positive(:SolverOptions, :default_uncertainty, default_uncertainty)
-        return new(subset, ridge, iterations, tolerance, default_uncertainty)
+        check_choice(:SolverOptions, :ridge_to, ridge_to, (:zero, :start))
+        return new(subset, ridge, iterations, tolerance, default_uncertainty, ridge_to)
     end
 end
 
@@ -472,7 +483,7 @@ robust_threshold(o::RobustOptions) =
     o.loss === :cauchy ? 2.385 : o.loss === :tukey ? 4.685 : 1.345
 
 """
-    SaturationOptions(; enabled, initial_weight, weight_ratio, extra_iterations, retry, retry_threshold)
+    SaturationOptions(; enabled, initial_weight, weight_ratio, extra_iterations, retry, retry_threshold, from_start)
 
 Vapor pressures and saturated densities in [`fit_helmholtz`](@ref): `enabled = false` leaves those rows
 out. They come in after the other rows have converged, with a weight that starts at `initial_weight` and is
@@ -486,6 +497,10 @@ reduced chi-square of the rows that are not saturation rows is compared before t
 and at the end; when it grew by more than `retry_threshold` times (against at least 1, the uncertainty of the
 data), the fit is made again with a gentler continuation (`initial_weight / 10`, `sqrt(weight_ratio)`, twice
 the `extra_iterations`), the one of lower training cost is kept and a warning says so.
+
+`from_start = true` has them in the fit from the first iteration, with their whole weight. It is for a start that
+already describes the saturation line (a published equation): without those rows, the first iterations could
+lose that line. [`fit_model`](@ref) sets it for a fluid that has an equation.
 """
 Base.@kwdef struct SaturationOptions <: AbstractFitOptions
     enabled::Bool = true
@@ -494,6 +509,7 @@ Base.@kwdef struct SaturationOptions <: AbstractFitOptions
     extra_iterations::Int = 30
     retry::Bool = true
     retry_threshold::Float64 = 10.0
+    from_start::Bool = false
     function SaturationOptions(
         enabled,
         initial_weight,
@@ -501,6 +517,7 @@ Base.@kwdef struct SaturationOptions <: AbstractFitOptions
         extra_iterations,
         retry,
         retry_threshold,
+        from_start,
     )
         0 < initial_weight <= 1 ||
             throw(ArgumentError("`initial_weight` of SaturationOptions is in (0, 1]"))
@@ -521,6 +538,7 @@ Base.@kwdef struct SaturationOptions <: AbstractFitOptions
             extra_iterations,
             retry,
             retry_threshold,
+            from_start,
         )
     end
 end
@@ -952,7 +970,7 @@ end
 # The flat names of every group of `HelmholtzOptions`, and the names that the old keywords had for a field
 # (`robust` is the loss of the group `robust`, ...).
 const HELMHOLTZ_FLAT = (
-    solver = (:subset, :ridge, :iterations, :tolerance, :default_uncertainty),
+    solver = (:subset, :ridge, :ridge_to, :iterations, :tolerance, :default_uncertainty),
     robust = (:robust_threshold, :robust_warmup, :robust_trim),
     saturation = (),
     ideal = (:ideal_exponents,),

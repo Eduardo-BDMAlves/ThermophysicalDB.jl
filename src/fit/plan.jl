@@ -558,42 +558,7 @@ function Base.show(io::IO, ::MIME"text/plain", plan::FitPlan)
         "  submodels: ",
         join((string(k, " = ", v) for (k, v) in submodels), ", "),
     )
-    d = plan.data
-    println(
-        io,
-        "  data: ",
-        npoints(d, :train),
-        " training, ",
-        npoints(d, :validation),
-        " validation and ",
-        npoints(d, :test),
-        " test points in ",
-        length(d.groups),
-        " groups",
-    )
-    for g in d.groups
-        counts = map(s -> length(subset_range(g, s)), (:train, :validation, :test))
-        println(
-            io,
-            "    ",
-            rpad(g.property, 36),
-            rpad(g.phase, 10),
-            lpad(sum(counts), 6),
-            "  (",
-            join(counts, "/"),
-            ")",
-        )
-    end
-    critical = filter(in(CRITICAL_PROPERTIES), plan.left_out)
-    isempty(critical) || println(
-        io,
-        "    left out: ",
-        join(critical, ", "),
-        " (`critical_point = true` keeps them)",
-    )
-    for text in plan.left_out
-        text in CRITICAL_PROPERTIES || println(io, "    left out: ", text)
-    end
+    show_data(io, plan.data, plan.left_out)
     println(io, "  parameters:")
     rest = [e for e in plan.catalogue if !haskey(plan.parameters, e.name)]
     names = [collect(Symbol, keys(plan.parameters)); [e.name for e in rest]]
@@ -638,6 +603,18 @@ Base.show(io::IO, plan::FitPlan) = print(
     " free parameters)",
 )
 
+# The data without the groups of `drop`: properties, or `property => phase`.
+function dropped_groups(data::FitData, drop)
+    drop isa Union{AbstractString,Pair} && (drop = (drop,))
+    isempty(drop) && return data
+    dropped(g) = any(drop) do d
+        d isa Pair ? g.property == first(d) && g.phase == last(d) : g.property == d
+    end
+    left = without_groups(data, dropped)
+    isempty(left.groups) && throw(ArgumentError("`drop` leaves no data in the plan"))
+    return left
+end
+
 """
     edit_plan(plan; drop = (), fix = (), free = (), bounds = (), optimizer, options...) -> FitPlan
 
@@ -663,15 +640,7 @@ function edit_plan(
     optimizer::SolverChain = plan.optimizer,
     options...,
 )
-    data = plan.data
-    drop isa Union{AbstractString,Pair} && (drop = (drop,))
-    if !isempty(drop)
-        dropped(g) = any(drop) do d
-            d isa Pair ? g.property == first(d) && g.phase == last(d) : g.property == d
-        end
-        data = without_groups(data, dropped)
-        isempty(data.groups) && throw(ArgumentError("`drop` leaves no data in the plan"))
-    end
+    data = dropped_groups(plan.data, drop)
     selection =
         PlanSelection(plan.parameters, plan.fixed, plan.catalogue, plan.given, plan.held)
     foreach(((name, value),) -> fix!(selection, name, value), chosen_names(fix))
@@ -789,6 +758,33 @@ stage cannot be run.
 r = fit_model(db, ePCSAFT, ["water"], ["sodium", "potassium", "chloride", "bromide"])
 group_report(r.salts)
 ```
+
+The Helmholtz equation of a pure fluid and the pairs of a multifluid model are fitted by the same function,
+with the solvers made for them ([`fit_helmholtz`](@ref) and [`fit_multifluid`](@ref)):
+
+```julia
+water = fit_model(db, SingleFluid, ["water"])                       # a FitResult
+fit_model(db, EOS_CG, ["propane", "carbon dioxide"])                # a MultifluidFit
+fit_model(db, EOS_CG, ["propane", "carbon dioxide"]; pures = (propane,))
+fit_model(db, EOS_CG, ["propane", "carbon dioxide"]; stages = :pures_then_pairs)
+```
+
+  - `SingleFluid` ([`HelmholtzPlan`](@ref)) starts from the equation of Clapeyron with its coefficients and its
+    critical point. A fluid without one starts from the structure of propane ([`helmholtz_template`](@ref)),
+    with the critical point of the user (`critical`) or of the data, and the acentric factor (`acentric`), the
+    molar mass (`molar_mass`) and the ideal gas (`idealmodel`) of the user, of Clapeyron or of the groups of the
+    molecule. `terms` gives other terms, and the options of [`HelmholtzOptions`](@ref) go by their flat names
+    (`stability = true`). A published equation stays when the fit does not lower the loss of the validation
+    points, with a warning and the `retcode` `:NotImproved`.
+  - `GERG2008`, `EOS_CG` and `EOS_LNG` ([`MultifluidPlan`](@ref)) fit every pair with data, or the `pairs` that
+    the user names (`pairs = [("methane", "propane")]`), also those with published values: the reducing
+    functions from those values, then the departure function. A pair keeps what it had only when a stage does
+    not improve it. The other keywords are those of [`fit_multifluid`](@ref) and the filters of the points.
+    `free`, `fixed`, `conditions`, or `pairs` with the names of parameters (`(:beta_T, :gamma_T)`), make the
+    plan of those parameters instead, a [`FitPlan`](@ref).
+  - A component that the base model does not have comes from `pures` (a fit of `SingleFluid`, a
+    [`MultifluidPure`](@ref) or a model), or from the equation of Clapeyron. `stages = :pures_then_pairs`
+    fits those not in `pures` first, and returns `(; pures, mixture, joint)`.
 """
 function fit_model(plan::FitPlan; log = :normal, kwargs...)
     return fit_parameters(

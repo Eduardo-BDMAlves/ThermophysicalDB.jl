@@ -110,6 +110,8 @@ function ThermophysicalDB.fit_plan(
 )
     is_electrolyte(eos) &&
         return electrolyte_plan(source, eos, components, nothing; kwargs...)
+    kind = equation_kind(eos, components, kwargs)
+    kind === :none || return equation_plan(kind, source, eos, components; kwargs...)
     submodels, rest, pure = split_submodels(kwargs)
     keys_ = get(rest, :component_keys, nothing)
     structures = ThermophysicalDB.keyed_source(source, components, keys_)
@@ -126,9 +128,16 @@ function ThermophysicalDB.fit_model(
     components::AbstractVector{<:AbstractString};
     stages::Symbol = is_electrolyte(eos) ? :auto : :together,
     pure_options = (;),
-    joint::Bool = false,
+    joint::Union{Nothing,Bool} = nothing,
     kwargs...,
 )
+    kind = equation_kind(eos, components, kwargs)
+    if kind !== :none
+        # the joint fit of the pairs of a multifluid model is on unless the user turns it off
+        kind === :multifluid && joint !== nothing && (kwargs = (; kwargs..., joint))
+        return equation_fit(kind, source, eos, components; stages, pure_options, kwargs...)
+    end
+    joint = joint === true
     is_electrolyte(eos) &&
         return electrolyte_fit(source, eos, components, nothing; stages, joint, kwargs...)
     submodels, rest, pure = split_submodels(kwargs)
