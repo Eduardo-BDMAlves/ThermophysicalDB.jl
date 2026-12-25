@@ -31,6 +31,42 @@ struct FitPlan{M<:AbstractModel,B,P<:NamedTuple,O<:NamedTuple}
     conditions::Vector{FitConstraint}
 end
 
+# The points of a selection of the user for a model of `components`. A model of a pure substance takes
+# only those of its substance, and the user is told how many stay out; for a mixture `fit_data` leaves out
+# the points with other compounds.
+selection_points(source, components) = source
+function selection_points(view::DatabaseView, components)
+    length(components) == 1 || return view
+    kept = compound_points(view, components)
+    if kept === nothing
+        @warn "the compound $(repr(only(components))) was not found in the selection, so all its $(length(view)) points are used; `component_keys = [...]` gives its InChIKey"
+        return view
+    end
+    left = length(view) - length(kept)
+    left == 0 ||
+        @info "$left of the $(length(view)) points of the selection are not of pure $(only(components)) and stay out of the fit"
+    return kept
+end
+
+# The points of a pure compound by its name in the data or by its InChIKey; `nothing` when neither is known.
+# The selection keeps the repeated points that it has.
+function compound_points(view::DatabaseView, components)
+    for names in (() -> components, () -> component_inchikey.(components; online = false))
+        try
+            return points(
+                view;
+                component = names(),
+                exact = true,
+                match = :all,
+                duplicate = true,
+            )
+        catch err
+            err isa ArgumentError || rethrow()
+        end
+    end
+    return nothing
+end
+
 """
     fit_plan(source, model; parameters = :auto, fixed = (), pairs = nothing,
              split = (0.7, 0.15, 0.15), critical_point = :auto, optimizer = SolverChain(),
@@ -47,7 +83,9 @@ model, with `parameters` given) to the points of `source` (a database or a selec
   - the data: every property of the points that the model can calculate, with the units of the
     package, in groups by property and phase, split into training, validation and test points
     ([`fit_data`](@ref); `split = nothing` keeps them all for training). A database is first
-    narrowed to the points of exactly the components of the model; `filters` (`temperature =
+    narrowed to the points of exactly the components of the model. A selection
+    (`points(db; ...)`, with any filters) keeps its filters, and for a pure substance the points of other
+    compounds in it stay out, with a message that says how many; `filters` (`temperature =
     (250.0, 400.0)`, `property = [...]`, `outliers = ...`, and the other keywords of
     [`fit_data`](@ref) and [`points`](@ref)) narrow them further.
   - `critical_point`: whether the critical temperature, pressure and density are data of the fit.
@@ -227,8 +265,9 @@ function fit_plan(
     # the components by their keys when the model names them otherwise (`component_keys`)
     wanted = get(filters, :component_keys, components)
     selected =
-        source isa Database && wanted !== nothing ? plan_points(source, model, wanted) :
-        source
+        wanted === nothing ? source :
+        source isa Database ? plan_points(source, model, wanted) :
+        selection_points(source, wanted)
     critical_point isa Bool ||
         critical_point === :auto ||
         throw(
@@ -297,7 +336,7 @@ function fit_plan(
     penalty isa Real ||
         throw(ArgumentError("penalty is :auto or a number, got $(repr(penalty))"))
     options = (; loss, deviation, penalty = Float64(penalty))
-    notify_region_weight(data, get(filters, :group_weights, :mean))
+    notify_region(data)
     return FitPlan(
         model,
         build,
@@ -541,15 +580,7 @@ names_critical_property(p) = any(x -> x isa AbstractString && x in CRITICAL_PROP
 without_groups(data::FitData, dropped) =
     with_groups(data, [g for g in data.groups if !dropped(g)])
 
-with_groups(data::FitData, groups) = FitData(
-    groups,
-    data.references,
-    data.reference_subset,
-    data.split_by,
-    data.mean,
-    data.skipped,
-    data.screening,
-)
+with_groups(data::FitData, groups) = with_fields(data; groups)
 
 function Base.show(io::IO, ::MIME"text/plain", plan::FitPlan)
     println(io, "FitPlan of ", plan.model)
@@ -617,16 +648,31 @@ function dropped_groups(data::FitData, drop)
     return left
 end
 
+# The data of a plan without the groups of `drop` and with other weights or another critical region.
+function weighted_plan_data(plan, drop, group_weights, critical_region)
+    data = dropped_groups(plan.data, drop)
+    group_weights === nothing &&
+        critical_region === plan.data.critical_region &&
+        return data
+    critical_region isa Union{Nothing,CriticalRegion} || throw(
+        ArgumentError(
+            "critical_region is a CriticalRegion or nothing, got $(repr(critical_region))",
+        ),
+    )
+    return with_weights(data, plan.model, group_weights, critical_region)
+end
+
 """
-    edit_plan(plan; drop = (), group_weights, fix = (), free = (), bounds = (), optimizer, options...) -> FitPlan
+    edit_plan(plan; drop = (), group_weights, critical_region, fix = (), free = (), bounds = (), optimizer, options...) -> FitPlan
 
 A copy of `plan` with some changes:
 
   - `drop`: the properties whose groups leave the data (`"Bubble pressure"`), or `property =>
     phase` pairs for one phase only, or `property => :near_critical` for the points near the critical point.
   - `group_weights`: the weights of the groups, as in [`fit_data`](@ref) and in place of those of the plan:
-    `Dict(:near_critical => 1.0)` for the points near the critical point, which count
-    $CRITICAL_REGION_WEIGHT by default.
+    `Dict("Speed of sound" => 2.0)`.
+  - `critical_region`: another [`CriticalRegion`](@ref), or `nothing` to leave the points near the critical
+    point with the others. Without a `point` it keeps the one of the plan.
   - `fix`: names of parameters (any of [`parameter_catalogue`](@ref)) that keep their initial value, or `name => value` to fix one at
     another value.
   - `free`: names of parameters that the fit may change, or `name => (initial, lower, upper)`; the
@@ -639,6 +685,7 @@ function edit_plan(
     plan::FitPlan;
     drop = (),
     group_weights = nothing,
+    critical_region = group_weights === :sum ? nothing : plan.data.critical_region,
     fix = (),
     free = (),
     bounds = (),
@@ -646,8 +693,7 @@ function edit_plan(
     optimizer::SolverChain = plan.optimizer,
     options...,
 )
-    data = dropped_groups(plan.data, drop)
-    group_weights === nothing || (data = with_multipliers(data, group_weights))
+    data = weighted_plan_data(plan, drop, group_weights, critical_region)
     selection =
         PlanSelection(plan.parameters, plan.fixed, plan.catalogue, plan.given, plan.held)
     foreach(((name, value),) -> fix!(selection, name, value), chosen_names(fix))

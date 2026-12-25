@@ -165,6 +165,7 @@ include("plots/vle.jl")
 include("plots/extra.jl")
 include("plots/api.jl")
 include("plots/quality.jl")
+include("fit/region.jl")
 include("fit/data.jl")
 include("fit/critical.jl")
 include("fit/history.jl")
@@ -291,7 +292,7 @@ export AbstractLoss,
     conditioning,
     fit_helmholtz,
     AbstractFitOptions,
-    RegionOptions,
+    CriticalRegion,
     ReportOptions,
     FitUncertainty,
     fit_uncertainty,
@@ -301,7 +302,6 @@ export AbstractLoss,
     fit_statistics,
     auto_deviation,
     positive_property,
-    classify_region,
     region_context,
     HelmholtzReport,
     DataOptions,

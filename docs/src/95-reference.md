@@ -493,13 +493,12 @@ to_dict
 from_dict
 write_options
 read_options
-RegionOptions
+CriticalRegion
 ReportOptions
 FitStatistics
 fit_statistics
 auto_deviation
 positive_property
-classify_region
 region_context
 HelmholtzReport
 ```

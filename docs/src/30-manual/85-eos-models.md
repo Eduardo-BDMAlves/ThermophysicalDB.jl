@@ -107,6 +107,16 @@ result = fit_model(db, PR, ["ethanol", "water"]; mixing = MHV1Rule, activity = N
 group_report(result)
 ```
 
+A selection of your own goes in the place of the database, with the points that you chose and no others:
+
+```julia
+chosen = points(db; component = "propane", temperature = (200.0, 400.0), property = ["Mass density", "Speed of sound"])
+chosen = setdiff(chosen, points(chosen; pressure = (50_000, Inf)))      # without the points above 50 MPa
+plan = fit_plan(chosen, PCSAFT, ["propane"])
+```
+
+A fit of a pure substance leaves out the points of other compounds that the selection has, and says how many they are.
+
 The keywords of [`points`](@ref) and [`fit_data`](@ref) filter the points (`temperature`, `property`, `outliers`, ...). Before it fits anything, [`fit_plan`](@ref) shows what would be fitted: the groups of points with their training, validation and test counts, the parameters with their start and bounds, and the solver. [`edit_plan`](@ref) changes the plan (it can drop a property, fix a parameter or set its bounds), and `fit_model(plan)` runs it:
 
 ```julia
@@ -207,7 +217,7 @@ These keywords of [`fit_data`](@ref) steer the compromise, all of them acting on
 | `outliers = true` (or a `NamedTuple` of the keywords of [`find_outliers`](@ref)) | leaves out the points that the outlier detection marks, before the groups are made; `data.screening` keeps the results and `disputed = :drop` also leaves out the points that only one analysis questions | a wrong unit, a typing error, a sample that was not the compound |
 | `weights = :uncertainty` | each point counts as ``1/u^2`` (relative uncertainty at ``k = 2``), limited to a factor `weight_ratio = 100` around the median one and to `uncertainty_floor = 1e-4`; `missing_uncertainty = :median` (default), `:drop` or a number says what a point without uncertainty gets | the articles differ a lot in how well they measured |
 | `group_weights = Dict("Speed of sound" => 0.3)` | multiplies the loss of that property | a property that the equation reproduces badly and that should not decide the parameters |
-| `group_weights = Dict(("Mass density", :near_critical) => 0.5)` | multiplies the loss of the points of that property near the critical point, which are a group of their own (`regions` has the limits); `:near_critical => 0.5` does it for every property. The default is 0.2, [`fit_plan`](@ref) says when it is used and [`edit_plan`](@ref) changes it before the fit | the equation cannot follow the critical region, and its large deviations should not decide the parameters |
+| `critical_region = CriticalRegion(radius = 0.05, weight = 0.2)` | multiplies the loss of the points near the critical point, which are a group of their own: those at a distance of at most `radius` of it in reduced temperature and pressure. The other points stay in the group of their property and phase. `weight = Dict("Mass density" => 0.5)` is for one property. [`fit_plan`](@ref) says how many points are in it and what they count, and [`edit_plan`](@ref) changes it before the fit | the equation cannot follow the critical region, and its large deviations should not decide the parameters |
 
 ```julia
 data = fit_data(

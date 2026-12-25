@@ -29,6 +29,10 @@ struct CriticalConstants
     density::Union{CriticalValue,Nothing}
 end
 
+critical_pair(c::CriticalConstants) =
+    c.temperature === nothing || c.pressure === nothing ? nothing :
+    (; T = Float64(c.temperature.value), p = Float64(c.pressure.value))
+
 function Base.show(io::IO, ::MIME"text/plain", c::CriticalConstants)
     println(io, "CriticalConstants")
     for (label, v, unit) in

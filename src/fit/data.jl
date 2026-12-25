@@ -6,9 +6,6 @@
 
 const FIT_SUBSETS = (:train, :validation, :test)
 
-# The weight of the points near the critical point when the user gives none.
-const CRITICAL_REGION_WEIGHT = 0.2
-
 """
     FitGroup
 
@@ -27,7 +24,7 @@ automatic balance of the groups reads it (see `balance` in [`fit_parameters`](@r
 pressure (an isochore, see [`StateTable`](@ref)), whose pressure is then `NaN`, and `NaN` for the
 others; it is empty when no point of the group does (see [`state_pressure`](@ref)).
 `region` is `:near_critical` for the points near the critical point, which are a group of their own
-(see `regions` in [`fit_data`](@ref)), and `:all` for the others.
+(see [`CriticalRegion`](@ref)), and `:all` for the others.
 """
 struct FitGroup{N}
     property::String
@@ -188,7 +185,9 @@ reference, and empty otherwise. With
 whatever its number of points; with `false` it is the sum, and every point counts the same.
 `skipped` is the number of points left out because the value or a condition is missing, and
 `screening` holds the [`OutlierResult`](@ref) of the outliers that `fit_data(...; outliers = ...)` left
-out (empty without it): `reasons(data.screening[1])` says why each point was excluded.
+out (empty without it): `reasons(data.screening[1])` says why each point was excluded. `group_weights`
+are the multipliers of the properties, and `critical_region` is the [`CriticalRegion`](@ref) with its
+critical point (`nothing` when the points near it are not apart).
 """
 struct FitData
     groups::Vector{FitGroup}
@@ -198,11 +197,30 @@ struct FitData
     mean::Bool
     skipped::Int
     screening::Vector{OutlierResult}
+    group_weights::Dict{String,Float64}
+    critical_region::Union{Nothing,CriticalRegion}
 end
 
-# Data without a screening of outliers.
-FitData(groups, references, reference_subset, split_by, mean, skipped) =
-    FitData(groups, references, reference_subset, split_by, mean, skipped, OutlierResult[])
+# Data without a screening of outliers or a region near the critical point.
+FitData(
+    groups,
+    references,
+    reference_subset,
+    split_by,
+    mean,
+    skipped,
+    screening = OutlierResult[],
+) = FitData(
+    groups,
+    references,
+    reference_subset,
+    split_by,
+    mean,
+    skipped,
+    screening,
+    Dict{String,Float64}(),
+    nothing,
+)
 
 # A copy with some fields changed.
 with_fields(x::T; changes...) where {T<:Union{FitGroup,FitData}} =
@@ -332,7 +350,7 @@ end
 """
     fit_data(source, model; property = nothing, split = (0.7, 0.15, 0.15), split_by = :stratified,
              seed = 1, shuffle = true, group_weights = :mean,
-             regions = RegionOptions(rule = :both), critical = nothing, kwargs...) -> FitData
+             critical_region = CriticalRegion(), kwargs...) -> FitData
 
 The points of `source` (a selection, a table, or what [`plotdata`](@ref) takes, with its
 `kwargs` such as `unit`) in groups for fitting `model`: one group for each property and phase.
@@ -376,26 +394,22 @@ names and multipliers of the group (the mean, times that number; 1 for those tha
 
 An equation of state is often far from the data near the critical point, where a small error of the
 temperature or of the pressure is a large one of the density. For a model of a pure fluid that has a
-critical point, the points of each property and phase in that region are a group of their own
-(`region = :near_critical`), with their row in [`group_report`](@ref) and in the other reports. The
-dictionary of `group_weights` takes the region of a property, or `:near_critical` for every other
-property, as a multiplier on top of that of the property:
+critical point, the points of each property and phase that are near it are a group of their own
+(`region = :near_critical`), with their row in [`group_report`](@ref) and in the other reports.
+`critical_region` ([`CriticalRegion`](@ref)) says how near, and what they count:
 
 ```julia
 fit_data(db, model; component = "propane",
-    group_weights = Dict(("Mass density", :near_critical) => 0.5))
+    critical_region = CriticalRegion(radius = 0.05, weight = Dict("Mass density" => 0.5)))
 ```
 
-The region counts by its share of the training points of the property times its weight, which is
-$CRITICAL_REGION_WEIGHT when `group_weights` does not give it (1 with `group_weights = :sum`, where every
-point counts the same). With `:near_critical => 1` the loss of the training points is the same as without
-the separation (the automatic balance of the groups, `balance = :auto`, does weigh the region on its
-own). [`fit_plan`](@ref) says when the weight is the default one, and [`edit_plan`](@ref) changes it. `regions` ([`RegionOptions`](@ref)) has
-the limits: by default the reduced temperature and the reduced pressure both between 0.95 and 1.10, or
-a saturation pressure of at least 0.95 of the critical one. `regions = nothing` makes no such groups.
-The critical point is `critical` (`(; T, p)` in K and Pa, or a [`CriticalConstants`](@ref)), or else
-the mean of the critical temperatures and pressures among the points of `source`, or else that of `model`.
-A property whose training points are all on one side stays in one group.
+Every other point stays in the group of its property and phase, and `critical_region = nothing` leaves
+all of them there. The region counts by its share of the training points of the property times its weight,
+$CRITICAL_REGION_WEIGHT by default: with a weight of 1 the loss of the training points is the same as without the
+separation (the automatic balance of the groups, `balance = :auto`, does weigh the region on its own).
+[`fit_plan`](@ref) says how many points are in the region and what they count, and [`edit_plan`](@ref)
+changes it. With `group_weights = :sum`, where every point counts the same, the default is `nothing`. A
+property whose training points are all on one side stays in one group.
 
 # Mixtures
 
@@ -451,8 +465,7 @@ function fit_data(
     seed::Integer = 1,
     shuffle::Bool = true,
     group_weights = :mean,
-    regions = RegionOptions(; rule = :both),
-    critical = nothing,
+    critical_region = group_weights === :sum ? nothing : CriticalRegion(),
     outliers = nothing,
     disputed::Symbol = :keep,
     weights = :equal,
@@ -526,6 +539,11 @@ function fit_data(
     else
         property isa AbstractString ? [String(property)] : collect(String, property)
     end
+    critical_region isa Union{Nothing,CriticalRegion} || throw(
+        ArgumentError(
+            "critical_region is a CriticalRegion or nothing, got $(repr(critical_region))",
+        ),
+    )
     mean, multipliers = group_multipliers(group_weights)
     property_column = column(d, :property)
     phase_column = column(d, :phase)
@@ -654,7 +672,11 @@ function fit_data(
     end
     # the values of one experiment are in the same subset: the one of its first group
     link === nothing || split === nothing || same_subsets!(all_subsets, entries, link)
-    context = mixture ? nothing : critical_context(model, regions, critical, d)
+    region, saturation = located_region(
+        critical_region,
+        model,
+        critical_lookup(d, source, something(component_keys, components, Some(nothing))),
+    )
     groups = FitGroup[]
     for (e, (name, phase, args, rows)) in enumerate(entries)
         subsets = all_subsets[e]
@@ -692,136 +714,129 @@ function fit_data(
             value_column[rows] .* to_si,
             reference_of[rows],
             ranges,
-            get(multipliers, (name, :all), 1.0),
+            get(multipliers, name, 1.0),
             point_weights,
             relative_uncertainty(uncertainty_column[rows], value_column[rows]),
             group_density(density_column, rows, args, condition),
         )
-        append!(groups, region_groups(whole, model, regions, context, mean, multipliers))
+        append!(groups, region_groups(whole, model, region, saturation, mean))
     end
-    if any(k -> last(k) !== :all, keys(multipliers)) && all(g -> g.region === :all, groups)
-        @warn "`group_weights` has a weight for the region near the critical point, and no group of the data is in it"
-    end
-    return FitData(groups, reference_keys, subset_of, split_by, mean, skipped, screening)
+    return FitData(
+        groups,
+        reference_keys,
+        subset_of,
+        split_by,
+        mean,
+        skipped,
+        screening,
+        multipliers,
+        region,
+    )
 end
 
 # ---- the region near the critical point -----------------------------------------------------
 
 # What `group_weights` says: whether the loss of a group is its mean, and the multipliers.
 function group_multipliers(group_weights)
-    none = Dict{Tuple{String,Symbol},Float64}()
-    group_weights === :mean && return true, none
-    group_weights === :sum && return false, none
+    group_weights === :mean && return true, Dict{String,Float64}()
+    group_weights === :sum && return false, Dict{String,Float64}()
     group_weights isa AbstractDict || throw(
         ArgumentError(
             "group_weights is :mean, :sum or a dictionary of properties, got $(repr(group_weights))",
         ),
     )
-    for (k, v) in group_weights
-        none[group_weight_key(k)] = Float64(v)
-    end
-    return true, none
-end
-
-# The multiplier of the points of a property near the critical point, on top of that of the property.
-region_multiplier(multipliers, property::AbstractString, mean::Bool) =
-    get(multipliers, (property, :near_critical)) do
-        get(multipliers, ("", :near_critical), mean ? CRITICAL_REGION_WEIGHT : 1.0)
-    end
-
-gives_region(multipliers, property::AbstractString) =
-    haskey(multipliers, (property, :near_critical)) ||
-    haskey(multipliers, ("", :near_critical))
-
-# The data with other weights of the groups, as `fit_data` would have made it with `group_weights`.
-function with_multipliers(data::FitData, group_weights)
-    mean, multipliers = group_multipliers(group_weights)
-    train(g) = length(g.ranges[1])
-    groups = map(data.groups) do g
-        n = sum(train(o) for o in data.groups if o.property == g.property && o.phase == g.phase)
-        share = mean && n > 0 ? train(g) / n : 1.0
-        region =
-            g.region === :all ? 1.0 : region_multiplier(multipliers, g.property, mean)
-        scale = get(multipliers, (g.property, :all), 1.0) * share * region
-        with_fields(g; scale)
-    end
-    return with_fields(data; groups, mean)
-end
-
-# The weight of the points of a group near the critical point relative to the others of its property.
-function region_weight(data::FitData, g::FitGroup)
-    per_point(o) = o.scale / (data.mean ? max(length(o.ranges[1]), 1) : 1)
-    k = findfirst(
-        o -> o.region === :all && o.property == g.property && o.phase == g.phase,
-        data.groups,
-    )
-    return k === nothing ? g.scale : per_point(g) / per_point(data.groups[k])
-end
-
-# Tells the user that the weight of the region near the critical point is the default one.
-function notify_region_weight(data::FitData, group_weights)
-    mean, multipliers = group_multipliers(group_weights)
-    mean || return nothing
-    near = [
-        g for g in data.groups if
-        g.region === :near_critical && !gives_region(multipliers, g.property)
-    ]
-    isempty(near) && return nothing
-    n = sum(length, near)
-    @info "the $n points near the critical point ($(join(unique(g.property for g in near), ", "))) have the default weight $CRITICAL_REGION_WEIGHT in the fit; to change it before the fit: `plan = edit_plan(plan; group_weights = Dict(:near_critical => 1.0))`"
-    return nothing
-end
-
-# A key of the dictionary of `group_weights`: a property, a region of a property or a region of every
-# property (which has the name "").
-group_weight_key(k::AbstractString) = (String(k), :all)
-group_weight_key(k::Symbol) = group_weight_key(("", k))
-function group_weight_key(k::Tuple{AbstractString,Symbol})
-    last(k) === :near_critical || throw(
+    all(k -> k isa AbstractString, keys(group_weights)) || throw(
         ArgumentError(
-            "the region of a group is :near_critical, got $(repr(last(k))) in `group_weights`",
+            "the keys of `group_weights` are names of properties; the weight of the points near the critical point is that of `critical_region = CriticalRegion(weight = ...)`",
         ),
     )
-    return (String(first(k)), last(k))
+    return true, Dict{String,Float64}(String(k) => Float64(v) for (k, v) in group_weights)
 end
-group_weight_key(k) = throw(
-    ArgumentError(
-        "a key of `group_weights` is a property, `(property, :near_critical)` or `:near_critical`, got $(repr(k))",
-    ),
-)
 
-critical_pair(c::NamedTuple{names}) where {names} =
-    :T in names && :p in names ? (Float64(c.T), Float64(c.p)) :
-    throw(ArgumentError("`critical` needs `T` (K) and `p` (Pa), got $(names)"))
-critical_pair(c) =
-    c.temperature === nothing || c.pressure === nothing ? nothing :
-    (Float64(c.temperature.value), Float64(c.pressure.value))
-
-# The critical point that places the points of `d` (that of the user, of the data or of the model) and
-# the saturation pressure of the model; `nothing` when there are no regions to tell apart.
-function critical_context(model, regions, critical, d)
-    regions === nothing && return nothing
-    regions isa RegionOptions ||
-        throw(ArgumentError("regions is a RegionOptions or nothing, got $(repr(regions))"))
+# The region with its critical point (that of the user, or `measured()`, or that of the model) and the
+# saturation pressure of the model; `nothing` when the points near the critical point are not apart.
+function located_region(region, model, measured)
+    none = (nothing, T -> NaN)
+    region === nothing && return none
+    components = model_components(model)
+    components !== nothing && length(components) > 1 && return none
     context = region_context(model)
-    point = critical === nothing ? nothing : critical_pair(critical)
+    point = region.point
     if point === nothing
-        context === nothing && return nothing
-        point = something(
-            critical_pair(critical_constants(d, :median)),
-            (context.Tc, context.pc),
-        )
+        context === nothing && return none
+        point = something(measured(), (; T = context.Tc, p = context.pc))
     end
     saturation = context === nothing ? (T -> NaN) : context.saturation
-    return (; Tc = point[1], pc = point[2], saturation)
+    return CriticalRegion(; region.radius, region.weight, point), saturation
+end
+
+# A function that gives the critical point measured in the points of `d` or, when the filters of the
+# user left it out, in the database of `source` for the compound in `names`.
+critical_lookup(d, source, names) =
+    () -> something(
+        critical_pair(critical_constants(d, :median)),
+        database_critical_point(source, names),
+        Some(nothing),
+    )
+
+database_critical_point(source, names) = nothing
+database_critical_point(::Union{Database,DatabaseView}, ::Nothing) = nothing
+function database_critical_point(source::Union{Database,DatabaseView}, names)
+    db = source isa Database ? source : source.database
+    try
+        found = points(db; component = names, exact = true, match = :all)
+        return critical_pair(
+            critical_constants(experimental_values(found, :experimental, nothing)),
+        )
+    catch err
+        # a compound or a property that the database does not have
+        err isa ArgumentError || rethrow()
+        return nothing
+    end
+end
+
+# The data with other weights of the properties or another region near the critical point, as `fit_data`
+# would have made it. A region without its point takes that of the data.
+function with_weights(data::FitData, model, group_weights, critical_region)
+    mean, multipliers =
+        group_weights === nothing ? (data.mean, data.group_weights) :
+        group_multipliers(group_weights)
+    known = data.critical_region === nothing ? nothing : data.critical_region.point
+    region, saturation = located_region(critical_region, model, () -> known)
+    whole, _ = joined_regions(data)
+    groups = FitGroup[]
+    for g in whole.groups
+        scaled = with_fields(g; scale = get(multipliers, g.property, 1.0))
+        append!(groups, region_groups(scaled, model, region, saturation, mean))
+    end
+    return with_fields(
+        data;
+        groups,
+        mean,
+        group_weights = multipliers,
+        critical_region = region,
+    )
+end
+
+# Tells the user what the region near the critical point is, how many points it has and their weight.
+function notify_region(data::FitData)
+    near = [g for g in data.groups if g.region === :near_critical]
+    isempty(near) && return nothing
+    n = sum(length, near)
+    rows = map(near) do g
+        weight = short(region_weight(data.critical_region, g.property))
+        "\n  $(g.property), $(g.phase): $(length(g)) points, weight $weight"
+    end
+    @info "$n of the $(length(data)) points are near the critical point, $(data.critical_region)$(join(rows))\nTo change it before the fit: `plan = edit_plan(plan; critical_region = CriticalRegion(radius = 0.05, weight = 1.0))`"
+    return nothing
 end
 
 # The points of a property and phase as one group, or as two when some are near the critical point.
 # With a weight of 1 for the region, the share of the training points in the scale keeps the loss of the
 # two together that of the one.
-function region_groups(g::FitGroup, model, regions, context, mean::Bool, multipliers)
+function region_groups(g::FitGroup, model, region, saturation, mean::Bool)
     it = findfirst(==(:temperature), g.args)
-    (context === nothing || it === nothing) && return (g,)
+    (region === nothing || it === nothing) && return (g,)
     ip = findfirst(==(:pressure), g.args)
     near = map(eachindex(g.y)) do i
         T = g.conditions[it][i]
@@ -830,15 +845,14 @@ function region_groups(g::FitGroup, model, regions, context, mean::Bool, multipl
         if !isfinite(p) &&
            !isempty(g.density) &&
            isfinite(g.density[i]) &&
-           near_critical_temperature(regions, T, context)
+           near_critical_temperature(region, T)
             p = Float64(state_pressure(model, g.density[i], T, ()))
             isfinite(p) || return false
         end
-        near_critical(regions, T, p, context)
+        near_critical(region, T, p, saturation)
     end
-    multiplier = region_multiplier(multipliers, g.property, mean)
-    all(near) &&
-        return (with_fields(g; region = :near_critical, scale = g.scale * multiplier),)
+    weight = region_weight(region, g.property)
+    all(near) && return (with_fields(g; region = :near_critical, scale = g.scale * weight),)
     train = g.ranges[1]
     inside = count(view(near, train))
     (inside == 0 || inside == length(train)) && return (g,)
@@ -846,7 +860,7 @@ function region_groups(g::FitGroup, model, regions, context, mean::Bool, multipl
     rest = mean ? 1 - share : 1.0
     return (
         group_part(g, .!near, g.scale * rest, :all),
-        group_part(g, near, g.scale * share * multiplier, :near_critical),
+        group_part(g, near, g.scale * share * weight, :near_critical),
     )
 end
 
@@ -869,26 +883,38 @@ function group_part(g::FitGroup, keep, scale::Real, region::Symbol)
     )
 end
 
-# The data with the points near the critical point back in the group of their property and phase, for
-# the statistics that make regions of their own.
-function join_regions(data::FitData)
-    all(g -> g.region === :all, data.groups) && return data
-    joined = FitGroup[]
+# The data with the points near the critical point back in the group of their property and phase, and
+# which points of each group they are.
+function joined_regions(data::FitData)
+    joined, near = FitGroup[], Vector{Bool}[]
     for g in data.groups
-        k = findfirst(
-            o -> o.property == g.property && o.phase == g.phase && o.args == g.args,
-            joined,
-        )
-        k === nothing ? push!(joined, with_fields(g; region = :all)) :
-        (joined[k] = join_groups(joined[k], g))
+        mark = fill(g.region === :near_critical, length(g))
+        # only a group near the critical point goes back: others with the same name are apart on purpose
+        k =
+            g.region === :all ? nothing :
+            findfirst(
+                o -> o.property == g.property && o.phase == g.phase && o.args == g.args,
+                joined,
+            )
+        if k === nothing
+            push!(joined, with_fields(g; region = :all))
+            push!(near, mark)
+        else
+            near[k] = joined_columns(joined[k], g, near[k], mark)
+            joined[k] = join_groups(joined[k], g)
+        end
     end
-    return with_fields(data; groups = joined)
+    return with_fields(data; groups = joined), near
 end
+
+# A column of the points of two groups, sorted by subset.
+joined_columns(a::FitGroup, b::FitGroup, va, vb) =
+    reduce(vcat, ([va[a.ranges[k]]; vb[b.ranges[k]]] for k = 1:3))
 
 function join_groups(a::FitGroup, b::FitGroup)
     # the columns that are empty stand for the same value at every point
     full(v, g, x) = isempty(v) ? fill(x, length(g)) : v
-    both(va, vb) = reduce(vcat, ([va[a.ranges[k]]; vb[b.ranges[k]]] for k = 1:3))
+    both(va, vb) = joined_columns(a, b, va, vb)
     optional(name, x) =
         isempty(getfield(a, name)) && isempty(getfield(b, name)) ? Float64[] :
         both(full(getfield(a, name), a, x), full(getfield(b, name), b, x))

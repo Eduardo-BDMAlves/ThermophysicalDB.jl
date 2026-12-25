@@ -270,7 +270,7 @@ Main.DocsEosCache.provide_fit!(
 
 The `rms` and `bias` of the first block (the summary printed with the fit) are the root-mean-square and the mean of the residuals *in units of the standard uncertainty* of each property. A fit that describes the data within their stated uncertainty has ``\mathrm{rms} \approx 1`` and ``\mathrm{bias} \approx 0``. Here the densities have ``\mathrm{rms} \approx 4.0``: the equation misses the density points by 4 times their stated uncertainty, which for water is small (the uncertainties of the best density measurements are of a few parts in ``10^{6}`` or smaller), so this is a statement about the *sharpness of the archive's uncertainties* and the limit of 56 terms, not an error of 4 %. Next to it, `down-weighted` is the number of rows that the robust loss reduced below half weight (83 of 1017 liquid densities).
 
-The statistics of a subset are then given in the unit of the property, here the *log deviation in percent*, ``100\ln(y_\mathrm{calc}/y_\mathrm{exp})``, for each property, phase and *region* of the state plane (compressed liquid, vapor, near critical, gas, saturation). The columns are the average absolute deviation (AAD), the bias, the root mean square (RMS), the median of the absolute deviations, a *tail* quantile and the maximum. They answer different questions: the median is the typical point, the tail and the maximum the points that disagree most, and a large distance between the median and the RMS says that a few points dominate.
+The statistics of a subset are then given in the unit of the property, here the *log deviation in percent*, ``100\ln(y_\mathrm{calc}/y_\mathrm{exp})``, for each property and phase of the source; a fluid with points near the critical point has them in a row of their own (`near_critical`). The columns are the average absolute deviation (AAD), the bias, the root mean square (RMS), the median of the absolute deviations, a *tail* quantile and the maximum. They answer different questions: the median is the typical point, the tail and the maximum the points that disagree most, and a large distance between the median and the RMS says that a few points dominate.
 
 ```julia
 fit_report(fit_a.fit, fit_a.data; options = ReportOptions(subsets = [:validation, :test]))
@@ -280,10 +280,10 @@ The test points of fit A (the points that played no role in any decision), for t
 
 ```text
 subset: test (deviation: log in %)
- property                        phase                  region               n     AAD     bias     RMS   median    tail     max
- Speed of sound                  Liquid                 compressed_liquid   61  0.0404 -0.00314  0.0752   0.0192   0.109   0.388
- Mass density                    Liquid                 compressed_liquid  158  0.0327 -0.00138   0.122  0.00295   0.137   0.828
- Vapor or sublimation pressure   Liquid                 saturation         112   0.805    0.297     1.8    0.368    2.58    11.1
+ property                        phase                  region   n     AAD     bias     RMS   median    tail     max
+ Speed of sound                  Liquid                 all     61  0.0404 -0.00314  0.0752   0.0192   0.109   0.388
+ Mass density                    Liquid                 all    158  0.0327 -0.00138   0.122  0.00295   0.137   0.828
+ Vapor or sublimation pressure   Liquid                 all    112   0.805    0.297     1.8    0.368    2.58    11.1
  ...
 ```
 

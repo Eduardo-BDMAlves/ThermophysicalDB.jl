@@ -184,7 +184,7 @@
     @test unc isa FitUncertainty && !isempty(unc.rows)
     dens = only(filter(r -> r.property == "Mass density" && r.region === :all, unc.rows))
     @test dens.unit == "%" && 0 < dens.mean <= dens.max && dens.mean < 5
-    @test any(r -> r.region === :compressed_liquid, unc.rows)
+    @test all(r -> r.region === :all, unc.rows)      # no point of the data is marked as near critical
     @test occursin("expanded uncertainty", table_string(unc))
     rep = fit_report(fit, data)
     @test rep.uncertainty isa FitUncertainty

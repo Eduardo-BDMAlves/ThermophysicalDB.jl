@@ -600,8 +600,8 @@ end
 """
     fit_uncertainty(fit::HelmholtzFit, data::FitData; options = ReportOptions(), context) -> FitUncertainty
 
-The uncertainty of the properties of a [`HelmholtzFit`](@ref) at the points of `data`, by region
-([`RegionOptions`](@ref)): the covariance of the coefficients (`fit.covariance`) propagated through the gradient of
+The uncertainty of the properties of a [`HelmholtzFit`](@ref) at the points of `data`, with those
+near the critical point apart ([`CriticalRegion`](@ref)): the covariance of the coefficients (`fit.covariance`) propagated through the gradient of
 each property. Positive properties give the relative uncertainty in `%`. The uncertainty of the coefficients of the ideal
 part (`ideal = :fit`) is not propagated, and the vapor pressure and the saturated densities have no gradient
 here. It is the uncertainty of the equation given the data, not the one of the data: a flexible
@@ -620,7 +620,7 @@ function fit_uncertainty(
     rows = NamedTuple[]
     k = options.coverage
     model = helmholtz_model(fit)
-    data = join_regions(data)
+    data, near = joined_regions(data)
     for (ig, g) in enumerate(data.groups)
         ip = findfirst(==(:pressure), g.args)
         it = findfirst(==(:temperature), g.args)
@@ -656,19 +656,9 @@ function fit_uncertainty(
         c = cell(:all, range)
         c === nothing && continue
         push!(rows, c)
-        if options.by_region && context !== nothing
-            region_p = region_pressure(g, conds, ip, range)
-            regions = [
-                classify_region(
-                    options.regions,
-                    conds[it][j],
-                    region_p[j],
-                    context;
-                    phase = g.phase,
-                ) for j in range
-            ]
-            for region in unique(regions)
-                c = cell(region, findall(==(region), regions))
+        if options.by_region
+            for (region, idx) in region_parts(near[ig])
+                c = cell(region, idx)
                 c === nothing || push!(rows, c)
             end
         end

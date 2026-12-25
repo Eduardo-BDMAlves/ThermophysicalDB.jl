@@ -237,3 +237,62 @@ end
     @test [c.kind for c in constraint_report(fit)] == [:property, :property]
     @test_throws ArgumentError edit_plan(plan; conditions = "Critical temperature" => NaN)
 end
+
+@testitem "fit_plan of a pure substance takes only its points from a selection" tags =
+    [:clapeyron] begin
+    using ThermophysicalDB, Clapeyron
+    D = "Mass density"
+    propane, butane = "ATUOYWHBWRKTHZ-UHFFFAOYSA-N", "IJDNQMDRQITEOD-UHFFFAOYSA-N"
+    db = ThermophysicalDB.Database(ThermophysicalDB.Member[])
+    add_database!(db, "lit"; kind = :literature, dir = mktempdir())
+    r = add_reference!(
+        db;
+        database = "lit",
+        doi = "10.1/x",
+        authors = ["Author, A."],
+        year = 2001,
+        title = "Title",
+    )
+    for (key, value, n) in ((propane, 500.0, 6), (butane, 580.0, 4))
+        e = add_experiment!(r; components = [key])
+        for k = 1:n
+            add_measurement!(
+                e;
+                property = D,
+                unit = "kg/m3",
+                phase = "Liquid",
+                value = value - k,
+                temperature = 280.0 + k,
+                pressure = 5000.0,
+            )
+        end
+    end
+    fluid(source; kwargs...) = fit_plan(source, PR, ["propane"]; split = nothing, kwargs...)
+    everything = points(db)
+    @test length(everything) == 10
+    # by the name, whose key the compound database has, and by the key
+    for options in ((;), (; component_keys = [propane]))
+        plan =
+            @test_logs (:info, r"4 of the 10 points .* not of pure") match_mode = :any fluid(
+                everything;
+                options...,
+            )
+        @test length(plan.data) == 6
+        @test all(<(500.0), only(plan.data.groups).y)
+    end
+    # the filters of the selection stay, and nothing is said when no point stays out
+    chosen = points(db; component = propane, temperature = (280.0, 283.5))
+    @test length((@test_logs fluid(chosen)).data) == 3
+    @test length(fluid(everything; temperature = (280.0, 282.5)).data) == 2
+    # a name that nobody knows: the points are used, with a warning
+    unknown = ThermophysicalDB.selection_points(chosen, [propane])
+    @test length(unknown) == 3
+    same = @test_logs (:warn, r"component_keys") ThermophysicalDB.selection_points(
+        everything,
+        ["no such compound"],
+    )
+    @test same === everything
+    # a mixture keeps the points of its pure substances
+    @test ThermophysicalDB.selection_points(everything, ["propane", "butane"]) ===
+          everything
+end

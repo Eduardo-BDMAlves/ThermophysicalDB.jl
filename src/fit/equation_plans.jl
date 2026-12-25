@@ -89,9 +89,13 @@ function show_data(io::IO, d::FitData, left_out)
             "  (",
             join(counts, "/"),
             ")",
-            g.region === :all ? "" : "  weight " * short(region_weight(d, g)),
+            g.region === :all ? "" :
+            "  weight " * short(region_weight(d.critical_region, g.property)),
         )
     end
+    near = [length(g) for g in d.groups if g.region === :near_critical]
+    isempty(near) ||
+        println(io, "    near critical: ", sum(near), " points ", d.critical_region)
     critical = filter(in(CRITICAL_PROPERTIES), left_out)
     isempty(critical) || println(
         io,
@@ -196,9 +200,10 @@ is_helmholtz_option(name::Symbol) =
     name in fieldnames(HelmholtzOptions) || any(names -> name in names, HELMHOLTZ_FLAT)
 
 """
-    edit_plan(plan::HelmholtzPlan; drop = (), group_weights, terms = plan.terms, options...) -> HelmholtzPlan
+    edit_plan(plan::HelmholtzPlan; drop = (), group_weights, critical_region, terms = plan.terms, options...) -> HelmholtzPlan
 
-A copy of the plan of a Helmholtz equation with some changes: `drop` and `group_weights` as in the other plans, `terms` another
+A copy of the plan of a Helmholtz equation with some changes: `drop`, `group_weights` and
+`critical_region` as in the other plans, `terms` another
 start ([`HelmholtzTerms`](@ref) or the name of a structure) and any option of [`HelmholtzOptions`](@ref) by
 its flat name (`stability = true`, `balance = :none`, `iterations = 100`).
 """
@@ -206,6 +211,7 @@ function edit_plan(
     plan::HelmholtzPlan;
     drop = (),
     group_weights = nothing,
+    critical_region = group_weights === :sum ? nothing : plan.data.critical_region,
     terms = plan.terms,
     options...,
 )
@@ -214,8 +220,7 @@ function edit_plan(
             "the critical point is part of the start of the equation: give `critical` to `fit_plan`",
         ),
     )
-    data = dropped_groups(plan.data, drop)
-    group_weights === nothing || (data = with_multipliers(data, group_weights))
+    data = weighted_plan_data(plan, drop, group_weights, critical_region)
     return HelmholtzPlan(
         plan.name,
         plan.model,
