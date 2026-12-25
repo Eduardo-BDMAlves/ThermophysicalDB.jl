@@ -340,3 +340,98 @@ end
     @test only(kept.pairs).status === :not_improved
     @test last(only(kept.losses)) == first(only(kept.losses))
 end
+
+@testitem "fit_model of a multifluid model with a fluid that has no equation" tags =
+    [:clapeyron] begin
+    using ThermophysicalDB, Clapeyron
+    const HEXANOL = "ZSIAUFGUXNUGDI-UHFFFAOYSA-N"
+    const CO2 = "CURLTUGMZLYLDI-UHFFFAOYSA-N"
+    names = ["1-hexanol", "carbon dioxide"]
+    keys_ = [HEXANOL, CO2]
+    pure, mixture = PR(["1-hexanol"]), PR(names)
+    db = ThermophysicalDB.Database(ThermophysicalDB.Member[])
+    add_database!(db, "lit"; kind = :literature, dir = mktempdir())
+    r = add_reference!(
+        db;
+        database = "lit",
+        doi = "10.1/hexanol",
+        authors = ["H, H."],
+        year = 2001,
+        title = "hexanol",
+    )
+    density(e, value, T, p; more...) = add_measurement!(
+        e;
+        property = "Mass density",
+        unit = "kg/m3",
+        phase = "Liquid",
+        temperature = T,
+        pressure = p / 1000,
+        value,
+        more...,
+    )
+    vapor(e, value, T; more...) = add_measurement!(
+        e;
+        property = "Vapor or sublimation pressure",
+        unit = "kPa",
+        phase = "Liquid",
+        temperature = T,
+        value = value / 1000,
+        more...,
+    )
+    e = add_experiment!(r; components = [HEXANOL])
+    for T in range(300, 560; length = 20)
+        ps = first(saturation_pressure(pure, T))
+        vapor(e, ps, T)
+        for p in (1.2 * ps + 1.0e5, 1.0e7, 3.0e7)
+            density(e, mass_density(pure, p, T; phase = :liquid), T, p)
+        end
+    end
+    e = add_experiment!(r; components = keys_)
+    for T in (340.0, 400.0, 450.0), x in (0.7, 0.8, 0.9)
+        z, composition = [x, 1 - x], (x,)
+        pb = first(bubble_pressure(mixture, T, z))
+        isfinite(pb) || continue
+        vapor(e, pb, T; composition)
+        for p in (3.0e7, 5.0e7)
+            density(e, mass_density(mixture, p, T, z; phase = :liquid), T, p; composition)
+        end
+    end
+
+    # without an equation, the plan starts from the structure of propane and what is known of the fluid
+    plan = fit_plan(
+        db,
+        SingleFluid,
+        ["1-hexanol"];
+        component_keys = [HEXANOL],
+        acentric = 0.57,
+        molar_mass = 102.177,
+    )
+    @test !plan.options.saturation.from_start && length(plan.terms) == 18
+    @test plan.critical_origin == (T = :fitted, p = :fitted, rho = :fitted)
+    text = sprint(show, MIME("text/plain"), plan)
+    @test occursin("Lemmon", text) && occursin("given by the user", text)
+
+    @test_throws "pures_then_pairs" fit_plan(db, EOS_CG, names; component_keys = keys_)
+    fits = fit_model(
+        db,
+        EOS_CG,
+        names;
+        component_keys = keys_,
+        stages = :pures_then_pairs,
+        min_points = 10,
+        maxiters = 5,
+        log = :quiet,
+    )
+    fluid = only(fits.pures)
+    @test fluid.solution isa HelmholtzFit
+    density_row = only(filter(g -> g.property == "Mass density", group_report(fluid)))
+    @test density_row.missing == 0 && density_row.rms < 1
+    before, after = only(fits.mixture.losses)
+    @test only(fits.mixture.pairs).status === :fitted && after < before
+    @test fits.joint === nothing
+
+    # the fit of the fluid goes into another plan of the mixture
+    again =
+        fit_plan(db, EOS_CG, names; component_keys = keys_, pures = fluid, min_points = 10)
+    @test occursin("fit_model", sprint(show, MIME("text/plain"), again))
+end

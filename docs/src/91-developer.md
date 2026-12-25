@@ -78,7 +78,7 @@ pkg> test
 
 The continuous integration does not run everything everywhere: coverage is made on Linux only, and the variable `THERMOPHYSICALDB_TEST_SUITE` (see `test/runtests.jl`) chooses the part of the suite.
 
- Linux runs `full`; macOS runs `no-quality` (everything but the Aqua and JET checks, which do not depend on the system, but all the tests of the units, which are what has differed on that system); Windows runs `platform`, the files that depend on the system (paths, files, downloads, the cache and the spreadsheets). Without the variable, `test` runs everything, as above.
+ Linux runs `full`; macOS runs `no-quality` (everything but the Aqua and JET checks, which do not depend on the system, but all the tests of the units, which are what has differed on that system); Windows runs `platform`, the files that depend on the system (paths, files, downloads, the cache and the spreadsheets). Without the variable, `test` runs everything, as above. macOS runs its files in three jobs (`THERMOPHYSICALDB_TEST_SHARD`, such as `2/3`), because one process with all of them reached the limit of 6 hours.
 
 ## Working on a new issue
 

@@ -12,33 +12,34 @@ jobs:
     uses: ./.github/workflows/ReusableTest.yml
     with:
       os: ${{ matrix.os }}
-      version: ${{ matrix.version }}
-      arch: ${{ matrix.arch }}
+      version: "1.13"
+      arch: default
       suite: ${{ matrix.suite }}
-      allow_failure: ${{ matrix.allow_failure }}
-      run_codecov: ${{ matrix.version == '1.13' && matrix.os == 'ubuntu-latest' }}
+      shard: ${{ matrix.shard }}
+      allow_failure: false
+      run_codecov: ${{ matrix.os == 'ubuntu-latest' }}
     secrets:
       codecov_token: ${{ secrets.CODECOV_TOKEN }}
     strategy:
       fail-fast: false
       matrix:
-        version:
-          - "1.13"
-        os:
-          - ubuntu-latest
-          - macOS-latest
-          - windows-latest
-        arch:
-          # "default" means the architecture of the runner executing the job
-          - default
-        allow_failure: [false]
         include:
           # Linux runs everything and sends the coverage. macOS runs everything but the quality
           # checks (they do not depend on the system), because the units are what has differed
           # there. Windows runs the files that depend on the system (paths, files, downloads).
+          # macOS is in three parts: in one process it reached the limit of 6 hours.
           - os: ubuntu-latest
             suite: full
+            shard: "1/1"
           - os: macOS-latest
             suite: no-quality
+            shard: "1/3"
+          - os: macOS-latest
+            suite: no-quality
+            shard: "2/3"
+          - os: macOS-latest
+            suite: no-quality
+            shard: "3/3"
           - os: windows-latest
             suite: platform
+            shard: "1/1"

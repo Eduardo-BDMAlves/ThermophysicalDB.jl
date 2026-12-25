@@ -34,9 +34,10 @@ jobs:
   docs:
     name: Documentation
     runs-on: ubuntu-latest
-    # A build takes 7 to 22 minutes. Without a limit a stuck step holds the runner for 6 hours
-    # (the limit of the platform) and uses the minutes of the repository for nothing.
-    timeout-minutes: 60
+    # A build takes 30 to 60 minutes, by the speed of the runner. Without a limit a stuck step
+    # holds the runner for 6 hours (the limit of the platform) and uses the minutes of the
+    # repository for nothing.
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
