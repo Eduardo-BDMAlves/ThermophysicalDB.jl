@@ -800,12 +800,14 @@ end
         )
         state === nothing ? [NaN, NaN] : [state[1][1], state[2][1]]
     end
-    k, h = 0.0584, 1.0e-6
+    # the solver stops with an error of up to 1e-10 in the mole fractions, and a small step of the
+    # finite difference makes it larger than the difference that the test looks for
+    k, h = 0.0584, 1.0e-4
     ad = ForwardDiff.derivative(flash, k)
     fd = (flash(k + h) .- flash(k - h)) ./ (2h)
     @test all(isfinite, flash(k))
     @test all(isfinite, ad)
-    @test ad ≈ fd rtol = 1.0e-6
+    @test ad ≈ fd rtol = 1.0e-5
 end
 
 @testitem "The NaN of a type in Clapeyron is a point without a value" tags = [:clapeyron] begin
