@@ -335,10 +335,20 @@ end
     @test !isempty(only(fit.pairs).reducing)
     @test occursin("->", sprint(show, MIME("text/plain"), fit))
 
-    # nothing is better than the model that the data come from: the pair stays as it was
-    kept = fit_multifluid(db, true_spec(); improve = true, min_points = 10, maxiters = 3)
-    @test only(kept.pairs).status === :not_improved
-    @test last(only(kept.losses)) == first(only(kept.losses))
+    # the result is that of the fit also when the start is better, as is the model of the data:
+    # `losses` has both for the user
+    worse = fit_multifluid(
+        db,
+        true_spec();
+        reducing = :robust,
+        min_points = 10,
+        maxiters = 3,
+        ridge = 1.0e3,
+    )
+    row = only(worse.pairs)
+    before, after = only(worse.losses)
+    @test row.status === :fitted && after > before
+    @test only(worse.spec.pairs).departure.n == row.departure.θ
 end
 
 @testitem "fit_model of a multifluid model with a fluid that has no equation" tags =

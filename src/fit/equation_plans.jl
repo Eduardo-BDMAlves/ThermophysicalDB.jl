@@ -83,8 +83,8 @@ function show_data(io::IO, d::FitData, left_out)
         println(
             io,
             "    ",
-            rpad(g.property, 36),
-            rpad(g.phase, 10),
+            rpad(g.property, 42),
+            rpad(first(g.phase, 18), 20),
             lpad(sum(counts), 6),
             "  (",
             join(counts, "/"),

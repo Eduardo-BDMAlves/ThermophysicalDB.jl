@@ -23,14 +23,30 @@ end
 
 # ---- the equation of a pure fluid ---------------------------------------------------------------
 
-# The equation of Clapeyron for the fluid of that name, or `nothing`.
+# The files of GERG-2008, which `SingleFluid` does not read by itself.
+const GERG2008_FILES = (;
+    userlocations = String["@REMOVEDEFAULTS", "@DB/Empiric/GERG2008/pures"],
+    coolprop_userlocations = false,
+)
+
+# The equation of Clapeyron for the fluid of that name and where it comes from, or `nothing` twice:
+# that of `SingleFluid` (with CoolProp loaded, the reference equations of its fluids), and then the
+# shorter equation of GERG-2008.
 function known_fluid(name::AbstractString)
-    try
-        return Clapeyron.SingleFluid(String(name); verbose = false)
-    catch err
-        err isa InterruptException && rethrow()
-        return nothing
+    for (options, from) in (
+        ((;), "the equation of Clapeyron"),
+        (
+            GERG2008_FILES,
+            "the equation of GERG-2008 (`using CoolProp` gives the reference one)",
+        ),
+    )
+        try
+            return Clapeyron.SingleFluid(String(name); verbose = false, options...), from
+        catch err
+            err isa InterruptException && rethrow()
+        end
     end
+    return nothing, nothing
 end
 
 # The critical point, the acentric factor, the molar mass and the ideal gas that start the equation of a
@@ -155,7 +171,7 @@ function helmholtz_plan(
     changes = (; (k => v for (k, v) in pairs(kwargs) if is_option(k))...)
     filters = (; (k => v for (k, v) in pairs(kwargs) if !is_option(k))...)
     maxiters === nothing || (changes = merge((; iterations = maxiters), changes))
-    fluid = known_fluid(name)
+    fluid, from = known_fluid(name)
     known = fluid !== nothing
     if !known
         fluid, imposed, critical_origin, origins = new_fluid(
@@ -177,11 +193,10 @@ function helmholtz_plan(
             terms === nothing ? ThermophysicalDB.HelmholtzTerms(fluid) :
             terms isa Symbol ? ThermophysicalDB.HelmholtzTerms(terms) : terms
         origins = Pair{String,String}[
-            "start"=>terms===nothing ?
-                     "the equation of Clapeyron, with its coefficients" :
+            "start"=>terms===nothing ? "$from, with its coefficients" :
                      "the terms of the user",
-            "molar mass"=>"the equation of Clapeyron",
-            "ideal gas"=>"the equation of Clapeyron",
+            "molar mass"=>"the equation",
+            "ideal gas"=>"the equation",
         ]
     end
     all_three = !any(==(:fitted), values(critical_origin))
@@ -296,7 +311,6 @@ const HELMHOLTZ_RETCODES = Dict(
     :stalled => :Stalled,
     :stagnation => :Stagnated,
     :patience => :EarlyStopped,
-    :not_improved => :NotImproved,
 )
 
 # The problem that a fitted equation solves. Its loss is that of the multifluid fits: it does not
@@ -317,35 +331,25 @@ function helmholtz_problem(plan, fit)
     )
 end
 
-# The result of the fit, or the start when it is an equation that describes the points better: those of
-# the validation, or of the training without them.
+# The loss of the equation that the fit starts from, as `result.losses.train` measures that of the fit:
+# the user compares them. `nothing` for a structure without coefficients.
+function start_loss(plan, problem)
+    all(iszero, plan.terms.n) && return nothing
+    (; loss, penalty) = problem
+    start = ThermophysicalDB.helmholtz_fluid(plan.terms, plan.model.model)
+    return Float64(
+        ThermophysicalDB.fit_loss(
+            plan.data,
+            ClapeyronModel(start; molar_mass = :clapeyron);
+            subset = :train,
+            loss,
+            penalty,
+        ),
+    )
+end
+
 function helmholtz_result(plan, fit)
     problem = helmholtz_problem(plan, fit)
-    if !all(iszero, plan.terms.n)
-        subset = ThermophysicalDB.npoints(plan.data, :validation) > 0 ? :validation : :train
-        (; loss, penalty) = problem
-        judge(f) = Float64(
-            ThermophysicalDB.fit_loss(
-                plan.data,
-                ThermophysicalDB.helmholtz_model(f);
-                subset,
-                loss,
-                penalty,
-            ),
-        )
-        start = ThermophysicalDB.with_fields(
-            fit;
-            plan.terms,
-            fluid = ThermophysicalDB.helmholtz_fluid(plan.terms, plan.model.model),
-            stop = :not_improved,
-        )
-        before, after = judge(start), judge(fit)
-        if isfinite(before) && !(after < before)
-            @warn "fit_model: the fit of $(plan.name) did not lower the loss of the $subset points ($(ThermophysicalDB.short(before)) -> $(ThermophysicalDB.short(after))); the start is kept"
-            fit = start
-            problem = helmholtz_problem(plan, fit)
-        end
-    end
     return FitResult(
         problem,
         free_initial(problem.space),
@@ -382,10 +386,11 @@ function ThermophysicalDB.fit_model(
             @warn "fit_model: the equation of $(plan.name) gives no value at $(row.missing) of the $(row.n) training points of $(row.property); more `iterations` or `stability = true` can help"
     end
     if log !== nothing
-        loss = result.losses.train
+        before, after = start_loss(plan, result.problem), result.losses.train
+        text(l) = l === nothing ? "-" : ThermophysicalDB.short(l)
         ThermophysicalDB.log_line(
             log,
-            "fit: $(result.retcode), loss $(loss === nothing ? "-" : ThermophysicalDB.short(loss)) in $(fit.iterations) iterations, $(ThermophysicalDB.seconds(time() - started))",
+            "fit: $(result.retcode), loss $(text(before)) -> $(text(after)) in $(fit.iterations) iterations, $(ThermophysicalDB.seconds(time() - started))",
         )
     end
     return result
@@ -438,13 +443,13 @@ function multifluid_pures(base, components, pures)
     list = collect(ThermophysicalDB.MultifluidPure, map(given_pure, pure_tuple(pures)))
     origins = Pair{String,String}[p.name=>p.source for p in list]
     for name in missing_fluids(base, components, list)
-        fluid = known_fluid(name)
+        fluid, equation = known_fluid(name)
         fluid === nothing && throw(
             ArgumentError(
                 "$(base) has no equation for $(repr(name)) and Clapeyron has none either: fit one with `fit_model(source, SingleFluid, [$(repr(name))])` and give it in `pures`, or use `stages = :pures_then_pairs`",
             ),
         )
-        from = "the equation of Clapeyron (not in $base)"
+        from = "$equation, not in $base"
         push!(list, ThermophysicalDB.MultifluidPure(name, fluid; source = from))
         push!(origins, name => from)
     end
@@ -453,6 +458,7 @@ end
 
 # The keywords of the fit of the pairs, with their values when the user gives none.
 const MULTIFLUID_DEFAULTS = (;
+    reducing = :robust,
     departure = true,
     joint = true,
     estimate = :linear,
@@ -559,7 +565,6 @@ function ThermophysicalDB.fit_model(
         plan.source,
         plan.spec;
         pairs = [(p.a, p.b) for p in plan.pairs if p.selected],
-        improve = true,
         log,
         plan.options...,
     )

@@ -235,7 +235,24 @@ end
     end
     @test equation_spec(fit) isa EquationSpec
 
-    # data that the equation describes exactly cannot improve it (and fewer points than coefficients)
+    # a fluid that `SingleFluid` does not find by itself, but GERG-2008 has
+    gerg = SingleFluid(
+        "propane";
+        userlocations = ["@REMOVEDEFAULTS", "@DB/Empiric/GERG2008/pures"],
+        coolprop_userlocations = false,
+    )
+    propane_key = "ATUOYWHBWRKTHZ-UHFFFAOYSA-N"
+    propane = fit_plan(
+        liquid_database(propane_key, gerg, range(200, 340; length = 8)),
+        SingleFluid,
+        ["propane"];
+        component_keys = [propane_key],
+    )
+    @test propane.options.saturation.from_start
+    @test occursin("GERG-2008", sprint(show, MIME("text/plain"), propane))
+
+    # data that the equation describes exactly, and fewer points than coefficients: the result is that
+    # of the fit, and the start can be compared with it
     exact = liquid_database(key, water, range(280, 580; length = 10))
     same = fit_model(
         exact,
@@ -246,4 +263,7 @@ end
         log = :quiet,
     )
     @test all(row -> row.rms < 0.01, group_report(same))
+    @test same.solution.terms.n == collect(same.parameters)
+    start = fit_plan(exact, SingleFluid, ["water"]; component_keys = [key]).model
+    @test all(row -> row.rms < 0.01, group_report(same.problem, start))
 end

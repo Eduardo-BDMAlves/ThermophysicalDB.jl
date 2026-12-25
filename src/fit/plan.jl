@@ -774,12 +774,12 @@ fit_model(db, EOS_CG, ["propane", "carbon dioxide"]; stages = :pures_then_pairs)
     with the critical point of the user (`critical`) or of the data, and the acentric factor (`acentric`), the
     molar mass (`molar_mass`) and the ideal gas (`idealmodel`) of the user, of Clapeyron or of the groups of the
     molecule. `terms` gives other terms, and the options of [`HelmholtzOptions`](@ref) go by their flat names
-    (`stability = true`). A published equation stays when the fit does not lower the loss of the validation
-    points, with a warning and the `retcode` `:NotImproved`.
+    (`stability = true`). The result is that of the fit; the log has the loss of the start beside it, and
+    `plan.model` is the equation of the start, to compare them (`group_report(water.problem, plan.model)`).
   - `GERG2008`, `EOS_CG` and `EOS_LNG` ([`MultifluidPlan`](@ref)) fit every pair with data, or the `pairs` that
     the user names (`pairs = [("methane", "propane")]`), also those with published values: the reducing
-    functions from those values, then the departure function. A pair keeps what it had only when a stage does
-    not improve it. The other keywords are those of [`fit_multifluid`](@ref) and the filters of the points.
+    functions from those values, then the departure function. `losses` has the loss of each pair before and
+    after its fit. The other keywords are those of [`fit_multifluid`](@ref) and the filters of the points.
     `free`, `fixed`, `conditions`, or `pairs` with the names of parameters (`(:beta_T, :gamma_T)`), make the
     plan of those parameters instead, a [`FitPlan`](@ref).
   - A component that the base model does not have comes from `pures` (a fit of `SingleFluid`, a

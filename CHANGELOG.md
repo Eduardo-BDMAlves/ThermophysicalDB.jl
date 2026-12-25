@@ -8,9 +8,9 @@ and this project adheres to [Semantic Versioning].
 ## [Unreleased]
 
 - `fit_plan`, `edit_plan` and `fit_model` also fit the Helmholtz equation of a pure fluid and the pairs of a multifluid model, with the solvers of `fit_helmholtz` and `fit_multifluid`:
-  - `fit_model(db, SingleFluid, ["water"])` starts from the equation of Clapeyron, or from `helmholtz_template` for a fluid without one, and returns a `FitResult`, so the reports and figures of the other fits work with it.
-  - `fit_model(db, EOS_CG, ["propane", "carbon dioxide"])` (also `GERG2008` and `EOS_LNG`) fits every pair with data, or those in `pairs`, the published ones included, and returns a `MultifluidFit`. A stage that does not lower the loss of its pair is not kept. `pures` takes the fits of `SingleFluid`, and `stages = :pures_then_pairs` makes them.
-  - `fit_multifluid` has the keywords `improve`, `component_keys` and `log`, and `MultifluidFit` the `losses` of each pair before and after its fit.
+  - `fit_model(db, SingleFluid, ["water"])` starts from the equation of Clapeyron (that of GERG-2008 for a fluid that `SingleFluid` does not find, such as propane without CoolProp), or from `helmholtz_template` for a fluid without one, and returns a `FitResult`, so the reports and figures of the other fits work with it.
+  - `fit_model(db, EOS_CG, ["propane", "carbon dioxide"])` (also `GERG2008` and `EOS_LNG`) fits every pair with data, or those in `pairs`, the published ones included, and returns a `MultifluidFit`. The result is always that of the fit, and `losses` has the loss of each pair before and after it. `pures` takes the fits of `SingleFluid`, and `stages = :pures_then_pairs` makes them.
+  - `fit_multifluid` has the keywords `component_keys` and `log`, and `MultifluidFit` the `losses` of each pair before and after its fit.
   - `SaturationOptions(from_start = true)` has the saturation line in `fit_helmholtz` from the first iteration. Without it, a fit from a published equation could lose the saturation line in the iterations before its rows came in.
   - `SolverOptions(ridge_to = :start)` holds the coefficients that the data do not determine at those of the start, and not near zero. `fit_model` uses it for a fluid with an equation: fitted to 84 synthetic densities and vapour pressures of water, the heat capacity (not in the fit) moves 0.3 % instead of 2.8 %.
   - Fixed: `fit_helmholtz` stopped with a `BoundsError` with fewer points than coefficients.

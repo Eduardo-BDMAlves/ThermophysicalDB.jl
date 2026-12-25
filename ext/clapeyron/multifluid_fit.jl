@@ -112,7 +112,6 @@ function ThermophysicalDB.fit_multifluid(
     fit_options::NamedTuple = (;),
     reducing_options::NamedTuple = (;),
     verbose::Bool = false,
-    improve::Bool = false,
     component_keys = nothing,
     log = nothing,
 )
@@ -125,8 +124,6 @@ function ThermophysicalDB.fit_multifluid(
     log = ThermophysicalDB.fit_log(log)
     say(text) = log === nothing || ThermophysicalDB.log_line(log, text)
     started = time()
-    # with `improve`, the pairs that have values are fitted from them
-    improve && reducing === :auto && (reducing = :robust)
     # the least-squares solver of the departure functions has no log of its own
     log === nothing || (reducing_options = merge((; log), reducing_options))
     length(names) >= 2 ||
@@ -162,23 +159,20 @@ function ThermophysicalDB.fit_multifluid(
         binary = MultifluidSpec(current, [a, b])
         pair_settings_ = merge(data_settings, keyed([i, j]))
         whole = ThermophysicalDB.fit_data(sel, ClapeyronModel(binary); pair_settings_...)
-        before = best = spec_loss(binary, whole; problem_settings...)
+        before = last_loss = spec_loss(binary, whole; problem_settings...)
         say("$a + $b: $n points, loss $(ThermophysicalDB.short(before)) at the start")
-        # keeps the description of a stage when it is better than the last one
-        function accept(stage, candidate, previous)
+        # the loss after a stage, for the log and for the `losses` of the result
+        function stage_loss(stage, candidate, previous)
             loss_ = spec_loss(candidate, whole; problem_settings...)
-            better = loss_ < best || (isfinite(loss_) && !isfinite(best))
             say(
-                "$a + $b: $stage, loss $(ThermophysicalDB.short(best)) -> $(ThermophysicalDB.short(loss_))$(better || !improve ? "" : ", not kept")",
+                "$a + $b: $stage, loss $(ThermophysicalDB.short(previous)) -> $(ThermophysicalDB.short(loss_))",
             )
-            (better || !improve) || return previous
-            best = loss_
-            return candidate
+            return loss_
         end
         stages = Any[]
         optimizer = reducing_optimizer(reducing, binary)
         if optimizer !== nothing
-            candidate, stages = fit_reducing(
+            binary, stages = fit_reducing(
                 source,
                 sel,
                 binary,
@@ -189,19 +183,21 @@ function ThermophysicalDB.fit_multifluid(
                 merge(fit_options, reducing_options);
                 keys = keys_[[i, j]],
             )
-            binary = accept("reducing functions", candidate, binary)
+            last_loss = stage_loss("reducing functions", binary, last_loss)
         end
         fd = nothing
         if departure
             fd = ThermophysicalDB.fit_departure(whole, binary; departure_settings...)
-            binary = accept("departure function", fd.spec, binary)
-            # a function that is not kept is not part of the joint fit
-            binary === fd.spec && push!(fitted_pairs, (a, b))
+            binary = fd.spec
+            last_loss = stage_loss("departure function", binary, last_loss)
+            push!(fitted_pairs, (a, b))
         end
-        push!(changes, (before, best))
-        status = !improve || best < before ? :fitted : :not_improved
+        push!(changes, (before, last_loss))
         current = with_pair_of(current, binary, a, b)
-        push!(rows, (; a, b, points = n, status, reducing = stages, departure = fd))
+        push!(
+            rows,
+            (; a, b, points = n, status = :fitted, reducing = stages, departure = fd),
+        )
     end
     # the pairs without values, and those with too few points that have none
     if estimate !== nothing
@@ -243,15 +239,10 @@ function ThermophysicalDB.fit_multifluid(
             )
             before = spec_loss(current, data; problem_settings...)
             after = spec_loss(joint_fit.spec, data; problem_settings...)
-            better = after < before || !improve
             say(
-                "joint fit of $(length(fitted_pairs)) departure functions, loss $(ThermophysicalDB.short(before)) -> $(ThermophysicalDB.short(after))$(better ? "" : ", not kept")",
+                "joint fit of $(length(fitted_pairs)) departure functions, loss $(ThermophysicalDB.short(before)) -> $(ThermophysicalDB.short(after))",
             )
-            if better
-                current = joint_fit.spec
-            else
-                joint_fit = nothing
-            end
+            current = joint_fit.spec
         end
     end
     say(
