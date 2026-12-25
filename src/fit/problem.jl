@@ -361,8 +361,8 @@ Base.show(io::IO, r::FitResult) =
     group_report(problem, model; subset = :train)
     group_report(result::FitResult; subset = :train)
 
-How the model of the parameters `θ` does in each group (property and phase) of the data: the
-number of points `n`, the `weight` that the balance of the groups gave it (1 without it, see
+How the model of the parameters `θ` does in each group (property and phase) of the data: its
+`region` (`:near_critical` for the points near the critical point, `:all` for the others), the number of points `n`, the `weight` that the balance of the groups gave it (1 without it, see
 `balance` in [`fit_parameters`](@ref)), the `loss` of the group (the term it adds to
 [`objective`](@ref)), the mean
 deviation `bias` (signed: an offset of the model), the root mean square `rms`, the mean absolute deviation `mean_abs`, the
@@ -387,6 +387,7 @@ function group_report(p::FitProblem, model::AbstractModel; subset::Symbol = :tra
         n == 0 && return (;
             property = g.property,
             phase = g.phase,
+            region = g.region,
             n,
             weight = balance,
             loss = NaN,
@@ -406,6 +407,7 @@ function group_report(p::FitProblem, model::AbstractModel; subset::Symbol = :tra
         (;
             property = g.property,
             phase = g.phase,
+            region = g.region,
             n,
             weight = balance,
             loss = group_loss(

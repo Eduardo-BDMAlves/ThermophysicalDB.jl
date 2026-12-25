@@ -84,11 +84,12 @@ function show_data(io::IO, d::FitData, left_out)
             io,
             "    ",
             rpad(g.property, 42),
-            rpad(first(g.phase, 18), 20),
+            rpad(phase_label(first(g.phase, 18), g.region), 34),
             lpad(sum(counts), 6),
             "  (",
             join(counts, "/"),
             ")",
+            g.region === :all ? "" : "  weight " * short(region_weight(d, g)),
         )
     end
     critical = filter(in(CRITICAL_PROPERTIES), left_out)
@@ -195,23 +196,31 @@ is_helmholtz_option(name::Symbol) =
     name in fieldnames(HelmholtzOptions) || any(names -> name in names, HELMHOLTZ_FLAT)
 
 """
-    edit_plan(plan::HelmholtzPlan; drop = (), terms = plan.terms, options...) -> HelmholtzPlan
+    edit_plan(plan::HelmholtzPlan; drop = (), group_weights, terms = plan.terms, options...) -> HelmholtzPlan
 
-A copy of the plan of a Helmholtz equation with some changes: `drop` as in the other plans, `terms` another
+A copy of the plan of a Helmholtz equation with some changes: `drop` and `group_weights` as in the other plans, `terms` another
 start ([`HelmholtzTerms`](@ref) or the name of a structure) and any option of [`HelmholtzOptions`](@ref) by
 its flat name (`stability = true`, `balance = :none`, `iterations = 100`).
 """
-function edit_plan(plan::HelmholtzPlan; drop = (), terms = plan.terms, options...)
+function edit_plan(
+    plan::HelmholtzPlan;
+    drop = (),
+    group_weights = nothing,
+    terms = plan.terms,
+    options...,
+)
     haskey(options, :critical) && throw(
         ArgumentError(
             "the critical point is part of the start of the equation: give `critical` to `fit_plan`",
         ),
     )
+    data = dropped_groups(plan.data, drop)
+    group_weights === nothing || (data = with_multipliers(data, group_weights))
     return HelmholtzPlan(
         plan.name,
         plan.model,
         terms isa Symbol ? HelmholtzTerms(terms) : terms,
-        dropped_groups(plan.data, drop),
+        data,
         update_options(plan.options; options...),
         plan.critical_origin,
         plan.origins,

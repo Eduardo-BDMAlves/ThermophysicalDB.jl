@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning].
 
 ## [Unreleased]
 
+- `fit_data` makes a group of its own of the points near the critical point, for each property and phase of a pure fluid whose model has a critical point:
+  - `group_weights = Dict(("Mass density", :near_critical) => 0.2)` sets their weight, and `:near_critical => 0.2` that of every property. The default is 0.2; `fit_plan` says so when it makes the plan, and `edit_plan(plan; group_weights = Dict(:near_critical => 1.0))` changes it before the fit. With a weight of 1 the training loss is that without the separation.
+  - `regions` (`RegionOptions`) has the limits and `regions = nothing` leaves the points in one group. `critical` gives the critical point, which is otherwise the mean of the measured ones in the data, or that of the model.
+  - `group_report`, `balance_report`, `fit_report`, `compare_fits`, the history of a fit and the plans have the `region` of each group, and `edit_plan(plan; drop = "Mass density" => :near_critical)` leaves the points out.
+  - `RegionOptions` has `rule`: with `:both`, the one of `fit_data`, the reduced temperature and pressure are both near one. The statistics keep `:either`.
 - `fit_plan`, `edit_plan` and `fit_model` also fit the Helmholtz equation of a pure fluid and the pairs of a multifluid model, with the solvers of `fit_helmholtz` and `fit_multifluid`:
   - `fit_model(db, SingleFluid, ["water"])` starts from the equation of Clapeyron (that of GERG-2008 for a fluid that `SingleFluid` does not find, such as propane without CoolProp), or from `helmholtz_template` for a fluid without one, and returns a `FitResult`, so the reports and figures of the other fits work with it.
   - `fit_model(db, EOS_CG, ["propane", "carbon dioxide"])` (also `GERG2008` and `EOS_LNG`) fits every pair with data, or those in `pairs`, the published ones included, and returns a `MultifluidFit`. The result is always that of the fit, and `losses` has the loss of each pair before and after it. `pures` takes the fits of `SingleFluid`, and `stages = :pures_then_pairs` makes them.

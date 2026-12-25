@@ -155,7 +155,12 @@ function fit_report(
     reports = [group_report(p, last(e); subset = used) for e in entries]
     rows = map(eachindex(first(reports))) do i
         g = first(reports)[i]
-        cols = Pair{Symbol,Any}[:property=>g.property, :phase=>g.phase, :n=>g.n]
+        cols = Pair{Symbol,Any}[
+            :property=>g.property,
+            :phase=>g.phase,
+            :region=>g.region,
+            :n=>g.n,
+        ]
         for (label, rep) in zip(labels, reports)
             key = label_symbol(label)
             push!(cols, Symbol(:mean_abs_, key) => rep[i].mean_abs)
@@ -234,7 +239,7 @@ function report_matrix(r::FitReport)
     matrix = Matrix{String}(undef, length(r.rows), 3 + 3 * length(keys_))
     for (i, row) in enumerate(r.rows)
         matrix[i, 1] = row.property
-        matrix[i, 2] = row.phase
+        matrix[i, 2] = phase_label(row.phase, row.region)
         matrix[i, 3] = fmt_count(row.n)
         for (j, key) in enumerate(keys_)
             matrix[i, 3+3*(j-1)+1] = fmt_number(row[Symbol(:mean_abs_, key)])

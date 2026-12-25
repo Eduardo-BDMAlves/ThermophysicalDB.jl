@@ -490,8 +490,8 @@ struct HelmholtzFit{F}
     rows::Int
     groups::Vector{
         NamedTuple{
-            (:property, :phase, :n, :rms, :bias, :outliers),
-            Tuple{String,String,Int,Float64,Float64,Int},
+            (:property, :phase, :region, :n, :rms, :bias, :outliers),
+            Tuple{String,String,Symbol,Int,Float64,Float64,Int},
         },
     }
     robust_weights::Vector{Float64}
@@ -620,6 +620,7 @@ function fit_uncertainty(
     rows = NamedTuple[]
     k = options.coverage
     model = helmholtz_model(fit)
+    data = join_regions(data)
     for (ig, g) in enumerate(data.groups)
         ip = findfirst(==(:pressure), g.args)
         it = findfirst(==(:temperature), g.args)

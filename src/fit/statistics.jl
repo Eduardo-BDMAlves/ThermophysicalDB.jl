@@ -47,7 +47,7 @@ auto_deviation(property::AbstractString; unit::Symbol = :percent) =
 # ---- regions of the state -------------------------------------------------------------------------------
 
 """
-    RegionOptions(; critical_below, critical_above)
+    RegionOptions(; critical_below, critical_above, rule)
 
 The regions of the state of the statistics of a fit, from the reduced temperature `Tr = T / Tc` and pressure
 `pr = p / pc` and the saturation pressure of the model:
@@ -61,19 +61,23 @@ The regions of the state of the statistics of a fit, from the reduced temperatur
 | `:saturation` | points with no pressure (vapor pressures, saturated densities) below `Tc` |
 
 The first rule that holds counts. The defaults are `critical_below = 0.05` and `critical_above = 0.10`: the
-supercritical region only a little above `Tc` or `pc`, extended slightly below them.
+supercritical region only a little above `Tc` or `pc`, extended slightly below them. With `rule = :both`, which
+[`fit_data`](@ref) uses for its group near the critical point, `Tr` and `pr` are both at most `1 + critical_above`:
+the dense fluid far above `pc` and the gas far above `Tc` are out. The default, `:either`, is the rule of the table.
 """
 Base.@kwdef struct RegionOptions <: AbstractFitOptions
     critical_below::Float64 = 0.05
     critical_above::Float64 = 0.10
-    function RegionOptions(critical_below, critical_above)
+    rule::Symbol = :either
+    function RegionOptions(critical_below, critical_above, rule = :either)
         0 <= critical_below < 1 || throw(
             ArgumentError(
                 "`critical_below` of RegionOptions is in [0, 1), got $critical_below",
             ),
         )
         check_positive(:RegionOptions, :critical_above, critical_above; strict = false)
-        return new(critical_below, critical_above)
+        check_choice(:RegionOptions, :rule, rule, (:either, :both))
+        return new(critical_below, critical_above, rule)
     end
 end
 
@@ -90,6 +94,23 @@ equations.
 """
 region_context(model) = nothing
 
+# Whether a temperature can be that of a state near the critical point.
+function near_critical_temperature(o::RegionOptions, T::Real, ctx)
+    Tr = T / ctx.Tc
+    return Tr >= 1 - o.critical_below && (o.rule === :either || Tr <= 1 + o.critical_above)
+end
+
+# Whether the state is near the critical point; `p` is `NaN` for a saturation point, which has the
+# saturation pressure of the model.
+function near_critical(o::RegionOptions, T::Real, p::Real, ctx)
+    near_critical_temperature(o, T, ctx) || return false
+    Tr = T / ctx.Tc
+    lo, hi = 1 - o.critical_below, 1 + o.critical_above
+    isfinite(p) || return Tr < 1 && ctx.saturation(T) / ctx.pc >= lo
+    pr = p / ctx.pc
+    return pr >= lo && (o.rule === :both ? pr <= hi : (Tr <= hi || pr <= hi))
+end
+
 """
     classify_region(options, T, p, context; phase = "") -> Symbol
 
@@ -105,18 +126,9 @@ function classify_region(
 )
     Tr = T / ctx.Tc
     isfinite(Tr) || return :unclassified
-    lo, hi = 1 - o.critical_below, 1 + o.critical_above
-    if !isfinite(p)
-        # a saturation point: the pressure is the saturation pressure of the model
-        Tr < 1 || return :unclassified
-        ps = ctx.saturation(T)
-        pr = isfinite(ps) ? ps / ctx.pc : NaN
-        return Tr >= lo && pr >= lo ? :near_critical : :saturation
-    end
-    pr = p / ctx.pc
-    if Tr >= lo && pr >= lo && (Tr <= hi || pr <= hi)
-        return :near_critical
-    end
+    isfinite(p) || Tr < 1 || return :unclassified
+    near_critical(o, T, p, ctx) && return :near_critical
+    isfinite(p) || return :saturation
     Tr >= 1 && return :gas
     ps = ctx.saturation(T)
     isfinite(ps) && return p > ps ? :compressed_liquid : :vapor
@@ -305,6 +317,8 @@ function fit_statistics(
     title::AbstractString = "",
 )
     rows = NamedTuple[]
+    # the regions of the statistics are made below, from all the points of a property
+    data = join_regions(data)
     use_regions = options.by_region && context !== nothing
     for subset in options.subsets, (ig, g) in enumerate(data.groups)
         range = subset_range(g, subset)

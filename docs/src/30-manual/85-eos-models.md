@@ -200,13 +200,14 @@ bound_report(result)                                  # which parameters are at 
 
 [`group_report`](@ref) gives, for each property and phase, the number of points, the loss, the signed mean deviation (`bias`), the mean and the largest absolute deviation and the points without a value; `subset = :validation` or `:test` judges the parameters on the points that the fit did not use. [`bound_report`](@ref) says which parameters ended within `1e-3` of the width of their bounds from one of them, and [`fit_parameters`](@ref) warns when it happens: the data ask for more than the bounds allow, or the model is being forced to a compromise that a single parameter cannot give. Widen the bound to see which.
 
-Three keywords of [`fit_data`](@ref) steer the compromise, all of them acting on the loss and not on the search, so they work with both backends:
+These keywords of [`fit_data`](@ref) steer the compromise, all of them acting on the loss and not on the search, so they work with both backends:
 
 | keyword | what it does | when |
 | --- | --- | --- |
 | `outliers = true` (or a `NamedTuple` of the keywords of [`find_outliers`](@ref)) | leaves out the points that the outlier detection marks, before the groups are made; `data.screening` keeps the results and `disputed = :drop` also leaves out the points that only one analysis questions | a wrong unit, a typing error, a sample that was not the compound |
 | `weights = :uncertainty` | each point counts as ``1/u^2`` (relative uncertainty at ``k = 2``), limited to a factor `weight_ratio = 100` around the median one and to `uncertainty_floor = 1e-4`; `missing_uncertainty = :median` (default), `:drop` or a number says what a point without uncertainty gets | the articles differ a lot in how well they measured |
 | `group_weights = Dict("Speed of sound" => 0.3)` | multiplies the loss of that property | a property that the equation reproduces badly and that should not decide the parameters |
+| `group_weights = Dict(("Mass density", :near_critical) => 0.5)` | multiplies the loss of the points of that property near the critical point, which are a group of their own (`regions` has the limits); `:near_critical => 0.5` does it for every property. The default is 0.2, [`fit_plan`](@ref) says when it is used and [`edit_plan`](@ref) changes it before the fit | the equation cannot follow the critical region, and its large deviations should not decide the parameters |
 
 ```julia
 data = fit_data(

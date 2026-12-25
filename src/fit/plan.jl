@@ -297,6 +297,7 @@ function fit_plan(
     penalty isa Real ||
         throw(ArgumentError("penalty is :auto or a number, got $(repr(penalty))"))
     options = (; loss, deviation, penalty = Float64(penalty))
+    notify_region_weight(data, get(filters, :group_weights, :mean))
     return FitPlan(
         model,
         build,
@@ -603,12 +604,13 @@ Base.show(io::IO, plan::FitPlan) = print(
     " free parameters)",
 )
 
-# The data without the groups of `drop`: properties, or `property => phase`.
+# The data without the groups of `drop`: properties, `property => phase` or `property => region`.
 function dropped_groups(data::FitData, drop)
     drop isa Union{AbstractString,Pair} && (drop = (drop,))
     isempty(drop) && return data
     dropped(g) = any(drop) do d
-        d isa Pair ? g.property == first(d) && g.phase == last(d) : g.property == d
+        d isa Pair || return g.property == d
+        g.property == first(d) && last(d) == (last(d) isa Symbol ? g.region : g.phase)
     end
     left = without_groups(data, dropped)
     isempty(left.groups) && throw(ArgumentError("`drop` leaves no data in the plan"))
@@ -616,12 +618,15 @@ function dropped_groups(data::FitData, drop)
 end
 
 """
-    edit_plan(plan; drop = (), fix = (), free = (), bounds = (), optimizer, options...) -> FitPlan
+    edit_plan(plan; drop = (), group_weights, fix = (), free = (), bounds = (), optimizer, options...) -> FitPlan
 
 A copy of `plan` with some changes:
 
   - `drop`: the properties whose groups leave the data (`"Bubble pressure"`), or `property =>
-    phase` pairs for one phase only.
+    phase` pairs for one phase only, or `property => :near_critical` for the points near the critical point.
+  - `group_weights`: the weights of the groups, as in [`fit_data`](@ref) and in place of those of the plan:
+    `Dict(:near_critical => 1.0)` for the points near the critical point, which count
+    $CRITICAL_REGION_WEIGHT by default.
   - `fix`: names of parameters (any of [`parameter_catalogue`](@ref)) that keep their initial value, or `name => value` to fix one at
     another value.
   - `free`: names of parameters that the fit may change, or `name => (initial, lower, upper)`; the
@@ -633,6 +638,7 @@ A copy of `plan` with some changes:
 function edit_plan(
     plan::FitPlan;
     drop = (),
+    group_weights = nothing,
     fix = (),
     free = (),
     bounds = (),
@@ -641,6 +647,7 @@ function edit_plan(
     options...,
 )
     data = dropped_groups(plan.data, drop)
+    group_weights === nothing || (data = with_multipliers(data, group_weights))
     selection =
         PlanSelection(plan.parameters, plan.fixed, plan.catalogue, plan.given, plan.held)
     foreach(((name, value),) -> fix!(selection, name, value), chosen_names(fix))

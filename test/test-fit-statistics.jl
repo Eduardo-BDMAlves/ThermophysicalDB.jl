@@ -33,6 +33,12 @@
     @test classify_region(ro, 300.0, 1.0e7, nosat; phase = "Liquid") === :compressed_liquid
     @test classify_region(ro, 300.0, 1.0e3, nosat; phase = "Gas") === :vapor
     # limits of the near-critical box are options
+    # both limits above: the dense fluid and the gas far from the critical point are out
+    box = RegionOptions(rule = :both)
+    @test classify_region(box, 660.0, 2.3e7, ctx) === :near_critical
+    @test classify_region(box, 700.0, 1.0e9, ctx) === :gas
+    @test classify_region(box, 640.0, 1.0e9, ctx) === :compressed_liquid
+    @test_throws ArgumentError RegionOptions(rule = :other)
     wide = RegionOptions(critical_below = 0.2, critical_above = 0.5)
     @test classify_region(wide, 560.0, 2.0e7, ctx) === :near_critical
     @test classify_region(ro, 560.0, 2.0e7, ctx) === :compressed_liquid

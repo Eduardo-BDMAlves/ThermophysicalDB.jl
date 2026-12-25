@@ -149,8 +149,8 @@ end
 
 # A group in a round of the balance.
 const BalanceRow = NamedTuple{
-    (:round, :property, :phase, :n, :weight, :sigma_measurement, :sigma_model),
-    Tuple{Int,String,String,Int,Float64,Float64,Float64},
+    (:round, :property, :phase, :region, :n, :weight, :sigma_measurement, :sigma_model),
+    Tuple{Int,String,String,Symbol,Int,Float64,Float64,Float64},
 }
 
 """
@@ -158,7 +158,7 @@ const BalanceRow = NamedTuple{
 
 The balance of the groups that [`fit_parameters`](@ref) (a [`FitResult`](@ref)), [`fit_departure`](@ref) or
 [`fit_helmholtz`](@ref) used in each round (`balance = :auto`): for
-each round and group, the `property`, the `phase`, the number of training points `n`, the `weight`
+each round and group, the `property`, the `phase`, the `region`, the number of training points `n`, the `weight`
 (the multiplier that the balance put on the loss of the group, a geometric mean of 1 over
 the groups; round 0 is the fit without balance) and the two parts of the scale it came from,
 `sigma_measurement` and `sigma_model` (relative, see [`group_scales`](@ref); `NaN` when a part
@@ -169,7 +169,7 @@ function balance_report(r::FitResult)
     h = r.history
     h === nothing && throw(ArgumentError("this result has no history of the fit"))
     rows = BalanceRow[]
-    for k in eachindex(h.weights), (i, (property, phase)) in enumerate(h.groups)
+    for k in eachindex(h.weights), (i, (property, phase, region)) in enumerate(h.groups)
         group = r.problem.data.groups[i]
         push!(
             rows,
@@ -177,6 +177,7 @@ function balance_report(r::FitResult)
                 round = k - 1,
                 property,
                 phase,
+                region,
                 n = length(subset_range(group, :train)),
                 weight = h.weights[k][i],
                 sigma_measurement = h.sigma_measurement[k][i],

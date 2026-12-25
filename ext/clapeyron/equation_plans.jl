@@ -223,6 +223,7 @@ function helmholtz_plan(
     )
     model = ClapeyronModel(fluid; molar_mass = :clapeyron)
     data, left_out = helmholtz_data(source, model, key, property, options, filters)
+    ThermophysicalDB.notify_region_weight(data, get(filters, :group_weights, :mean))
     return ThermophysicalDB.HelmholtzPlan(
         name,
         model,

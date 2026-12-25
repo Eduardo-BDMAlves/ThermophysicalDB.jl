@@ -82,15 +82,19 @@ function comparison_matrices(c::FitComparison)
         "seconds",
     ]
     names = unique(String[r.name for r in c.properties])
-    groups = unique((r.property, r.phase) for r in c.properties)
+    groups = unique((r.property, r.phase, r.region) for r in c.properties)
     by = Matrix{String}(undef, length(groups), 3 + length(names))
-    for (i, (property, phase)) in enumerate(groups)
+    for (i, (property, phase, region)) in enumerate(groups)
         by[i, 1] = property
-        by[i, 2] = phase
+        by[i, 2] = phase_label(phase, region)
         by[i, 3] = "-"
         for (j, name) in enumerate(names)
             k = findfirst(
-                r -> r.name == name && r.property == property && r.phase == phase,
+                r ->
+                    r.name == name &&
+                    r.property == property &&
+                    r.phase == phase &&
+                    r.region === region,
                 c.properties,
             )
             by[i, 3] = k === nothing ? by[i, 3] : string(c.properties[k].n)
@@ -272,6 +276,7 @@ function compare_fits(
                     name,
                     row.property,
                     row.phase,
+                    row.region,
                     row.n,
                     row.mean_abs,
                     row.bias,
@@ -321,6 +326,7 @@ function compare_fits(
                     name,
                     row.property,
                     row.phase,
+                    row.region,
                     row.n,
                     row.mean_abs,
                     row.bias,

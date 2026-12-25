@@ -917,6 +917,7 @@ function balanced_helmholtz(data, terms, template, opts, robust_weights)
                 round,
                 g.property,
                 g.phase,
+                g.region,
                 n,
                 weight = w,
                 sigma_measurement = u,
@@ -1582,8 +1583,8 @@ function helmholtz_fit_core(data, terms, template, opts, robust_weights)
     )
     # deviation of each group in units of the standard uncertainty
     summary = NamedTuple{
-        (:property, :phase, :n, :rms, :bias, :outliers),
-        Tuple{String,String,Int,Float64,Float64,Int},
+        (:property, :phase, :region, :n, :rms, :bias, :outliers),
+        Tuple{String,String,Symbol,Int,Float64,Float64,Int},
     }[]
     for ig in unique(rows.group[sys.keep])
         idx = [j for (j, i) in enumerate(sys.keep) if rows.group[i] == ig]
@@ -1594,6 +1595,7 @@ function helmholtz_fit_core(data, terms, template, opts, robust_weights)
             (
                 property = g.property,
                 phase = g.phase,
+                region = g.region,
                 n = length(idx),
                 rms = sqrt(sum(abs2, z) / length(z)),
                 bias = sum(z) / length(z),

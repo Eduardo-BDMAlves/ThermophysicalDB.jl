@@ -149,7 +149,7 @@ function figure_history(result; kwargs...)
     with_groups = !isempty(h.group_losses) && all(!isempty, h.group_losses)
     if with_groups
         layers = Layer[]
-        for (i, (property, phase)) in enumerate(h.groups)
+        for (i, (property, phase, region)) in enumerate(h.groups)
             gx, gy = log_series(x, [v[i] for v in h.group_losses])
             isempty(gx) && continue
             push!(
@@ -159,7 +159,7 @@ function figure_history(result; kwargs...)
                     x = gx,
                     y = gy,
                     color = colour(i),
-                    label = isempty(phase) ? property : string(property, " (", phase, ")"),
+                    label = group_label(property, phase_label(phase, region)),
                     width = 2.0,
                 ),
             )
@@ -205,7 +205,7 @@ function figure_history(result; kwargs...)
     if length(h.weights) > 1
         rounds = Float64.(0:(length(h.weights)-1))
         layers = Layer[]
-        for (i, (property, phase)) in enumerate(h.groups)
+        for (i, (property, phase, region)) in enumerate(h.groups)
             push!(
                 layers,
                 Layer(;
@@ -213,7 +213,7 @@ function figure_history(result; kwargs...)
                     x = rounds,
                     y = [w[i] for w in h.weights],
                     color = colour(i),
-                    label = isempty(phase) ? property : string(property, " (", phase, ")"),
+                    label = group_label(property, phase_label(phase, region)),
                     width = 2.0,
                     marker = :circle,
                 ),
@@ -244,6 +244,9 @@ function figure_history(result; kwargs...)
         size = (460 * ncols + 40, 320 * nrows + 40),
     )
 end
+
+group_label(property, phase) =
+    isempty(phase) ? property : string(property, " (", phase, ")")
 
 """
     plot_history(result; style, colormap, ...)
