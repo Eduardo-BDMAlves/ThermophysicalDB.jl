@@ -222,8 +222,7 @@ function fit_residuals(
     subset::Symbol = :train,
 ) where {T}
     model = build_model(p, θ)
-    data, spec = p.data, p.deviation
-    factor = unit_factor(spec)
+    data = p.data
     out = T[]
     sizehint!(out, npoints(data, subset))
     for (i, g) in enumerate(data.groups)
@@ -231,6 +230,8 @@ function fit_residuals(
         n = length(range)
         n == 0 && continue
         calc = group_calculated(g, model, range, T; estimated = Vector{Bool}(undef, n))
+        spec = deviation_of(p.deviation, g.property)
+        factor = unit_factor(spec)
         c = (isempty(p.balance) ? 1.0 : p.balance[i]) * g.scale * (data.mean ? 1 / n : 1.0)
         weighted = !isempty(g.weights)
         for k = 1:n

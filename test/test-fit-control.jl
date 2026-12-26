@@ -62,7 +62,7 @@ end
             isempty(range) && return similar(θ, 0)
             calc = ThermophysicalDB.group_calculated(g, model, range, eltype(θ))
             b = isempty(p.balance) ? 1.0 : p.balance[i]
-            d = p.deviation
+            d = ThermophysicalDB.deviation_of(p.deviation, g.property)
             factor = ThermophysicalDB.unit_factor(d)
             return sqrt(b * g.scale / length(range)) .* factor .*
                    deviation_value.(d.kind, g.y[range], calc, d.alpha, d.epsilon)

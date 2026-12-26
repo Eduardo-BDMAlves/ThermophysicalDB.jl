@@ -10,7 +10,8 @@ the `part` of the model it belongs to (`:residual`, `:alpha`, `:translation`, `:
 whether [`default_parameters`](@ref) fits it. `origin` is where the value comes from: `:clapeyron`
 (its parameter files), `:given` (a file or a value that the user gave to the constructor),
 `:fitted` (a fit of the pure fluid, given as `pures` to [`fit_plan`](@ref)), `:ions` (the first stage of a fit of salts), `:groups` (a group
-contribution method), `:unifac` (the activity coefficients of UNIFAC), `:reid` (the curve of
+contribution method), `:unifac` (the activity coefficients of UNIFAC), `:dilution` (the activity
+coefficients measured at infinite dilution), `:reid` (the curve of
 `ReidIdeal`, for a component that the model of the ideal gas has no values for), `:measured` (heat capacities
 measured in the ideal gas) or `:package` (a start of this
 package, for a parameter without a value).
@@ -38,6 +39,7 @@ const ORIGIN_TEXT = Dict(
     :reid => "heat capacity of Reid",
     :measured => "data of the ideal gas",
     :unifac => "UNIFAC",
+    :dilution => "measured infinite dilution",
 )
 
 """

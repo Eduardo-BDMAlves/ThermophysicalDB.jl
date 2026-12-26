@@ -95,6 +95,10 @@ function ThermophysicalDB.mixture_property(
     has_temperature::Bool,
     has_pressure::Bool,
 )
+    # an activity is that of a component of the liquid
+    property in ACTIVITY_DATA &&
+        !(clapeyron_phase(phase) in (:liquid, :stable)) &&
+        return nothing
     property == "Mole fraction" ||
         return ThermophysicalDB.mixture_property(m, property, composition_phase)
     is_mixture(m) || return nothing

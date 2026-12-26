@@ -63,7 +63,7 @@ end
 """
     departure_problem(data::FitData, spec::MultifluidSpec; pairs = all,
                       structure = :gerg2008_generalized, start = :auto, loss = SquaredLoss(),
-                      deviation = DeviationSpec(), penalty = 10) -> FitProblem
+                      deviation = PropertyDeviations(), penalty = 10) -> FitProblem
 
 The [`FitProblem`](@ref) of the coefficients of the departure functions of `pairs` of the multifluid
 model of `spec` (with Clapeyron loaded): what [`fit_departure`](@ref) fits, with the same keywords. Its
@@ -75,7 +75,7 @@ function departure_problem end
 
 """
     fit_departure(data::FitData, spec::MultifluidSpec; pairs = all, structure = :gerg2008_generalized,
-                  start = :auto, loss = SquaredLoss(), deviation = DeviationSpec(), penalty = 10,
+                  start = :auto, loss = SquaredLoss(), deviation = PropertyDeviations(), penalty = 10,
                   kwargs...) -> DepartureFit
 
 Fit the coefficients of the departure functions of `pairs` of the multifluid model of `spec` (with

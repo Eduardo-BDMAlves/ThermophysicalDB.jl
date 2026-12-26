@@ -532,7 +532,7 @@ signed_root(l, r) = throw(
 
 struct ResidualSettings{L}
     loss::L
-    deviation::DeviationSpec
+    deviation::PropertyDeviations
     penalty::Float64
 end
 
@@ -549,12 +549,16 @@ function departure_residuals!(
     points::DeparturePoints,
     s::ResidualSettings,
 )
-    factor = ThermophysicalDB.unit_factor(s.deviation)
-    spec = s.deviation
+    # the deviation of each group and the factor of its unit
+    specs = map(data.groups) do g
+        spec = ThermophysicalDB.deviation_of(s.deviation, g.property)
+        return spec, ThermophysicalDB.unit_factor(spec)
+    end
     unsolved = Threads.Atomic{Int}(0)
     Threads.@threads for q in eachindex(points.row)
         dg = points.groups[points.group[q]]
         g = data.groups[dg.group]
+        spec, factor = specs[dg.group]
         i = points.row[q]
         gradient = J === nothing ? nothing : zeros(nθ)
         value, estimated =
@@ -748,7 +752,7 @@ function ThermophysicalDB.departure_problem(
     structure::Symbol = :gerg2008_generalized,
     start = :auto,
     loss = SquaredLoss(),
-    deviation::DeviationSpec = DeviationSpec(),
+    deviation = PropertyDeviations(),
     penalty::Real = 10.0,
 )
     length(spec.components) >= 2 || throw(
@@ -839,7 +843,7 @@ function ThermophysicalDB.fit_departure(
     structure::Symbol = :gerg2008_generalized,
     start = :auto,
     loss = SquaredLoss(),
-    deviation::DeviationSpec = DeviationSpec(),
+    deviation = PropertyDeviations(),
     penalty::Real = 10.0,
     kwargs...,
 )

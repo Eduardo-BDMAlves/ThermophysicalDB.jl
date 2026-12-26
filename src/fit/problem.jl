@@ -176,7 +176,7 @@ function Base.show(io::IO, s::ParameterSpace)
 end
 
 """
-    FitProblem(data, build, space; loss = SquaredLoss(), deviation = DeviationSpec(),
+    FitProblem(data, build, space; loss = SquaredLoss(), deviation = PropertyDeviations(),
                penalty = 1e3)
 
 A fit: the points ([`fit_data`](@ref)), the function `build` that makes a model from the
@@ -186,6 +186,9 @@ accept numbers of any element type, because the optimizers differentiate through
 numbers. For a model that keeps its parameters in arrays, build the arrays with the element type
 of the parameters (`[p.segment]`, not `Float64[...]`).
 
+`deviation` is how the difference between a measured and a calculated value is taken, one for every
+property or one for each ([`PropertyDeviations`](@ref)), and `loss` how much it counts.
+
 [`objective`](@ref) is the loss that an optimizer minimizes, on the training points by default.
 """
 struct FitProblem{B,L<:AbstractLoss,S<:ParameterSpace}
@@ -193,7 +196,7 @@ struct FitProblem{B,L<:AbstractLoss,S<:ParameterSpace}
     build::B
     space::S
     loss::L
-    deviation::DeviationSpec
+    deviation::PropertyDeviations
     penalty::Float64
     # The balance of the groups (one number for each; empty is 1), set by `fit_parameters` with
     # `balance = :auto`, see `with_balance`.
@@ -217,9 +220,17 @@ FitProblem(
     build,
     space::ParameterSpace;
     loss::AbstractLoss = SquaredLoss(),
-    deviation::DeviationSpec = DeviationSpec(),
+    deviation = PropertyDeviations(),
     penalty::Real = 1.0e3,
-) = FitProblem(data, build, space, loss, deviation, Float64(penalty), Float64[])
+) = FitProblem(
+    data,
+    build,
+    space,
+    loss,
+    property_deviations(deviation),
+    Float64(penalty),
+    Float64[],
+)
 
 FitProblem(data, build, space, loss, deviation, penalty::Float64) =
     FitProblem(data, build, space, loss, deviation, penalty, Float64[])
@@ -400,7 +411,8 @@ function group_report(p::FitProblem, model::AbstractModel; subset::Symbol = :tra
         )
         estimated = Vector{Bool}(undef, n)
         calc = group_calculated(g, model, range, Float64; estimated)
-        dev = deviation!(Vector{Float64}(undef, n), view(g.y, range), calc, p.deviation)
+        spec = deviation_of(p.deviation, g.property)
+        dev = deviation!(Vector{Float64}(undef, n), view(g.y, range), calc, spec)
         dev[estimated] .= NaN     # the statistics are those of the values of the model
         finite = filter(isfinite, dev)
         k = length(finite)
@@ -415,7 +427,7 @@ function group_report(p::FitProblem, model::AbstractModel; subset::Symbol = :tra
                 model,
                 p.loss,
                 range,
-                p.deviation,
+                spec,
                 p.penalty,
                 p.data.mean,
                 Float64,
@@ -468,16 +480,16 @@ end
 bound_report(r::FitResult) = bound_report(r.problem, r.θ)
 
 """
-    point_loss(problem) -> Function
+    point_loss(problem, property) -> Function
 
-The loss of one point as a function `(calculated, measured) -> loss` of the values in SI: the
+The loss of one point of `property` as a function `(calculated, measured) -> loss` of the values in SI: the
 deviation of [`FitProblem`](@ref)`.deviation`, the loss of the problem, and the `penalty` for a
 value that the model does not give (`NaN`). It is what [`objective`](@ref) adds up point by
 point, in the form that the estimation of other packages (the `EstimationData` of Clapeyron)
 takes, so that a backend that is not ours minimizes the same function.
 """
-function point_loss(p::FitProblem)
-    spec, loss, penalty = p.deviation, p.loss, p.penalty
+function point_loss(p::FitProblem, property::AbstractString)
+    spec, loss, penalty = deviation_of(p.deviation, property), p.loss, p.penalty
     factor = unit_factor(spec)
     return function (calculated, measured)
         r =

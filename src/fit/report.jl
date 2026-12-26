@@ -68,6 +68,20 @@ function deviation_text(spec)
     return formula, unit
 end
 
+# The same for the deviations of a fit: the groups of the data with the same one are named together, and
+# the unit is that of the pooled statistics.
+function deviation_text(deviations::PropertyDeviations, properties)
+    names = unique(properties)
+    texts = [deviation_text(deviation_of(deviations, p)) for p in names]
+    allequal(texts) && return first(texts)
+    parts = map(unique(texts)) do text
+        having = names[findall(==(text), texts)]
+        string(first(text), " in ", last(text), " (", join(having, ", "), ")")
+    end
+    pooled = findfirst(pooled_groups(deviations, names))
+    return join(parts, "; "), last(texts[something(pooled, 1)])
+end
+
 const DEVIATION_UNIT_TEXT =
     (percent = "%", fraction = "-", permille = "per mille", ppm = "ppm", ppb = "ppb")
 
@@ -121,7 +135,9 @@ The table of a fit: for each property (and phase) of the data, the number of poi
 mean absolute deviation `mean_abs` (AAD), the signed mean deviation `bias` and the largest
 absolute deviation `max_abs` of the fitted model, in the points of `subset` (`:auto` is `:test`
 if the data have test points and `:train` otherwise). The deviation is the one of the problem
-(`(exp - calc)/exp` in percent by default).
+(`(exp - calc)/exp` in percent by default, `ln(exp/calc)` for the activity coefficients) and may be another for each
+property ([`PropertyDeviations`](@ref)); the title names them. A property with an `:absolute` deviation next
+to others in percent is in the table, and stays out of the pooled RMS, AIC and BIC, which cannot add up its unit.
 
 `baseline` puts other models next to the fitted one, on the same points, so that the table shows
 what fitting gained, and also what it did not. It is a model, a `name => model` pair, a
@@ -184,8 +200,10 @@ function fit_report(
             bic = i == 1 ? nll + k * log(max(n, 1)) : NaN,
         )
     end
-    formula, unit = deviation_text(p.deviation)
-    title = "$(name): deviation $(formula) in $(unit), points of the $(used) subset"
+    properties = [g.property for g in data.groups]
+    formula, unit = deviation_text(p.deviation, properties)
+    same = allequal(deviation_text(deviation_of(p.deviation, q)) for q in properties)
+    title = "$(name): deviation $(formula)$(same ? " in $(unit)" : ""), points of the $(used) subset"
     return FitReport(
         String(name),
         r.retcode,

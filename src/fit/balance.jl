@@ -197,7 +197,7 @@ function group_loss_vector(p::FitProblem, θ::AbstractVector{<:Real}, subset::Sy
             model,
             p.loss,
             subset_range(g, subset),
-            p.deviation,
+            deviation_of(p.deviation, g.property),
             p.penalty,
             p.data.mean,
             Float64,

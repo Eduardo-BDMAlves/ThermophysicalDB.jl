@@ -310,7 +310,7 @@ A `ClapeyronModel` of several components is a model of their mixture, and the co
 each point is one of its conditions: `:z1, :z2, ...`, the mole fractions of the components in
 the order of the model ([`model_args`](@ref) gives `(:pressure, :temperature, :z1, :z2)` for the
 density of a binary). The model gives the homogeneous properties of the mixture (density, molar
-volume, heat capacities, speed of sound, ...), the excess enthalpy and the excess volume (the
+volume, heat capacities, speed of sound, ...), the excess enthalpy, volume and heat capacity (the
 mixture minus its pure components at the same pressure, temperature and phase), and the bubble
 and dew points (`"Bubble pressure"`, `"Dew pressure"`, `"Bubble temperature"`,
 `"Dew temperature"`).
@@ -378,6 +378,45 @@ Four things to know:
 - A model of activity coefficients alone (`NRTL`, `UNIQUAC`) has no gas: it uses the tie lines of two liquids.
 - Measurements with three phases, with an incomplete phase or with repeated values are left out, and `tie_lines`
   shows how many. A fit also leaves out those without a reported temperature or pressure.
+
+### [Activity coefficients](@id activity_fit)
+
+A fit of a mixture takes the activity coefficients and the activities of its components, relative to the pure
+liquid at the same temperature and pressure. A value relative to infinite dilution is left out, and a point without a
+pressure takes 101.325 kPa, because the activity of a liquid hardly changes with it.
+
+Most of the activity coefficients of the archive are at infinite dilution, so they are a property of their own,
+`"Activity coefficient at infinite dilution"`, with a weight of its own:
+
+```julia
+plan = fit_plan(db, NRTL, ["ethanol", "ethylbenzene"]; puremodel = PR,
+    group_weights = Dict("Activity coefficient at infinite dilution" => 0.5))
+```
+
+They also start the fit. Two coefficients at infinite dilution, one for each component, determine the two parameters of
+a pair at one temperature [SchreiberEckert1971](@cite), so a pair without published parameters starts from the values
+that agree best with the measured ones. The plan shows them as "measured infinite dilution". Only the training points
+are used, and a published parameter or one given by the user stays as the start.
+
+### [A deviation for each property](@id property_deviations)
+
+Two choices say what a fit minimizes: the `deviation` is how the difference between a measured and a calculated value is
+taken, and the `loss` how much it counts ([`SquaredLoss`](@ref) or [`HuberLoss`](@ref)). Any loss goes with any
+deviation. The deviation is relative for every property but the activity coefficients, which take the logarithm: they
+go from 0.1 to more than 10000, and `ln(exp / calc)` weighs half and twice the value alike. A dictionary changes it for the
+properties that it names, and a [`DeviationSpec`](@ref) alone is that of all of them:
+
+```julia
+fit_model(db, NRTL, names; puremodel = PR,
+    deviation = Dict("Bubble pressure" => :log, "Excess molar heat capacity" => :absolute),
+    loss = HuberLoss(1.0))
+```
+
+- An excess property crosses zero, where a relative deviation has no bound. `:absolute` avoids it, but it is in the SI unit
+  of the property and not in percent, so give the group a weight in `group_weights` or use `balance = :auto`.
+- With a deviation that is not `:absolute`, the `delta` of `HuberLoss` is in percent for every property.
+- [`fit_report`](@ref) names the deviation of each property. A group with an `:absolute` deviation next to others in percent
+  stays out of the pooled RMS, AIC and BIC.
 
 A fit of a mixture changes the parameters of the pairs of components, named after their
 positions in the model: `k12` is the `k` of the first and the second component, `l12` its `l`,

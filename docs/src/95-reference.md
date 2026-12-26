@@ -270,6 +270,7 @@ axis_label
 register_symbol!
 deviation
 DeviationSpec
+PropertyDeviations
 ```
 
 ## Models

@@ -72,7 +72,8 @@ coexist in the system of the point, as the source lists them, joined by `"; "`, 
 `"Gas; Crystal"` for the frost point of a gas mixture; `""` when it does not say), `experiment` (a
 number that the points of one experiment of a database share) and `given1`, `given2`, `given3` with
 `given_kind` (the amounts and their scale as the source gives them, also when `composition` converts
-`x1..x3`).
+`x1..x3`) and `standard_state` (what an activity or an activity coefficient is relative to, such as
+`"Pure compound"` or `"Infinite dilution solute"`; `""` when the source does not say).
 
 With `quantities = Unitful` (or the module of another units package that has an extension,
 such as DynamicQuantities) the columns `temperature`, `pressure`, `value`, `unc` and
@@ -384,11 +385,13 @@ function mixture_columns(ds::Dataset, rows::AbstractVector{<:Integer})
     )
     system_phases = extra_texts(ds, :experiment, "phases")
     component_of = extra_texts(ds, :measurement, "property_component")
+    standard_of = extra_texts(ds, :measurement, "standard_state")
     n = length(rows)
     compound = ntuple(_ -> Vector{String}(undef, n), MAX_COMPONENTS)
     xphase = ntuple(_ -> Vector{String}(undef, n), MAX_COMPONENTS)
     property_component = Vector{String}(undef, n)
     property_compound = Vector{String}(undef, n)
+    standard_state = Vector{String}(undef, n)
     phases = Vector{String}(undef, n)
     experiment = Vector{Int}(undef, n)
     given = ntuple(_ -> Vector{Float64}(undef, n), MAX_COMPONENTS)
@@ -409,6 +412,7 @@ function mixture_columns(ds::Dataset, rows::AbstractVector{<:Integer})
         end
         property_component[i] = component_of[r]
         property_compound[i] = named_compound(ds, e, component_of[r])
+        standard_state[i] = standard_of[r]
     end
     return (;
         compound1 = compound[1],
@@ -425,6 +429,7 @@ function mixture_columns(ds::Dataset, rows::AbstractVector{<:Integer})
         given2 = given[2],
         given3 = given[3],
         given_kind,
+        standard_state,
     )
 end
 

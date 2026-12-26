@@ -492,12 +492,15 @@ measured_form(f) =
     f === bubble_temperature ? measured_bubble_temperature : measured_dew_temperature
 
 # The property of the mixture minus the mole-fraction-weighted ones of its pure components at the
-# same pressure, temperature and phase: the excess enthalpy and the excess volume (those of an
+# same pressure, temperature and phase: the excess enthalpy, volume and heat capacity (those of an
 # ideal mixture are zero).
 excess_enthalpy(model, p, T, z; phase = :unknown) =
     mixing_property(model, p, T, z, Clapeyron.enthalpy; phase)
 excess_volume(model, p, T, z; phase = :unknown) =
     mixing_property(model, p, T, z, Clapeyron.volume; phase)
+
+excess_heat_capacity(model, p, T, z; phase = :unknown) =
+    mixing_property(model, p, T, z, Clapeyron.isobaric_heat_capacity; phase)
 
 # `Clapeyron.mixing` (methods/pT.jl:1123, 0.6.31) with the type of the result left to the
 # arithmetic: Clapeyron asserts the type of the conditions, which a model with dual numbers in
@@ -537,10 +540,12 @@ function register_mixture_properties!()
         ("Molar entropy", Clapeyron.entropy, "J/(mol K)"),
         ("Excess molar enthalpy (molar enthalpy of mixing)", excess_enthalpy, "J/mol"),
         ("Excess molar volume", excess_volume, "m3/mol"),
+        ("Excess molar heat capacity", excess_heat_capacity, "J/(mol K)"),
     )
     for (name, f, unit) in primitives
         register_property!(MIXTURE, name, f; args = MIXTURE_ARGS, phased = true, unit)
     end
+    register_activities!()
     for (name, f, args, unit) in (
         ("Bubble pressure", bubble_pressure, (:temperature, :composition), "Pa"),
         ("Dew pressure", dew_pressure, (:temperature, :composition), "Pa"),
@@ -785,7 +790,7 @@ function mixture_problem(
     parameters;
     fixed = (),
     loss = SquaredLoss(),
-    deviation = DeviationSpec(),
+    deviation = PropertyDeviations(),
     penalty::Real = 1.0e3,
 )
     parameters isa NamedTuple || throw(

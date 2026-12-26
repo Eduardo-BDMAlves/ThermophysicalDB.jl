@@ -256,27 +256,9 @@ function with_unifac(m::ClapeyronModel, groups, source)
         target = unifac_target(m.components[[i, j]], known[[i, j]])
         target === nothing && continue
         model === m.model && (model = deepcopy(m.model))
-        found = unifac_start(model, activity, settings, i, j, target)
+        found = pair_start(log_activities, model, activity, settings, i, j, target)
         found === nothing && continue
-        for (s, x) in zip(settings, found)
-            set_pairs!(model, [s], 1:1, [x])
-            origins[s.name] = :unifac
-        end
-        if activity !== nothing
-            # the values found go with the start of the parameters that the comparison held
-            p = activity_parameters(activity)
-            for s in pair_settings(
-                model,
-                activity,
-                filter(k -> haskey(p.start, k), p.others),
-                i,
-                j,
-            )
-                iszero_pair(pair_value(model, s)) || continue
-                set_pairs!(model, [s], 1:1, [p.start[s.alias]])
-                origins[s.name] = :package
-            end
-        end
+        write_start!(model, activity, settings, found, i, j, origins, :unifac)
     end
     isempty(origins) && return m
     recombine_model!(model)
@@ -286,6 +268,24 @@ function with_unifac(m::ClapeyronModel, groups, source)
         m.components,
         merge(m.options, (; pair_origins = origins)),
     )
+end
+
+# Writes the start `found` of the pair (i, j) in the model, with the start of the parameters that the
+# comparison held (the non-randomness of NRTL), and keeps where they come from.
+function write_start!(model, activity, settings, found, i, j, origins, origin::Symbol)
+    for (s, x) in zip(settings, found)
+        set_pairs!(model, [s], 1:1, [x])
+        origins[s.name] = origin
+    end
+    activity === nothing && return model
+    p = activity_parameters(activity)
+    others = filter(k -> haskey(p.start, k), p.others)
+    for s in pair_settings(model, activity, others, i, j)
+        iszero_pair(pair_value(model, s)) || continue
+        set_pairs!(model, [s], 1:1, [p.start[s.alias]])
+        origins[s.name] = :package
+    end
+    return model
 end
 
 iszero_pair(x) = !isfinite(x) || abs(x) < 1.0e-10
@@ -377,18 +377,28 @@ function log_activities(model)
     return out
 end
 
-# The parameters of the pair (i, j) whose activity coefficients are closest to `target`, by damped
-# least squares in the binary; `nothing` when the model has too few liquids to compare.
-function unifac_start(model, activity, settings, i::Int, j::Int, target)
+# The parameters of the pair (i, j) whose activity coefficients, `calculated(binary)` in logarithm, are
+# closest to `target`, by damped least squares in the binary from the values that the pair has; `nothing`
+# when the model has too few liquids to compare.
+function pair_start(
+    calculated::F,
+    model,
+    activity,
+    settings,
+    i::Int,
+    j::Int,
+    target,
+) where {F}
     binary = only(Clapeyron.split_model(activity === nothing ? model : activity, [[i, j]]))
     known = activity === nothing ? nothing : activity_parameters(activity)
     kinds = unique!([s.alias for s in settings])
     mine = pair_settings(binary, activity === nothing ? nothing : binary, kinds, 1, 2)
     if known === nothing
-        scale, x = [UNIFAC_K_SCALE], [0.0]
+        value = pair_value(binary, only(mine))
+        scale, x = [UNIFAC_K_SCALE], [isfinite(value) ? value : 0.0]
         lower, upper = [-UNIFAC_K], [UNIFAC_K]
     else
-        specs = [activity_spec(binary, known, s.alias, 0.0) for s in mine]
+        specs = [activity_spec(binary, known, s.alias, pair_value(binary, s)) for s in mine]
         scale = [known.width[s.alias] / 10 for s in mine]
         x, lower, upper = first.(specs), getindex.(specs, 2), getindex.(specs, 3)
         for kind in known.others
@@ -400,7 +410,7 @@ function unifac_start(model, activity, settings, i::Int, j::Int, target)
             set_pairs!(binary, [s], 1:1, [v])
         end
         recombine_model!(binary)
-        return log_activities(binary) .- target
+        return calculated(binary) .- target
     end
     kept = findall(isfinite, residuals(x))
     2 * length(kept) >= length(target) || return nothing

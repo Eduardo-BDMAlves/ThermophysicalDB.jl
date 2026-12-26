@@ -166,8 +166,10 @@ include("plots/extra.jl")
 include("plots/api.jl")
 include("plots/quality.jl")
 include("fit/region.jl")
+include("fit/deviations.jl")
 include("fit/data.jl")
 include("fit/tie_lines.jl")
+include("fit/activity.jl")
 include("plots/phase_diagram.jl")
 include("fit/critical.jl")
 include("fit/history.jl")
@@ -423,6 +425,7 @@ export AbstractLoss,
     PointTable,
     column_unit,
     DeviationSpec,
+    PropertyDeviations,
     FigureSpec,
     PlotData,
     PlotStyle,

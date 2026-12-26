@@ -14,7 +14,7 @@ using ThermophysicalDB:
     ClapeyronModel,
     ClapeyronRecipe,
     OwnParameter,
-    DeviationSpec,
+    PropertyDeviations,
     FitData,
     FitGroup,
     FitProblem,
@@ -59,6 +59,7 @@ include("clapeyron/tie_lines.jl")
 include("clapeyron/equilibrium.jl")
 include("clapeyron/ideal.jl")
 include("clapeyron/groups.jl")
+include("clapeyron/activity.jl")
 include("clapeyron/catalogue.jl")
 include("clapeyron/plan.jl")
 include("clapeyron/electrolytes.jl")
@@ -400,7 +401,7 @@ function ThermophysicalDB.FitProblem(
     fixed = (),
     factors = (;),
     loss = SquaredLoss(),
-    deviation = DeviationSpec(),
+    deviation = PropertyDeviations(),
     penalty::Real = 1.0e3,
 )
     model = with_calculated_ab(model)
@@ -698,13 +699,20 @@ function group_estimation_data(g::FitGroup, range, loss, mean::Bool, balance::Re
 end
 
 function clapeyron_estimation(problem::FitProblem, recipe::ClapeyronRecipe, subset::Symbol)
-    loss = point_loss(problem)
     datas = Clapeyron.EstimationData[]
     for (i, g) in enumerate(problem.data.groups)
         range = ThermophysicalDB.subset_range(g, subset)
         balance = isempty(problem.balance) ? 1.0 : problem.balance[i]
-        isempty(range) ||
-            push!(datas, group_estimation_data(g, range, loss, problem.data.mean, balance))
+        isempty(range) || push!(
+            datas,
+            group_estimation_data(
+                g,
+                range,
+                point_loss(problem, g.property),
+                problem.data.mean,
+                balance,
+            ),
+        )
     end
     isempty(datas) && throw(
         ArgumentError("there are no points in the subset $(repr(subset)) of the data"),

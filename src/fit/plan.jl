@@ -71,7 +71,7 @@ end
     fit_plan(source, model; parameters = :auto, fixed = (), pairs = nothing,
              split = (0.7, 0.15, 0.15), critical_point = :auto, optimizer = SolverChain(),
              loss = SquaredLoss(),
-             deviation = DeviationSpec(), penalty = :auto, filters...) -> FitPlan
+             deviation = PropertyDeviations(), penalty = :auto, filters...) -> FitPlan
     fit_plan(source, eos, components; mixing, activity, alpha, translation, idealmodel,
              pures = (), sites = (), groups = :auto, ideal = :auto,
              free = nothing, fixed = (), conditions = (), kwargs...) -> FitPlan
@@ -142,6 +142,7 @@ the structure of the compound in the compound database; `groups` gives them by h
   - the `k` of a pair, or the parameters of its activity model (NRTL, Wilson, UNIQUAC, ...), start from
     the values whose activity coefficients are closest to those of UNIFAC between 298 K and 348 K. A
     pair keeps its published parameters, and starts as usual when UNIFAC does not have its groups.
+    Activity coefficients measured at infinite dilution in the training points take the place of UNIFAC.
   - `groups = :none` turns both off, and `groups = ("hexane" => ["CH3" => 2, "CH2" => 4],)` gives the
     groups of a component in the list of the method of its equation, also in place of the parameters
     that Clapeyron has. A `NamedTuple` gives those of each method:
@@ -253,7 +254,7 @@ function fit_plan(
     critical_point::Union{Bool,Symbol} = :auto,
     optimizer::SolverChain = SolverChain(),
     loss::AbstractLoss = SquaredLoss(),
-    deviation::DeviationSpec = DeviationSpec(),
+    deviation = PropertyDeviations(),
     penalty = :auto,
     ideal::Symbol = :auto,
     filters...,
@@ -293,6 +294,9 @@ function fit_plan(
         build === model && (build = gas.model)
         model, data, ideal_specs = gas.model, gas.data, gas.specs
         append!(left_out, gas.notes)
+        started = measured_start(model, data)
+        build === model && (build = started)
+        model = started
     end
     npoints(data, :train) > 0 || throw(
         ArgumentError(
@@ -335,6 +339,10 @@ function fit_plan(
     penalty === :auto && (penalty = mixture ? 100.0 : 1.0e3)
     penalty isa Real ||
         throw(ArgumentError("penalty is :auto or a number, got $(repr(penalty))"))
+    deviation = property_deviations(deviation)
+    unknown = unknown_deviations(deviation, data)
+    isempty(unknown) ||
+        @warn "`deviation` names $(join(repr.(unknown), ", ")), which the data of the plan do not have; they have $(join(repr.(unique(g.property for g in data.groups)), ", "))"
     options = (; loss, deviation, penalty = Float64(penalty))
     notify_region(data)
     return FitPlan(

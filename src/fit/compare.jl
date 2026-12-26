@@ -138,13 +138,18 @@ end
 
 fmt(x) = x === nothing || (x isa Real && isnan(x)) ? "-" : string(round(x; sigdigits = 4))
 
-# The sum of squares and the number of finite deviations of the points of a subset.
+# The sum of squares and the number of finite deviations of the points of a subset, without the groups
+# whose unit is another (`pooled_groups`).
 function pooled_deviation(data::FitData, model, subset::Symbol, spec)
     sse, n = 0.0, 0
-    for r in fit_residuals(data, model; subset, deviation = spec), x in r
-        isfinite(x) || continue
-        sse += x * x
-        n += 1
+    inside = pooled_groups(spec, [g.property for g in data.groups])
+    for (r, counts) in zip(fit_residuals(data, model; subset, deviation = spec), inside)
+        counts || continue
+        for x in r
+            isfinite(x) || continue
+            sse += x * x
+            n += 1
+        end
     end
     return sse, n
 end
@@ -340,7 +345,7 @@ end
 
 """
     fit_families(data, models; critical = nothing, parameters = Dict(), subset = :test,
-                 loss = SquaredLoss(), deviation = DeviationSpec(), penalty = 1000.0,
+                 loss = SquaredLoss(), deviation = PropertyDeviations(), penalty = 1000.0,
                  options = Dict(), derivative_free = nothing, kwargs...) -> FitComparison
 
 Fits several families of equations of state to the same `data` and compares them, see
@@ -358,7 +363,7 @@ function fit_families(
     parameters = Dict(),
     subset::Symbol = :test,
     loss = SquaredLoss(),
-    deviation = DeviationSpec(),
+    deviation = PropertyDeviations(),
     penalty::Real = 1.0e3,
     options = Dict(),
     derivative_free = nothing,

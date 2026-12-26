@@ -429,6 +429,13 @@ composition, or of the point when the source does not say): the groups are those
 named after its properties (`"Bubble pressure"`, `"Dew pressure"`, ...; see
 [`mixture_property`](@ref)), and `group_weights` takes those names.
 
+An activity coefficient or an activity is of one component, relative to its pure liquid; those relative to
+infinite dilution are left out. The coefficients of a component at infinite dilution (a mole fraction of zero)
+are a property of their own, `"Activity coefficient at infinite dilution"`, with its group, its weight in
+`group_weights` and its statistics: they are most of the activity coefficients of the archive, and would
+outweigh those at finite concentration in one group. A molality is converted with the molar masses of the
+compound database, and a point without a pressure takes 101.325 kPa.
+
 The mole fractions of two phases of a ternary are the points of a tie line: they are put together as
 [`tie_lines`](@ref) does, and a model of three or more components calculates each one with a flash
 between the two measured phases ([`tie_line_property`](@ref)).
@@ -518,10 +525,11 @@ function fit_data(
     mixture && check_mixture_columns(d)
     # The mole fractions of the components of a model of a mixture, in its order, and the
     # property of the model that each point measures (see `mixture_property`).
+    keys_ =
+        !mixture ? String[] :
+        component_keys === nothing ? component_keys_of(model) :
+        model_compound_keys(components::Vector{String}, component_keys)
     amounts, fitted, component_column, ties = if mixture
-        keys_ =
-            component_keys === nothing ? component_keys_of(model) :
-            model_compound_keys(components::Vector{String}, component_keys)
         described_amounts!(mixture_amounts(d, keys_), model),
         mixture_properties(d, model),
         property_components(d, keys_),
@@ -568,6 +576,7 @@ function fit_data(
         end
     end
     conditions = Dict{Symbol,Vector{Float64}}()
+    mixture && place_activities!(fitted, amounts, component_column, d, model, keys_, source)
     mixture && place_tie_lines!(fitted, conditions, d, model, amounts, ties)
     condition(name) = get!(conditions, name) do
         mixture && name === :component && return component_column
@@ -1423,7 +1432,7 @@ function model_conditions(g::FitGroup, model, range::UnitRange{Int})
 end
 
 """
-    fit_residuals(data, model; subset = :all, deviation = DeviationSpec()) -> Vector{Vector{Float64}}
+    fit_residuals(data, model; subset = :all, deviation = PropertyDeviations()) -> Vector{Vector{Float64}}
 
 The deviation of the values of `model` from the measured ones for each group of `data` (the
 order of `data.groups`), in the points of `subset`. `NaN` where the model gives no value.
@@ -1432,12 +1441,14 @@ function fit_residuals(
     data::FitData,
     model::AbstractModel;
     subset::Symbol = :all,
-    deviation::DeviationSpec = DeviationSpec(),
+    deviation = PropertyDeviations(),
 )
+    deviations = property_deviations(deviation)
     return map(data.groups) do g
         range = subset_range(g, subset)
         calc = group_calculated(g, model, range, Float64)
-        deviation!(Vector{Float64}(undef, length(range)), view(g.y, range), calc, deviation)
+        spec = deviation_of(deviations, g.property)
+        deviation!(Vector{Float64}(undef, length(range)), view(g.y, range), calc, spec)
     end
 end
 
@@ -1472,14 +1483,15 @@ function group_loss(
 end
 
 """
-    fit_loss(data, model; loss = SquaredLoss(), subset = :train, deviation = DeviationSpec(),
+    fit_loss(data, model; loss = SquaredLoss(), subset = :train, deviation = PropertyDeviations(),
              penalty = 1e3, T = Float64) -> T
 
 The loss of `model` on the points of `subset` of `data`: the sum over the groups of the loss of
 each group (its mean or its sum, see [`fit_data`](@ref)) times its multiplier (and, when `balance`
 has one number for each group, times that: the automatic balance of [`fit_parameters`](@ref)). A point where the
 model gives no value (a `NaN`) counts as a deviation of `penalty`, so that a search is pushed
-away from the parameters where the model is not defined, instead of stopping at a `NaN`. `T` is the
+away from the parameters where the model is not defined, instead of stopping at a `NaN`. `deviation` is
+one [`DeviationSpec`](@ref) or that of each property ([`PropertyDeviations`](@ref)). `T` is the
 element type of the values of the model: give the one of the parameters (a dual number) to
 differentiate the loss.
 """
@@ -1488,7 +1500,7 @@ function fit_loss(
     model::AbstractModel;
     loss::AbstractLoss = SquaredLoss(),
     subset::Symbol = :train,
-    deviation::DeviationSpec = DeviationSpec(),
+    deviation = PropertyDeviations(),
     penalty::Real = 1.0e3,
     T::Type = Float64,
     balance::AbstractVector{<:Real} = Float64[],
@@ -1496,6 +1508,7 @@ function fit_loss(
     npoints(data, subset) > 0 || throw(
         ArgumentError("there are no points in the subset $(repr(subset)) of the data"),
     )
+    deviations = property_deviations(deviation)
     total = zero(T)
     for (i, g) in enumerate(data.groups)
         total += group_loss(
@@ -1503,7 +1516,7 @@ function fit_loss(
             model,
             loss,
             subset_range(g, subset),
-            deviation,
+            deviation_of(deviations, g.property),
             penalty,
             data.mean,
             T,

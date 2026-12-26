@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning].
 
 ## [Unreleased]
 
+- Fits of mixtures use the activity coefficients, the activities and the excess heat capacities of the archive:
+  - The activity coefficients at infinite dilution are a property of their own, `"Activity coefficient at infinite dilution"`, with its own weight in `group_weights`. A pair without published parameters starts from them (`measured infinite dilution` in the plan).
+  - A molality becomes mole fractions with the molar masses of the compound database, and a point without a pressure takes 101.325 kPa. Values relative to infinite dilution are left out.
+- `deviation` of `fit_plan`, `fit_model`, `FitProblem`, `fit_loss`, `fit_residuals`, `fit_families` and `fit_departure` can be another for each property: `deviation = Dict("Bubble pressure" => :log)`, or `PropertyDeviations(...; default)`. The activity coefficients take `:log` by default and the others stay relative. `HuberLoss` works with any of them.
+- `point_loss(problem, property)` takes the property, and the field `deviation` of a `FitProblem` is a `PropertyDeviations`.
+- `table(...; mixture = true)` has the column `standard_state`: what an activity or an activity coefficient is relative to.
 - `plot_ternary(data; model = ...)` draws the measured tie lines of a ternary with the phase diagram of one or several models: the boundaries of the regions of two phases, some tie lines and the regions of three phases, in a panel for each temperature and pressure. A `ClapeyronModel` takes the diagram from `phase_diagram` of Clapeyron, and a function `model(T, p)` can give its own (`ternary_phases`). `plot_ternary(tie_lines(...))` draws the measurements alone.
 - The names of the lower corners of `plot_ternary` are no longer cut when they are long.
 - `tie_lines(source; filters...)` puts together the points of each measurement of two fluid phases in equilibrium, of two or three components: one row with the temperature, the pressure and the complete composition of both phases. The rows can be filtered and exported as a table, and `points(lines)` gives their points as a selection.
