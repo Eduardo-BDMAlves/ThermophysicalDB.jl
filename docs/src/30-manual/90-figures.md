@@ -249,6 +249,14 @@ ternary = plotdata(
 plot_ternary(ternary; style = :default)
 ```
 
+With a `model`, `plot_ternary` compares the measured tie lines of the system ([`tie_lines`](@ref)) with the phase diagram of the model, in a panel for each temperature and pressure. The thick lines are the boundaries of the regions of two phases, the thin ones some tie lines, and a filled triangle is a region of three phases. A [`ClapeyronModel`](@ref) calculates it with the `phase_diagram` of Clapeyron, and a function `model(T, p)` can return its own phases ([`ternary_phases`](@ref)):
+
+```julia
+names = ["water", "ethanol", "ethyl acetate"]
+models = ["PC-SAFT" => ClapeyronModel(PCSAFT, names), "UNIFAC" => ClapeyronModel(UNIFAC, names; puremodel = PR)]
+plot_ternary(db; component = names, exact = true, match = :all, model = models, at = [298.15, 313.15])
+```
+
 ## Your data next to the literature
 
 When the database has a [`Publication`](@ref) ([`set_publication!`](@ref)), every point of a database of kind `:user` is one group of its own in all the figures: "This work" (or the label you chose) in the legend, drawn last with the highlight colour and marker of the style, whatever `marker_by` is. `marker_by = :work` puts all the literature together as well, to compare one group with the other. The tutorial [Normal use for a researcher](@ref tutorial_own_data) shows it with two benches, two articles in preparation and the literature; `this_work = "paper-A"` says which points are the ones of one article.

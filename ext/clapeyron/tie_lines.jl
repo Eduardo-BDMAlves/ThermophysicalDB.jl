@@ -152,3 +152,40 @@ function estimate_tie_lines!(out, estimated, m::ClapeyronModel, args)
     end
     return out
 end
+
+# ---- the diagram of a ternary ----------------------------------------------------------------
+
+# The whole diagram at a temperature and a pressure is the `phase_diagram` of Clapeyron, with its phases refined by
+# the flash. Its regions are in the order of the components of the model.
+function ThermophysicalDB.ternary_phases(
+    m::ClapeyronModel,
+    T,
+    p,
+    compounds;
+    gas::Bool = true,
+)
+    place = indexin(compounds, ThermophysicalDB.component_keys_of(m))
+    length(m.components) == 3 && !any(isnothing, place) || throw(
+        ArgumentError(
+            "the diagram needs a model of the three components of the data; this one is of $(join(m.components, " + "))",
+        ),
+    )
+    diagram = try
+        Clapeyron.phase_diagram(
+            m.model,
+            p,
+            T;
+            equilibrium = gas ? :auto : :lle,
+            polish = Clapeyron.MichelsenTPFlash(; second_order = true),
+        )
+    catch err
+        numerical_failure(err) || rethrow()
+        @warn "the phase diagram of $(ThermophysicalDB.model_label(m)) at $T K and $p Pa was not found" exception =
+            err
+        return []
+    end
+    return [
+        (; compositions = [x[place] for x in f.compositions], states = f.states) for
+        f in diagram.facets
+    ]
+end

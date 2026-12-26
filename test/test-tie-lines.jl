@@ -316,3 +316,141 @@ end
     # the same tie line with the phases given in the other order
     @test all(X.tie_line_state(model, T, p, gas, liquid, 1) .≈ (y, x))
 end
+
+@testitem "The curves of a ternary diagram from its tie lines" begin
+    using Random: Xoshiro, shuffle
+    using ThermophysicalDB: DrawnTieLine, order_tie_lines, region_boundary, ternary_xy
+    using ThermophysicalDB: tie_line_distance, triangle_fractions, groups_within
+    at(x) = ternary_xy(x[2], x[3])
+    @test collect(triangle_fractions(at((0.2, 0.3, 0.5)))) ≈ [0.2, 0.3, 0.5]
+
+    # a region that starts at an edge and ends at a critical point, in no order and some turned
+    b(s) = 0.45 * s
+    half(s) = 0.45 * sqrt(1 - s^2)
+    phase(s, sign) =
+        ((1 - b(s)) / 2 + sign * half(s), b(s), (1 - b(s)) / 2 - sign * half(s))
+    steps = sin.(range(0, 0.98 * pi / 2; length = 80))
+    dome =
+        [DrawnTieLine(at(phase(s, 1)), at(phase(s, -1)), (:liquid, :liquid)) for s in steps]
+    rng = Xoshiro(1)
+    mixed = [rand(rng, Bool) ? reverse(l) : l for l in shuffle(rng, dome)]
+    region = only(order_tie_lines(mixed))
+    heights = [triangle_fractions(l.a)[2] for l in region]
+    @test length(region) == 80 && (issorted(heights) || issorted(heights; rev = true))
+    @test maximum(tie_line_distance.(region[1:(end-1)], region[2:end])) < 0.03
+    # one line that goes around the critical point, from the edge to the edge
+    line = only(region_boundary(region, []))
+    @test length(line) == 160
+    @test abs(triangle_fractions(line[1])[2]) < 1e-9 &&
+          abs(triangle_fractions(line[end])[2]) < 1e-9
+
+    # a region that ends on both edges is two lines, and other phases are another region
+    far = [
+        DrawnTieLine(
+            at((0.1, 0.9 - t, t)),
+            at((0.4, 0.6 - 0.6t, 0.6t)),
+            (:liquid, :vapour),
+        ) for t in range(0, 0.9; length = 60)
+    ]
+    regions = order_tie_lines(shuffle(rng, [mixed; far]))
+    @test sort(length.(regions)) == [60, 80]
+    open_ = regions[findfirst(r -> length(r) == 60, regions)]
+    @test length(region_boundary(open_, [])) == 2
+    # next to a region of three phases a short tie line is not a critical point
+    corner = [[region[end].a, region[end].b, at((0.1, 0.1, 0.8))]]
+    turned = [[region[1].a, region[1].b, at((0.1, 0.1, 0.8))]]
+    @test length(region_boundary(region, [corner; turned])) == 2
+    @test isempty(order_tie_lines(DrawnTieLine[]))
+
+    # close values are several groups, each within the tolerance of its middle
+    groups = groups_within(collect(0.0:0.4:4.0), 0.5)
+    @test length(groups) == 4 && reduce(vcat, groups) == 1:11
+end
+
+@testitem "The measured tie lines of a ternary with models" setup = [TieLineData] begin
+    using ThermophysicalDB: FigureSpec, plot_ternary, plotdata, ternary_xy
+    using .TieLineData: database, liquids, three_points
+    a, b = (0.9, 0.08, 0.02), (0.05, 0.15, 0.8)
+    db = database([
+        liquids(
+            [
+                three_points(300.0, 100.0, a, b)
+                three_points(300.2, 100.0, (0.8, 0.15, 0.05), (0.1, 0.2, 0.7))
+                three_points(320.0, 100.0, (0.7, 0.2, 0.1), (0.2, 0.2, 0.6))
+            ],
+        ),
+    ])
+    kinds(panel, kind) = [l for l in panel.layers if l.kind === kind]
+    thick(panel) = [l for l in kinds(panel, :lines) if l.width == 2.0]
+
+    lines = tie_lines(db)
+    alone = plot_ternary(lines; spec = true)
+    @test length(alone.panels) == 2 && all(p -> !p.frame && p.aspect_equal, alone.panels)
+    points_ = only(kinds(alone.panels[1], :scatter))
+    @test length(points_) == 4 && isempty(thick(alone.panels[1]))
+    @test (points_.x[1], points_.y[1]) == ternary_xy(a[2], a[3])
+    @test occursin("300.1 K", alone.panels[1].title) &&
+          occursin("100 kPa", alone.panels[1].title)
+
+    # a function gives the phases in SI; the second model has a region of three phases
+    calls = Tuple{Float64,Float64}[]
+    function two(T, p)
+        push!(calls, (T, p))
+        return [[[0.9 - t, 2t, 0.1 - t], [0.1 - t, 2t, 0.9 - t]] for t = 0:0.01:0.1]
+    end
+    three(T, p) = [[[0.8, 0.1, 0.1], [0.1, 0.8, 0.1], [0.1, 0.1, 0.8]]]
+    f = plot_ternary(
+        db;
+        model = ["two" => two, "three" => three],
+        tie_lines = 3,
+        spec = true,
+    )
+    @test length(f.panels) == 2 && f.panels[1].tag == "(a)"
+    @test calls[1][1] ≈ 300.1 && calls[1][2] ≈ 1.0e5
+    @test length(kinds(f.panels[1], :polygon)) == 1
+    curves = thick(f.panels[1])
+    @test [l.label for l in curves] == ["two", "", "three"]
+    @test curves[1].color != curves[3].color && length(curves[1]) == 11
+    model_lines(f) = count(l -> l.kind === :lines && l.alpha == 0.45, f.panels[1].layers)
+    @test model_lines(f) == 3
+    @test model_lines(plot_ternary(db; model = two, tie_lines = 0, spec = true)) == 0
+
+    # which temperatures, and what cannot be drawn
+    warm = plot_ternary(db; model = two, at = 320, spec = true)
+    @test only(warm.panels).title == "T = 320 K, p = 100 kPa"
+    @test length(plot_ternary(db; model = two, maxpanels = 1, spec = true).panels) == 1
+    @test length(
+        plot_ternary(db; model = two, temperature = (319, 321), spec = true).panels,
+    ) == 1
+    @test_throws "at 400" plot_ternary(lines; at = 400, spec = true)
+    @test_throws "no tie lines" plot_ternary(lines[1:0]; spec = true)
+    @test_throws "no keyword" plot_ternary(lines; color = :value, spec = true)
+    @test_throws "tie lines" plot_ternary(plotdata(points(db)); model = two, spec = true)
+end
+
+@testitem "The phase diagram of Clapeyron for a ternary" tags = [:clapeyron] setup =
+    [TieLineData] begin
+    using Clapeyron
+    using ThermophysicalDB: ternary_phases
+    using .TieLineData: KEYS
+    names = ["water", "ethanol", "hexane"]
+    model = UNIFAC(names; puremodel = PR)
+    T, p = 335.0, 101325.0
+    phases = ternary_phases(ClapeyronModel(model; molar_mass = :clapeyron), T, p, KEYS)
+    @test count(e -> length(e.compositions) == 3, phases) == 1
+    @test Set(reduce(vcat, [e.states for e in phases])) == Set([:liquid, :vapour])
+    # two liquids in equilibrium have the same activities
+    x, y = first(e for e in phases if e.states == [:liquid, :liquid]).compositions
+    @test x .* activity_coefficient(model, p, T, x) ≈
+          y .* activity_coefficient(model, p, T, y) rtol = 1e-4
+
+    # the order is that of the data, and without a gas there are only liquids
+    turned =
+        ClapeyronModel(UNIFAC, names[[3, 1, 2]]; puremodel = PR, molar_mass = :clapeyron)
+    liquids = ternary_phases(turned, T, p, KEYS; gas = false)
+    @test all(e -> e.states == [:liquid, :liquid], liquids)
+    water, hexane = extrema(first, reduce(vcat, [e.compositions for e in liquids]))
+    @test water < 0.05 && hexane > 0.95
+    @test all(e -> all(w -> sum(w) ≈ 1, e.compositions), liquids)
+    @test_throws "three components" ternary_phases(turned, T, p, [KEYS[1:2]; "other"])
+end

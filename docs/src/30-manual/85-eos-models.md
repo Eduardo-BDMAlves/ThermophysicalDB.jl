@@ -358,6 +358,15 @@ Where the model has no two phases, the fit uses an estimate, as it does for the 
 composition that would have the fugacities of the other measured phase. It is the measured one when the model
 has that equilibrium. [`group_report`](@ref) counts these points in `estimated`.
 
+[`plot_ternary`](@ref) compares the measured tie lines with the whole diagram of the models, before or
+after a fit: the boundaries of the regions of two phases, some tie lines and the regions of three phases, in a
+panel for each temperature and pressure. The diagram is that of `phase_diagram` of Clapeyron:
+
+```julia
+start = ClapeyronModel(PCSAFT, names)
+plot_ternary(lines; model = ["start" => start, "fit" => fit.model], at = [298.15, 313.15])
+```
+
 Four things to know:
 
 - The deviation of a fit is relative by default, so a mole fraction of 0.001 counts as much as one of 0.9, and

@@ -204,52 +204,34 @@ const SQRT3_2 = sqrt(3) / 2
 # lower left one, the second the lower right and the third the top).
 ternary_xy(b::Real, c::Real) = (b + c / 2, c * SQRT3_2)
 
-function figure_ternary(
-    data;
-    color::Symbol = :value,
-    components::Union{Nothing,AbstractString} = nothing,
-    grid::Integer = 5,
-    cunit = nothing,
-    kwargs...,
-)
-    opts, filters = split_options(kwargs)
-    d = prepare_data(data, unit_keywords(color => cunit); filters...)
-    o = resolve_options(; opts...)
-    names = column(d, :components)
-    system = if components === nothing
-        counts = Dict{String,Int}()
-        for n in names
-            counts[String(n)] = get(counts, String(n), 0) + 1
-        end
-        isempty(counts) && throw(ArgumentError("there are no points"))
-        first(sort!(collect(counts); by = last, rev = true))[1]
-    else
-        String(components)
+# The system that most of the points have.
+function most_frequent(names)
+    counts = Dict{String,Int}()
+    for n in names
+        counts[String(n)] = get(counts, String(n), 0) + 1
     end
-    rows = findall(==(system), [String(n) for n in names])
-    isempty(rows) && throw(ArgumentError("no point has the components $(repr(system))"))
-    parts = String.(strip.(split(system, '+')))
-    length(parts) == 3 || throw(
-        ArgumentError(
-            "a ternary diagram needs a system of 3 components; $(repr(system)) has $(length(parts)). Select one with `component = [...], exact = true`",
-        ),
-    )
-    sub = length(rows) == length(d) ? d : subset_data(d, rows_mask(rows, length(d)))
-    x1 = Float64.(column(sub, :x1))
-    x2 = Float64.(column(sub, :x2))
-    x3 = Float64.(column(sub, :x3))
-    # The third fraction that the data do not give is what is left.
-    for i in eachindex(x3)
-        isfinite(x3[i]) || (x3[i] = 1 - x1[i] - x2[i])
-    end
-    keep =
-        findall(i -> isfinite(x1[i]) && isfinite(x2[i]) && isfinite(x3[i]), eachindex(x1))
-    isempty(keep) && throw(ArgumentError("the points have no compositions"))
-    xy = [ternary_xy(x2[i], x3[i]) for i in keep]
-    xs = first.(xy)
-    ys = last.(xy)
+    return first(sort!(collect(counts); by = last, rev = true))[1]
+end
 
+# How the panel of a triangle is, with room at the sides for the names of the lower corners.
+function triangle_panel(parts::Vector{String})
+    side = triangle_side(parts)
+    return (;
+        aspect_equal = true,
+        frame = false,
+        limits = (-side, 1 + side, -0.12, SQRT3_2 + 0.12),
+    )
+end
+
+# Half of the width of a name, about, in units of the side of the triangle.
+name_half_width(name::AbstractString) = 0.014 * length(name)
+# The room at each side: a very long name goes toward the middle instead of making the triangle small.
+triangle_side(parts) = clamp(0.03 + maximum(name_half_width, parts[1:2]), 0.12, 0.25)
+
+# The triangle: the lines of constant fraction, the border, the numbers along the edges and the names.
+function triangle_layers(parts::Vector{String}, grid::Integer, o)
     fg = o.style.foreground
+    side = triangle_side(parts)
     layers = Layer[]
     n = max(Int(grid), 1)
     for k = 1:(n-1)
@@ -309,12 +291,89 @@ function figure_ternary(
         layers,
         Layer(;
             kind = :text,
-            x = [-0.02, 1.02, 0.5],
+            x = [
+                max(-0.02, name_half_width(parts[1]) - side),
+                min(1.02, 1 + side - name_half_width(parts[2])),
+                0.5,
+            ],
             y = [-0.07, -0.07, SQRT3_2 + 0.06],
             text = parts,
             size = o.style.fontsize,
         ),
     )
+    return layers
+end
+
+function figure_ternary(data; model = nothing, kwargs...)
+    data isa TieLines && return figure_ternary_phases(data; model, kwargs...)
+    model === nothing && return figure_ternary_points(data; kwargs...)
+    data isa Union{PlotData,PointTable} && throw(
+        ArgumentError(
+            "a `model` is compared with tie lines: give the selection of the database, or `tie_lines(selection)`",
+        ),
+    )
+    figure, filters = split_ternary_keywords(kwargs)
+    return figure_ternary_phases(tie_lines(data; filters...); model, figure...)
+end
+
+# The keywords of the figure of the tie lines and the ones that filter the selection.
+const TERNARY_KEYS = (
+    :labels,
+    :at,
+    :tol,
+    :ptol,
+    :tie_lines,
+    :components,
+    :grid,
+    :maxpanels,
+    :ncols,
+    :panel_labels,
+    OPTION_KEYS...,
+)
+function split_ternary_keywords(kwargs)
+    mine(pair) = first(pair) in TERNARY_KEYS
+    return (; filter(mine, collect(pairs(kwargs)))...),
+    (; filter(!mine, collect(pairs(kwargs)))...)
+end
+
+function figure_ternary_points(
+    data;
+    color::Symbol = :value,
+    components::Union{Nothing,AbstractString} = nothing,
+    grid::Integer = 5,
+    cunit = nothing,
+    kwargs...,
+)
+    opts, filters = split_options(kwargs)
+    d = prepare_data(data, unit_keywords(color => cunit); filters...)
+    o = resolve_options(; opts...)
+    names = column(d, :components)
+    isempty(names) && throw(ArgumentError("there are no points"))
+    system = components === nothing ? most_frequent(names) : String(components)
+    rows = findall(==(system), [String(n) for n in names])
+    isempty(rows) && throw(ArgumentError("no point has the components $(repr(system))"))
+    parts = String.(strip.(split(system, '+')))
+    length(parts) == 3 || throw(
+        ArgumentError(
+            "a ternary diagram needs a system of 3 components; $(repr(system)) has $(length(parts)). Select one with `component = [...], exact = true`",
+        ),
+    )
+    sub = length(rows) == length(d) ? d : subset_data(d, rows_mask(rows, length(d)))
+    x1 = Float64.(column(sub, :x1))
+    x2 = Float64.(column(sub, :x2))
+    x3 = Float64.(column(sub, :x3))
+    # The third fraction that the data do not give is what is left.
+    for i in eachindex(x3)
+        isfinite(x3[i]) || (x3[i] = 1 - x1[i] - x2[i])
+    end
+    keep =
+        findall(i -> isfinite(x1[i]) && isfinite(x2[i]) && isfinite(x3[i]), eachindex(x1))
+    isempty(keep) && throw(ArgumentError("the points have no compositions"))
+    xy = [ternary_xy(x2[i], x3[i]) for i in keep]
+    xs = first.(xy)
+    ys = last.(xy)
+
+    layers = triangle_layers(parts, grid, o)
 
     cs = variable_values(sub, color)[keep]
     finite = [v for v in cs if isfinite(v)]
@@ -335,9 +394,7 @@ function figure_ternary(
         ),
         colormap = o.style.colormap,
         colorrange = Float64.(limits),
-        aspect_equal = true,
-        frame = false,
-        limits = (-0.12, 1.12, -0.12, SQRT3_2 + 0.12),
+        triangle_panel(parts)...,
     )
     return FigureSpec(; panels = [panel], style = o.style, size = (640, 560))
 end

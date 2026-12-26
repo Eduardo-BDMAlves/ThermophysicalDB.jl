@@ -236,6 +236,7 @@ plot_reference_scores
 plot_subset_scores
 plot_excess
 plot_ternary
+ternary_phases
 plot_history
 plot_years
 EquilibriumPoints

@@ -255,7 +255,11 @@ legend_width(spec::T.FigureSpec) = clamp(T.LEGEND_PIXELS / spec.size[1], 0.2, 0.
 @recipe function f(spec::T.FigureSpec)
     style = spec.style
     entries = legend_entries(spec)
-    shared = length(entries) > MAX_INNER_LEGEND && any(p -> p.legend, spec.panels)
+    # a triangle fills its panel, so its legend goes outside
+    triangles = any(p -> !p.frame && p.colorbar === nothing, spec.panels)
+    shared =
+        (length(entries) > MAX_INNER_LEGEND || (triangles && !isempty(entries))) &&
+        any(p -> p.legend, spec.panels)
     nr, nc = spec.nrows, spec.ncols
     # With a shared legend the grid has one more column; panel i is at (row, column) of the old one.
     slot(i) = shared ? ((i - 1) ÷ nc) * (nc + 1) + (i - 1) % nc + 1 : i

@@ -168,6 +168,7 @@ include("plots/quality.jl")
 include("fit/region.jl")
 include("fit/data.jl")
 include("fit/tie_lines.jl")
+include("plots/phase_diagram.jl")
 include("fit/critical.jl")
 include("fit/history.jl")
 include("fit/control.jl")
@@ -436,6 +437,7 @@ export AbstractLoss,
     plot_excess!,
     plot_ternary,
     plot_ternary!,
+    ternary_phases,
     plot_history,
     plot_years,
     plot_years!,

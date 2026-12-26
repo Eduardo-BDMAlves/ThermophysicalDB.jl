@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning].
 
 ## [Unreleased]
 
+- `plot_ternary(data; model = ...)` draws the measured tie lines of a ternary with the phase diagram of one or several models: the boundaries of the regions of two phases, some tie lines and the regions of three phases, in a panel for each temperature and pressure. A `ClapeyronModel` takes the diagram from `phase_diagram` of Clapeyron, and a function `model(T, p)` can give its own (`ternary_phases`). `plot_ternary(tie_lines(...))` draws the measurements alone.
+- The names of the lower corners of `plot_ternary` are no longer cut when they are long.
 - `tie_lines(source; filters...)` puts together the points of each measurement of two fluid phases in equilibrium, of two or three components: one row with the temperature, the pressure and the complete composition of both phases. The rows can be filtered and exported as a table, and `points(lines)` gives their points as a selection.
 - Fits of mixtures of three or more components use the composition of the phases of ternaries (liquid + liquid and liquid + gas), about 31,000 measurements of the archive that were left out. The model calculates its tie line with the flash of Clapeyron (`MichelsenTPFlash`) between the two measured phases, and where it has no two phases the fit takes an estimate from the fugacities at the measured state.
 - `table(...; mixture = true)` has the columns `experiment`, `given1`, `given2`, `given3` and `given_kind`, and does not warn about the points that give a part of a composition.
