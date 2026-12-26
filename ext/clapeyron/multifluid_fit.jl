@@ -107,7 +107,7 @@ function ThermophysicalDB.fit_multifluid(
     penalty::Real = 10.0,
     ridge::Real = 1.0e-3,
     structure::Symbol = :gerg2008_generalized,
-    maxiters::Integer = 30,
+    maxiters::Union{Nothing,Integer} = nothing,
     data_options::NamedTuple = (;),
     fit_options::NamedTuple = (;),
     reducing_options::NamedTuple = (;),
@@ -133,7 +133,12 @@ function ThermophysicalDB.fit_multifluid(
         properties isa AbstractString ? [String(properties)] : collect(String, properties)
     data_settings = merge((; split, split_by, seed), data_options)
     problem_settings = (; loss, penalty)
-    departure_settings = merge((; loss, penalty, ridge, structure, maxiters), fit_options)
+    # without `maxiters` each stage has its own limit
+    departure_settings = merge(
+        (; loss, penalty, ridge, structure, maxiters = something(maxiters, 30)),
+        fit_options,
+    )
+    maxiters === nothing || (reducing_options = merge((; maxiters), reducing_options))
     selected = Set(fitted_pair_indices(spec, pairs))
     current = spec
     rows = NamedTuple{

@@ -69,7 +69,10 @@ one of a mole fraction in a phase; `""` for the whole system), `property_compoun
 as in `compound1..3`; `""` for the whole system, or when the name matches none of the
 compounds of the system) and `phases` (the phases that
 coexist in the system of the point, as the source lists them, joined by `"; "`, such as
-`"Gas; Crystal"` for the frost point of a gas mixture; `""` when it does not say).
+`"Gas; Crystal"` for the frost point of a gas mixture; `""` when it does not say), `experiment` (a
+number that the points of one experiment of a database share) and `given1`, `given2`, `given3` with
+`given_kind` (the amounts and their scale as the source gives them, also when `composition` converts
+`x1..x3`).
 
 With `quantities = Unitful` (or the module of another units package that has an extension,
 such as DynamicQuantities) the columns `temperature`, `pressure`, `value`, `unc` and
@@ -318,7 +321,7 @@ function table(
             fetch_molar_mass,
             strict,
         )
-        warn_unconverted(converted)
+        warn_unconverted(converted; partial = mixture)
         columns = merge(
             columns,
             (;
@@ -387,15 +390,22 @@ function mixture_columns(ds::Dataset, rows::AbstractVector{<:Integer})
     property_component = Vector{String}(undef, n)
     property_compound = Vector{String}(undef, n)
     phases = Vector{String}(undef, n)
+    experiment = Vector{Int}(undef, n)
+    given = ntuple(_ -> Vector{Float64}(undef, n), MAX_COMPONENTS)
+    given_kind = Vector{String}(undef, n)
+    kinds = Dict{Int,String}()
     for (i, r) in enumerate(rows)
         e = m.experiment[r]
         phases[i] = system_phases[e]
+        experiment[i] = e
+        given_kind[i] = get!(() -> kind_label(ds, e), kinds, Int(e))
         nc = Int(ex.ncomp[e])
         for j = 1:MAX_COMPONENTS
             inside = j <= nc && ex.components[j][e] != NO_ID
             compound[j][i] =
                 inside ? compound_identity(ds.compounds, ex.components[j][e]) : ""
             xphase[j][i] = inside ? phase_of[j][e] : ""
+            given[j][i] = m.composition[j][r]
         end
         property_component[i] = component_of[r]
         property_compound[i] = named_compound(ds, e, component_of[r])
@@ -410,6 +420,11 @@ function mixture_columns(ds::Dataset, rows::AbstractVector{<:Integer})
         property_component,
         property_compound,
         phases,
+        experiment,
+        given1 = given[1],
+        given2 = given[2],
+        given3 = given[3],
+        given_kind,
     )
 end
 

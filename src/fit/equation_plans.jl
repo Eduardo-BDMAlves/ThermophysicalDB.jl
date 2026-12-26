@@ -181,7 +181,10 @@ function Base.show(io::IO, ::MIME"text/plain", plan::MultifluidPlan)
             "every departure function together (with $(plan.wider) points of mixtures of more components)",
         )
     println(io, "  stages: ", join(stages, "; "))
-    return print(io, "  a stage that does not lower the loss of a pair is not kept")
+    return print(
+        io,
+        "  every stage is kept, and the log gives the loss before and after each one",
+    )
 end
 
 Base.show(io::IO, plan::MultifluidPlan) = print(

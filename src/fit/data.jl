@@ -429,6 +429,10 @@ composition, or of the point when the source does not say): the groups are those
 named after its properties (`"Bubble pressure"`, `"Dew pressure"`, ...; see
 [`mixture_property`](@ref)), and `group_weights` takes those names.
 
+The mole fractions of two phases of a ternary are the points of a tie line: they are put together as
+[`tie_lines`](@ref) does, and a model of three or more components calculates each one with a flash
+between the two measured phases ([`tie_line_property`](@ref)).
+
 # Outliers and weights of the points
 
 A fit takes the points as they are, and a measurement that is far from all the others (a wrong
@@ -514,15 +518,16 @@ function fit_data(
     mixture && check_mixture_columns(d)
     # The mole fractions of the components of a model of a mixture, in its order, and the
     # property of the model that each point measures (see `mixture_property`).
-    amounts, fitted, component_column = if mixture
+    amounts, fitted, component_column, ties = if mixture
         keys_ =
             component_keys === nothing ? component_keys_of(model) :
             model_compound_keys(components::Vector{String}, component_keys)
         described_amounts!(mixture_amounts(d, keys_), model),
         mixture_properties(d, model),
-        property_components(d, keys_)
+        property_components(d, keys_),
+        fitted_tie_lines(d, model, keys_)
     else
-        nothing, nothing, nothing
+        nothing, nothing, nothing, nothing
     end
     density_column =
         states === false ? nothing : state_density(d, Float64(state_molar_mass(model)))
@@ -563,6 +568,7 @@ function fit_data(
         end
     end
     conditions = Dict{Symbol,Vector{Float64}}()
+    mixture && place_tie_lines!(fitted, conditions, d, model, amounts, ties)
     condition(name) = get!(conditions, name) do
         mixture && name === :component && return component_column
         amounts !== nothing && is_composition_arg(name) ?
@@ -624,7 +630,9 @@ function fit_data(
     isempty(entries) && throw(ArgumentError("there are no points to fit"))
     # the groups whose values come from the states that other groups solve go after them
     sort!(entries; by = e -> group_rank(model, e[1]), alg = Base.Sort.MergeSort)
-    link = mixture ? equilibrium_links(d, entries, reference_of) : nothing
+    link =
+        mixture ? link_tie_lines!(equilibrium_links(d, entries, reference_of), ties) :
+        nothing
     shares = if split === nothing
         (1.0, 0.0, 0.0)
     else
@@ -989,7 +997,8 @@ The InChIKey of the compound `name` (a name, a CAS number, an InChIKey, ... as
 [`lookup_compounds`](@ref) takes it), from the compound database of the package
 ([`compound_database`](@ref)), and from PubChem with `online = true` when the database does not
 have it. [`fit_data`](@ref) uses it to find the components of a model of a mixture in the
-systems of the data. A text that is already an InChIKey is returned as it is.
+systems of the data. A text that is already an InChIKey is returned as it is. Of several compounds with
+that name, it is the one that has it as its main name or, if none does, as its IUPAC name.
 """
 function component_inchikey(
     name::AbstractString;
@@ -1000,7 +1009,9 @@ function component_inchikey(
     db = database === nothing ? compound_database() : database
     found = lookup_compounds(db, name; online, choose = :all)
     exact = findall(k -> k ∉ (:contains, :similar), found.match)
-    keys_ = unique(filter(!isempty, found.inchikey[exact]))
+    keys_ = values_by_main_name(db, found, exact, name) do rows
+        unique(filter(!isempty, found.inchikey[rows]))
+    end
     isempty(keys_) && throw(
         ArgumentError(
             "no compound with an InChIKey is called $(repr(name)) in the compound database" *
@@ -1015,6 +1026,26 @@ function component_inchikey(
         ),
     )
     return keys_[1]
+end
+
+# The different values that `values_of(rows)` gives for the records `rows` of `found`, all with the name `name`. When they
+# are several, it is the one of the records with `name` as their main name, or else as their IUPAC name, if those have
+# only one: PubChem lists "methanol" among the names of 1,4-benzodioxane-2-methanol too.
+function values_by_main_name(
+    values_of::F,
+    db::CompoundDB,
+    found,
+    rows,
+    name::AbstractString,
+) where {F}
+    values_ = values_of(rows)
+    length(values_) > 1 || return values_
+    wanted = normalize_name(name)
+    for main in (i -> found.name[i], i -> db.iupac[found.id[i]])
+        same = values_of(filter(i -> normalize_name(main(i)) == wanted, rows))
+        length(same) == 1 && return same
+    end
+    return values_
 end
 
 # The identities of the components of a model, as `table(...; mixture = true)` writes them.

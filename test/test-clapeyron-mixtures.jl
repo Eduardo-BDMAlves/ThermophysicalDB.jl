@@ -790,14 +790,7 @@ end
     # and the derivatives come from the volumes of the solved phases
     T, p = 375.5, 40.3e6
     flash(k) = begin
-        state = X.flash_state(
-            X.mixture_model(problem.build, [k]).model,
-            T,
-            p,
-            1,
-            :liquid,
-            0.0256,
-        )
+        state = X.flash_state(X.mixture_model(problem.build, [k]).model, T, p, 1, 0.0256)
         state === nothing ? [NaN, NaN] : [state[1][1], state[2][1]]
     end
     # the solver stops with an error of up to 1e-10 in the mole fractions, and a small step of the
@@ -958,17 +951,24 @@ end
     # one phase only: a gas at low pressure has no flash
     @test isnan(evaluate(m, "Equilibrium mole fraction", 300.0, 1.0e5, 1; phase = "Gas"))
 
-    # Newton's method from a measured value of either phase, and the flash of Clapeyron without one
-    for (phase, k, guess) in
-        ((:liquid, 1, 0.88), (:vapour, 2, 1.05 * y[2]), (:liquid, 1, NaN))
-        liquid, vapor = X.flash_state(raw, T, p, k, phase, guess)
+    # the flash of Clapeyron from a measured value of either phase, and without one
+    for (k, guess) in ((1, 0.88), (2, 1.05 * y[2]), (1, NaN))
+        liquid, vapor = X.flash_state(raw, T, p, k, guess)
         @test liquid ≈ x rtol = 1e-6
         @test vapor ≈ y rtol = 1e-6
-        @test maximum(abs, X.flash_residual(raw, [liquid[1], vapor[1]], T, p)) < 1e-8
+        φl = X.fugacity_coefficients(raw, T, p, liquid, false)
+        φv = X.fugacity_coefficients(raw, T, p, vapor, true)
+        @test liquid .* φl ≈ vapor .* φv rtol = 1e-7
     end
-    @test X.flash_start(raw, T, p, 1, :liquid, 1.5) === nothing
-    @test X.flash_start(raw, T, p, 3, :liquid, 0.5) === nothing
-    @test X.two_phases([0.3, 0.3]) === nothing
+    @test X.measured_feed(1, 1.5) === nothing && X.measured_feed(3, 0.5) === nothing
+    @test X.measured_feed(2, 0.25) == [0.75, 0.25]
+    # a feed of one phase is not one of the two phases of the mixture
+    @test X.flash_state(raw, 300.0, 1.0e5, 1, 0.5) === nothing
+    # a measured value far from the phases of the model: the feeds move until they are between them
+    ethanol = PR(["carbon dioxide", "ethanol"])
+    liquid, vapor = X.flash_state(ethanol, 303.2, 5.94e6, 1, 0.589)
+    @test liquid[1] ≈ 0.846659 atol = 1e-5
+    @test vapor[1] ≈ 0.996223 atol = 1e-5
 
     # which property a "Mole fraction" of the archive is
     named(known, own, has_T, has_p) =

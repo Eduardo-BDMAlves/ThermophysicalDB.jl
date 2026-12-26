@@ -182,7 +182,7 @@ end
                    "Mass density"], pairs = all, reducing = :auto, departure = true,
                    joint = true, estimate = :linear, min_points = 20, split = (0.5, 0.25, 0.25),
                    split_by = :stratified, seed = 1, loss = HuberLoss(1.0), penalty = 10.0,
-                   ridge = 1e-3, structure = :gerg2008_generalized, maxiters = 30,
+                   ridge = 1e-3, structure = :gerg2008_generalized, maxiters = nothing,
                    data_options = (;), fit_options = (;), reducing_options = (;),
                    component_keys = nothing, log = nothing,
                    verbose = false) -> MultifluidFit
@@ -194,7 +194,7 @@ database or a selection of it) of `properties`, pair by pair and then together:
    in two stages as in [the tutorial](@ref tutorial_multifluid_fit) (``\\beta_T`` and
    ``\\gamma_T`` to the phase equilibria, then the four parameters to all the data) by
    [`fit_pairs`](@ref); then, with `departure = true`, its departure function by
-   [`fit_departure`](@ref) (`structure`, `ridge`, `maxiters`). `reducing = :auto` fits the
+   [`fit_departure`](@ref) (`structure`, `ridge`). `reducing = :auto` fits the
    reducing functions of the pairs that have none (the pairs of a fluid that is new to the base
    model) and keeps those of the others; an optimizer of [`fit_parameters`](@ref) (`:robust`,
    `NLopt.LN_BOBYQA()`) fits them in every pair, and `nothing` in none.
@@ -210,7 +210,9 @@ are made by [`fit_data`](@ref) with `split`, `split_by`, `seed` and the keywords
 `fit_options` are keywords of [`fit_parameters`](@ref) for every stage, so that the balance of the
 properties and the stopping rules are the same in all of them (`(; balance = :auto, keep_best =
 :validation, patience = 20)`), and `reducing_options` those of [`fit_pairs`](@ref) alone (`grid`,
-`polish`, `maxiters`, the options of the solver), which win over `fit_options`.
+`polish`, `maxiters`, the options of the solver), which win over `fit_options`. `maxiters` limits the
+iterations of every stage; without it each one has its own limit (30 for a departure function, that
+of [`fit_parameters`](@ref) for the reducing functions).
 
 The result is always that of the fit, also when its loss is higher than that of the start: the `losses`
 of the [`MultifluidFit`](@ref) have both, and `spec` is still the model before the fit. [`fit_model`](@ref)

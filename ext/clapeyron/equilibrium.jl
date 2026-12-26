@@ -25,7 +25,7 @@ end
 struct FlashComposition <: Function end
 
 (::FlashComposition)(model, T, p, k; phase = :liquid, guess::Real = NaN) =
-    flash_fraction(flash_state(model, T, p, k, phase, guess), k, phase)
+    flash_fraction(flash_state(model, T, p, k, guess), k, phase)
 
 function component_fraction(w, k)
     j = Int(k)
@@ -63,6 +63,14 @@ function register_composition_properties!()
         phased = true,
         unit = "1",
     )
+    register_property!(
+        MIXTURE,
+        TIE_LINE_PROPERTY,
+        TieLineComposition();
+        args = (:temperature, :pressure, :component, :gas, :tie_line),
+        phased = false,
+        unit = "1",
+    )
     return nothing
 end
 
@@ -73,7 +81,7 @@ const MIXTURE_SATURATION_ARGS = Dict{Any,Tuple{Symbol,Symbol}}(
     dew_temperature => (:pressure, :composition),
 )
 
-is_composition(f) = f isa Union{PhaseComposition,FlashComposition}
+is_composition(f) = f isa Union{PhaseComposition,FlashComposition,TieLineComposition}
 
 # The mole fraction of a component in a phase (the property "Mole fraction" of the archive) is the
 # composition of the other phase of a bubble or a dew point when the point gives the composition of
@@ -189,7 +197,7 @@ function composition_evaluate!(
         state = states === nothing ? nothing : get(states, key, nothing)
         if state === nothing
             start = guess === nothing ? NaN : Float64(guess[i])
-            state = flash_state(m.model, T, p, k, phase, start)
+            state = flash_state(m.model, T, p, k, start)
             state === nothing || states === nothing || (states[key] = state)
         end
         value = flash_fraction(state, k, phase)
@@ -199,155 +207,54 @@ function composition_evaluate!(
 end
 
 # ---- the flash of a binary mixture ----------------------------------------------------------
-# The two phases of a binary mixture at `(T, p)`: u = (x₁, y₁), the mole fractions of the first
-# component in the liquid and in the vapor, solve the equal fugacities of both components. Newton's
-# method starts from the measured mole fraction `guess` of the component `k` in `phase`, with the
-# other phase from the fugacity coefficients of the measured one; without it (or when it does not
-# converge), the flash of Clapeyron from the equimolar feed. Two phases of the same composition are
-# one phase, and the point has no value. A model of dual numbers (a fit with a gradient) is solved
-# with its values, and one step of Newton with the dual model gives the derivatives (the implicit
-# function theorem).
-const FLASH_ITERATIONS = 30
-const FLASH_TOLERANCE = 1.0e-10
-const SAME_PHASE = 1.0e-6
+# The two phases of a binary mixture at `(T, p)`, `(liquid, vapor)`, or `nothing`. They do not depend on the feed, as long
+# as it is between them. The flash of Clapeyron starts with the measured composition as the feed (the mole fraction
+# `guess` of the component `k`) and, without it or when that finds no two phases, with the equimolar mixture. Where a feed
+# is one phase, Clapeyron also gives the composition of the phase that would appear, and the next feed is halfway to it.
+const FLASH_FEEDS = 10
+# The successive substitutions before the second-order stage of the flash: the default of Clapeyron, which is enough for
+# most states and the fastest, and then few of them, since near a critical point they converge to a single phase.
+const FLASH_SUBSTITUTIONS = ((; ss_iters = 21, nacc = 5), (; ss_iters = 5, nacc = 0))
 
-function flash_residual(model, u, T, p)
-    x = [u[1], 1 - u[1]]
-    y = [u[2], 1 - u[2]]
-    φl = Clapeyron.fugacity_coefficient(model, p, T, x; phase = :liquid, threaded = false)
-    φv = Clapeyron.fugacity_coefficient(model, p, T, y; phase = :vapour, threaded = false)
-    return log.(x .* φl) .- log.(y .* φv)
-end
-
-function flash_state(model, T, p, k, phase, guess)
+function flash_state(model, T, p, k, guess)
     primal = Clapeyron.Solvers.primalval(model)
-    u = flash_start(primal, Float64(T), Float64(p), k, phase, guess)
-    solved = u === nothing ? nothing : flash_newton(primal, u, Float64(T), Float64(p))
-    solved === nothing && (solved = clapeyron_flash(primal, Float64(T), Float64(p)))
-    solved === nothing && return nothing
-    if primal !== model
-        solved = flash_derivatives(model, primal, solved, Float64(T), Float64(p))
-        solved === nothing && return nothing
-    end
-    x1, y1 = solved
-    return ([x1, 1 - x1], [y1, 1 - y1])
-end
-
-# The derivatives of a solved flash in the parameters of a dual model, by the implicit function
-# theorem on the state of both phases: the mole fractions and the logarithms of the molar volumes,
-# with equal chemical potentials and the pressure of the point in each phase. The volumes are those
-# of the stable root at each composition, so no root of a given phase is searched for: at high
-# pressure the phase rich in carbon dioxide of carbon dioxide + water is dense, and a root of the
-# vapour does not exist there. A step that is not finite leaves the point without a value.
-function flash_derivatives(model, primal, u, T, p)
-    v = try
-        x = [u[1], 1 - u[1]]
-        y = [u[2], 1 - u[2]]
-        vl = Clapeyron.volume(primal, p, T, x; threaded = false)
-        vv = Clapeyron.volume(primal, p, T, y; threaded = false)
-        [u[1], u[2], log(vl), log(vv)]
-    catch err
-        numerical_failure(err) || rethrow()
-        return nothing
-    end
-    all(isfinite, v) || return nothing
-    J = ForwardDiff.jacobian(w -> flash_volume_residual(primal, w, T, p), v)
-    all(isfinite, J) || return nothing
-    F = flash_volume_residual(model, v, T, p)
-    step = try
-        J \ F
-    catch err
-        err isa SingularException || rethrow()
-        return nothing
-    end
-    all(isfinite, step) || return nothing
-    return [v[1] - step[1], v[2] - step[2]]
-end
-
-function flash_volume_residual(model, w, T, p)
-    x = (w[1], 1 - w[1])
-    y = (w[2], 1 - w[2])
-    vl, vv = exp(w[3]), exp(w[4])
-    RT = Clapeyron.R̄ * T
-    μl = Clapeyron.VT_chemical_potential(model, vl, T, collect(x))
-    μv = Clapeyron.VT_chemical_potential(model, vv, T, collect(y))
-    return [
-        (μl[1] - μv[1]) / RT,
-        (μl[2] - μv[2]) / RT,
-        Clapeyron.pressure(model, vl, T, collect(x)) / p - 1,
-        Clapeyron.pressure(model, vv, T, collect(y)) / p - 1,
-    ]
-end
-
-function flash_start(model, T, p, k, phase, guess)
-    j = Int(k)
-    (isfinite(guess) && 0 < guess < 1 && j in (1, 2)) || return nothing
-    first_fraction = j == 1 ? guess : 1 - guess
-    known = [first_fraction, 1 - first_fraction]
-    other = copy(known)
-    try
-        φk = Clapeyron.fugacity_coefficient(model, p, T, known; phase, threaded = false)
-        other_phase = phase === :liquid ? :vapour : :liquid
-        for _ = 1:5
-            φo = Clapeyron.fugacity_coefficient(
-                model,
-                p,
-                T,
-                other;
-                phase = other_phase,
-                threaded = false,
-            )
-            other .= known .* φk ./ φo
-            other ./= sum(other)
-        end
-    catch err
-        numerical_failure(err) || rethrow()
-        return nothing
-    end
-    all(isfinite, other) || return nothing
-    return phase === :liquid ? [known[1], other[1]] : [other[1], known[1]]
-end
-
-function flash_newton(model, u, T, p)
-    u = copy(u)
-    for _ = 1:FLASH_ITERATIONS
-        F, J = try
-            flash_residual(model, u, T, p),
-            ForwardDiff.jacobian(v -> flash_residual(model, v, T, p), u)
-        catch err
-            numerical_failure(err) || rethrow()
-            return nothing
-        end
-        all(isfinite, F) || return nothing
-        maximum(abs, F) <= FLASH_TOLERANCE && return two_phases(u)
-        step = try
-            J \ F
-        catch err
-            err isa SingularException || rethrow()
-            return nothing
-        end
-        # keep the mole fractions inside (0, 1)
-        λ = 1.0
-        while any(v -> !(0 < v < 1), u .- λ .* step) && λ > 1.0e-4
-            λ /= 2
-        end
-        u .-= λ .* step
+    for substitutions in FLASH_SUBSTITUTIONS, feed in (measured_feed(k, guess), [0.5, 0.5])
+        feed === nothing && continue
+        found = search_two_phases(primal, T, p, feed, substitutions)
+        found === nothing && continue
+        z, result = found
+        first_try = substitutions === first(FLASH_SUBSTITUTIONS)
+        primal === model && first_try && return two_phases(result)
+        # once more from the solution: with the parameters of the fit, for their derivatives, and to converge fully
+        method = Clapeyron.MichelsenTPFlash(;
+            equilibrium = result.data.vapour_idx == -1 ? :lle : :vle,
+            flash_result = result,
+            second_order = true,
+        )
+        state = two_phases(clapeyron_flash(model, T, p, z, method))
+        state === nothing || return state
     end
     return nothing
 end
 
-two_phases(u) = abs(u[1] - u[2]) > SAME_PHASE ? u : nothing
-
-function clapeyron_flash(model, T, p)
-    result = try
-        Clapeyron.tp_flash2(model, p, T, [0.5, 0.5], Clapeyron.MichelsenTPFlash())
-    catch err
-        numerical_failure(err) || rethrow()
-        return nothing
+# The first feed from `z` on that has two phases, with its flash.
+function search_two_phases(model, T, p, z, substitutions)
+    method = Clapeyron.MichelsenTPFlash(; second_order = true, substitutions...)
+    for _ = 1:FLASH_FEEDS
+        result = clapeyron_flash(model, T, p, z, method)
+        result === nothing && return nothing
+        two_phases(result) === nothing || return z, result
+        a, b = result.compositions
+        all(isfinite, a) && all(isfinite, b) || return nothing
+        # no other phase would appear
+        maximum(abs, a .- b) > SAME_PHASE || return nothing
+        z = (a .+ b) ./ 2
     end
-    length(result.compositions) == 2 || return nothing
-    liquid = argmin(result.volumes)
-    x = result.compositions[liquid]
-    y = result.compositions[3-liquid]
-    return two_phases([x[1], y[1]])
+    return nothing
+end
+
+function measured_feed(k, guess)
+    j = Int(k)
+    (isfinite(guess) && 0 < guess < 1 && j in (1, 2)) || return nothing
+    return j == 1 ? [guess, 1 - guess] : [1 - guess, guess]
 end

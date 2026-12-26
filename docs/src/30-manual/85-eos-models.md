@@ -332,6 +332,44 @@ with the phase in which the source gives the composition: the liquid makes it a 
 and the vapor a dew point ([`mixture_property`](@ref)), and the groups of the data are named
 after the property of the model.
 
+### [Tie lines of ternaries](@id tie_lines_fit)
+
+ThermoML stores every mole fraction as a point of its own, so one measurement of two phases of a
+ternary is usually three points, none of which has the whole composition of a phase.
+[`tie_lines`](@ref) puts them together: one row for each measurement, with the temperature, the
+pressure and the complete composition of the two phases (liquid + gas or liquid + liquid). The rows
+are what the articles report, and nothing is interpolated between them. They can be filtered and
+exported as a table, and `points` gives the points of the rows that are left:
+
+```julia
+names = ["water", "ethanol", "ethyl acetate"]
+lines = tie_lines(db; component = names, exact = true, match = :all)
+some = filter(row -> row.x1 < 0.1, lines)         # any condition on the columns
+plan = fit_plan(points(some), PCSAFT, names)      # or `fit_plan(db, PCSAFT, names)` for all of them
+```
+
+A model of three or more components compares its own tie line with the measured one. At a given temperature
+and pressure a ternary has many tie lines, so the one to compare is that of the flash of a feed
+between the two measured phases (their equimolar mixture), which `MichelsenTPFlash` of Clapeyron solves from the
+measured compositions. Each point keeps its own deviation, in the property
+`"Tie line mole fraction"`; the points of one measurement share its weight and are in the same subset.
+
+Where the model has no two phases, the fit uses an estimate, as it does for the bubble points: the
+composition that would have the fugacities of the other measured phase. It is the measured one when the model
+has that equilibrium. [`group_report`](@ref) counts these points in `estimated`.
+
+Four things to know:
+
+- The deviation of a fit is relative by default, so a mole fraction of 0.001 counts as much as one of 0.9, and
+  the trace components can dominate the loss. In a fit of tie lines alone, `deviation = DeviationSpec(:absolute)`
+  compares the mole fractions themselves. [Sorensen1979](@cite) is about the correlation of liquid-liquid
+  equilibria.
+- A mole fraction that the experiment fixed, and the one that is missing to 1, are not points of the archive and
+  have no deviation of their own.
+- A model of activity coefficients alone (`NRTL`, `UNIQUAC`) has no gas: it uses the tie lines of two liquids.
+- Measurements with three phases, with an incomplete phase or with repeated values are left out, and `tie_lines`
+  shows how many. A fit also leaves out those without a reported temperature or pressure.
+
 A fit of a mixture changes the parameters of the pairs of components, named after their
 positions in the model: `k12` is the `k` of the first and the second component, `l12` its `l`,
 and [`pair_parameter`](@ref) gives the name from the names of the components.

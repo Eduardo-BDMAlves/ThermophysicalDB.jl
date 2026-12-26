@@ -136,8 +136,9 @@ data and not the one that an equation of state carries in its parameter files.
 component_molar_mass("toluene")        # 0.09214 (kg/mol)
 ```
 
-The compounds that PubChem gives for the text are compared: when they have different molar masses
-(an ambiguous name) it is an error that lists them, and the text has to be more specific.
+The compounds that PubChem gives for the text are compared. When they have different molar masses, it is that of
+the compound with the text as its main name or, if none has it, as its IUPAC name. If that does not decide, it is an
+error that lists them, and the text has to be more specific.
 """
 function component_molar_mass(
     name::AbstractString;
@@ -154,13 +155,15 @@ function component_molar_mass(
             "; give the molar mass yourself (`molar_mass = 0.09214`, in kg/mol) or use the one of the equation (`molar_mass = :clapeyron`)",
         ),
     )
-    masses = unique(round.(found.molar_mass[exact]; sigdigits = 6))
+    masses = values_by_main_name(db, found, exact, name) do rows
+        unique(m -> round(m; sigdigits = 6), found.molar_mass[rows])
+    end
     length(masses) == 1 || throw(
         ArgumentError(
-            "$(repr(name)) is more than one compound with different molar masses ($(join(masses, ", ")) g/mol); search by CAS number or InChIKey",
+            "$(repr(name)) is more than one compound with different molar masses ($(join(round.(masses; sigdigits = 6), ", ")) g/mol); search by CAS number or InChIKey",
         ),
     )
-    return found.molar_mass[exact[1]] / 1000
+    return masses[1] / 1000
 end
 
 """

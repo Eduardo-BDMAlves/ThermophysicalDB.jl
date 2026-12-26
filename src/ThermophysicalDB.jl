@@ -167,6 +167,7 @@ include("plots/api.jl")
 include("plots/quality.jl")
 include("fit/region.jl")
 include("fit/data.jl")
+include("fit/tie_lines.jl")
 include("fit/critical.jl")
 include("fit/history.jl")
 include("fit/control.jl")
@@ -337,6 +338,8 @@ export AbstractLoss,
     SquaredLoss,
     fit_data,
     critical_constants,
+    TieLines,
+    tie_lines,
     CriticalConstants,
     CriticalValue,
     weighted_mean,

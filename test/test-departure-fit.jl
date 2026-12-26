@@ -318,6 +318,7 @@ end
     @test row.selected && row.departure && row.origin === :published
     text = sprint(show, MIME("text/plain"), plan)
     @test occursin("carbon dioxide + methane", text) && occursin("fitted", text)
+    @test occursin("every stage is kept", text)
     @test only(edit_plan(plan; pairs = PAIR |> Tuple).pairs).selected
     @test edit_plan(plan; departure = false).options.departure == false
     @test_throws "no option" edit_plan(plan; other = 1)
@@ -334,6 +335,10 @@ end
     @test after < before / 5
     @test !isempty(only(fit.pairs).reducing)
     @test occursin("->", sprint(show, MIME("text/plain"), fit))
+    # the limit of iterations reaches every stage
+    io = IOBuffer()
+    fit_model(plan; maxiters = 2, log = FitLog(; level = :normal, io))
+    @test occursin("at most 2 iterations", String(take!(io)))
 
     # the result is that of the fit also when the start is better, as is the model of the data:
     # `losses` has both for the user

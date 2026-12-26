@@ -399,8 +399,13 @@ function require_converted(c::CompositionConversion)
 end
 
 # A warning that counts the points that were not converted (the table keeps NaN for them).
-function warn_unconverted(c::CompositionConversion)
-    failed = [(s, k) for (s, k) in status_counts(c.status) if s !== :ok]
+# `partial` accepts an amount that is missing: the points of the phases in equilibrium of a mixture give part of
+# a composition each, and the table has the amounts as the source gives them.
+function warn_unconverted(c::CompositionConversion; partial::Bool = false)
+    failed = [
+        (s, k) for (s, k) in status_counts(c.status) if
+        s !== :ok && !(partial && s === :incomplete)
+    ]
     isempty(failed) && return nothing
     text = join(("$k points: $(COMPOSITION_STATUS_TEXT[s])" for (s, k) in failed), "; ")
     @warn "composition not converted to :$(c.scale) (NaN in x1..x3): $text"

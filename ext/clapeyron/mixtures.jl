@@ -43,8 +43,13 @@ end
 # mole fraction per component (a flash has none).
 function mixture_args(m::ClapeyronModel, property::AbstractString)
     spec = property_spec(MIXTURE, property)
-    last(spec.args) === :composition || return spec.args
     n = length(m.components)
+    last(spec.args) === :tie_line && return (
+        Base.front(spec.args)...,
+        ntuple(ThermophysicalDB.own_arg, n)...,
+        ntuple(ThermophysicalDB.other_arg, n)...,
+    )
+    last(spec.args) === :composition || return spec.args
     return (
         Base.front(spec.args)...,
         ntuple(k -> ThermophysicalDB.composition_arg(k), n)...,
@@ -461,6 +466,7 @@ measured_dew_temperature(model, p, z; guess::Real = NaN) =
 # changes smoothly with the parameters instead of being the constant `penalty`.
 function estimate_missing!(out, estimated, m::ClapeyronModel, property, args, guess)
     spec = property_spec(MIXTURE, property)
+    spec.f isa TieLineComposition && return estimate_tie_lines!(out, estimated, m, args)
     (is_saturation(spec.f) && vle_mode(m) === :solve) || return out
     f = measured_form(spec.f)
     nc = length(m.components)

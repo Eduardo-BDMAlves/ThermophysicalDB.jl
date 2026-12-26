@@ -309,6 +309,10 @@ fit_data
 FitData
 FitGroup
 split_by_reference
+tie_lines
+TieLines
+points(::TieLines)
+tie_line_property
 AbstractLoss
 SquaredLoss
 HuberLoss

@@ -1,0 +1,318 @@
+@testmodule TieLineData begin
+    using ThermophysicalDB: ThermophysicalDB as TDB
+    using ThermophysicalDB: add_database!, add_reference!, add_experiment!, add_measurement!
+
+    const KEYS = [
+        "XLYOFNOQVPJJNP-UHFFFAOYSA-N",   # water
+        "LFQSCWFLJHTTHZ-UHFFFAOYSA-N",   # ethanol
+        "VLKZOEOYAKHREP-UHFFFAOYSA-N",   # hexane
+    ]
+
+    # What the archive says about its points and that a user cannot give: the phase of a composition
+    # and the component of a mole fraction.
+    function extra!(ds, scope, row, key, text)
+        x = ds.extras
+        push!(x.scope, TDB.scope_code(scope))
+        push!(x.row, Int32(row))
+        push!(x.key, TDB.narrow(UInt8, TDB.intern!(ds.extra_keys, key), "extra field"))
+        push!(x.number, NaN)
+        push!(x.text, TDB.intern!(ds.extra_texts, text))
+        return nothing
+    end
+
+    # A database with one experiment for each pair of `phases`. Its points are `(; phase, component, value,
+    # T, p, x)`: a mole fraction of the component number `component`, or another `property` in kPa or K.
+    function database(experiments)
+        db = TDB.Database(TDB.Member[])
+        add_database!(db, "lit"; kind = :literature, dir = mktempdir())
+        r = add_reference!(
+            db;
+            database = "lit",
+            doi = "10.1/tie",
+            authors = ["A, A."],
+            year = 2001,
+            title = "tie lines",
+        )
+        marks = Tuple{Symbol,Int,String,String}[]
+        row = 0
+        for (number, e) in enumerate(experiments)
+            keys_ = get(e, :keys, KEYS)
+            ref = add_experiment!(r; components = keys_)
+            push!(marks, (:experiment, number, "phases", join(e.phases, "; ")))
+            for (j, phase) in enumerate(e.of)
+                isempty(phase) || push!(
+                    marks,
+                    (:experiment, number, "variable_phase:composition:$j", phase),
+                )
+            end
+            for q in e.points
+                property = get(q, :property, "Mole fraction")
+                add_measurement!(
+                    ref;
+                    property,
+                    unit = get(q, :unit, ""),
+                    value = q.value,
+                    temperature = q.T,
+                    pressure = q.p,
+                    composition = q.x,
+                    phase = q.phase,
+                )
+                row += 1
+                property == "Mole fraction" && push!(
+                    marks,
+                    (:measurement, row, "property_component", keys_[q.component]),
+                )
+            end
+        end
+        ds = TDB.member_dataset(only(db.members))
+        foreach(m -> extra!(ds, m...), marks)
+        return db
+    end
+
+    const LIQUIDS = ("Liquid mixture 1", "Liquid mixture 2")
+
+    # The three points of a tie line of a ternary that fixes the first mole fraction of the first phase.
+    function three_points(T, p, a, b; phases = LIQUIDS)
+        x = (a[1], NaN, NaN)
+        return [
+            (; phase = phases[1], component = 2, value = a[2], T, p, x),
+            (; phase = phases[2], component = 1, value = b[1], T, p, x),
+            (; phase = phases[2], component = 2, value = b[2], T, p, x),
+        ]
+    end
+    liquids(points) = (; phases = LIQUIDS, of = (LIQUIDS[1], "", ""), points)
+end
+
+@testitem "tie_lines puts the points of one measurement together" setup = [TieLineData] begin
+    using Tables
+    using .TieLineData: database, liquids, three_points, KEYS, LIQUIDS
+    a, b = (0.9, 0.08, 0.02), (0.05, 0.15, 0.8)
+    complete = [
+        three_points(300.0, 100.0, a, b)
+        three_points(310.0, 100.0, (0.8, 0.15, 0.05), (0.1, 0.2, 0.7))
+    ]
+    db = database([liquids(complete)])
+    lines = tie_lines(db)
+    @test length(lines) == 2
+    row = lines[1]
+    @test (row.temperature, row.pressure, row.npoints) == (300.0, 100.0, 3)
+    @test (row.phase1, row.phase2) == LIQUIDS
+    # the fraction that no point has is what is missing to one, without a rounding error
+    @test (row.x1, row.x2, row.x3) == a && (row.y1, row.y2, row.y3) == b
+    @test [row.compound1, row.compound2, row.compound3] == KEYS
+    @test row.doi == "10.1/tie"
+
+    # a table, that keeps its points when it is filtered
+    @test Tables.istable(lines) && Tables.columns(lines).x1 == [0.9, 0.8]
+    @test lines.temperature == lines[:temperature] == [300.0, 310.0]
+    warm = filter(r -> r.temperature > 305, lines)
+    @test length(warm) == 1 && warm[1].x1 == 0.8
+    @test length(points(warm)) == 3 && length(points(lines)) == 6
+    @test length(points(lines; temperature = (299, 301))) == 3
+    @test tie_lines(points(warm)).x1 == [0.8]
+    @test lines[lines.temperature .< 305].x1 == [0.9]
+    @test length(tie_lines(db; temperature = (305, 315))) == 1
+    @test isempty(tie_lines(db; temperature = (400, 500)))
+    @test_throws "no column" lines.other
+    @test_throws BoundsError lines[3]
+    text = sprint(show, MIME("text/plain"), lines)
+    @test occursin("2 tie lines of 1 system", text) && occursin("Liquid mixture 2", text)
+end
+
+@testitem "tie_lines counts the measurements that it leaves out" setup = [TieLineData] begin
+    using .TieLineData: database, liquids, three_points, LIQUIDS
+    a, b = (0.9, 0.08, 0.02), (0.05, 0.15, 0.8)
+    good = three_points(300.0, 100.0, a, b)
+    left(db) = getfield(tie_lines(db), :left_out)
+    # one mole fraction of a phase is not enough
+    @test left(database([liquids(good[1:2])])).incomplete == 1
+    # two values for one mole fraction
+    again = merge(good[3], (; value = 0.16))
+    @test left(database([liquids([good; again])])).repeated == 1
+    # three phases
+    gas = (; phases = (LIQUIDS..., "Gas"), of = (LIQUIDS[1], "", ""), points = good)
+    @test left(database([gas])).three_phases == 1
+    # mole fractions that add up to more than one
+    @test left(database([liquids([good[1:2]; merge(good[3], (; value = 0.99))])])).incomplete ==
+          1
+    # a solid is not one of two fluids
+    solid = (; phases = ("Liquid", "Crystal"), of = ("Liquid", "", ""), points = good)
+    none = tie_lines(database([solid]))
+    @test isempty(none) && all(iszero, getfield(none, :left_out))
+end
+
+@testitem "tie_lines takes the temperature from another experiment of the article" setup =
+    [TieLineData] begin
+    using .TieLineData: database, KEYS
+    x, p, T = (0.3, NaN), 100.0, NaN
+    composition = (;
+        phases = ("Liquid", "Gas"),
+        of = ("Liquid", ""),
+        keys = KEYS[1:2],
+        points = [(; phase = "Gas", component = 1, value = 0.2, T, p, x)],
+    )
+    boiling =
+        (; property = "Boiling temperature at pressure P", unit = "K", phase = "Liquid")
+    state = merge(composition, (; points = [(; boiling..., value = 351.0, T, p, x)]))
+    lines = tie_lines(database([composition, state]))
+    @test length(lines) == 1
+    row = lines[1]
+    @test (row.temperature, row.pressure, row.npoints) == (351.0, 100.0, 2)
+    @test (row.phase1, row.phase2) == ("Liquid", "Gas")
+    @test (row.x1, row.x2, row.y1, row.y2) == (0.3, 0.7, 0.2, 0.8)
+    @test isnan(row.x3) && isnan(row.y3)
+    @test isnan(only(tie_lines(database([composition])).temperature))
+end
+
+@testitem "The tie lines of a ternary in a fit" tags = [:clapeyron] setup = [TieLineData] begin
+    using ThermophysicalDB, Clapeyron, ForwardDiff
+    using .TieLineData: database, liquids, three_points, KEYS
+    X = Base.get_extension(ThermophysicalDB, :ThermophysicalDBClapeyronExt)
+    TIE = X.TIE_LINE_PROPERTY
+    names = ["water", "ethanol", "hexane"]
+    raw(k13) = (m = PR(names); set_k!(m, [0.0 -0.1 k13; -0.1 0.0 0.05; k13 0.05 0.0]); m)
+    truth = raw(0.4)
+    T, p = 300.0, 1.0e5
+    water, hexane = [0.9, 0.0999, 1.0e-4], [0.01, 0.05, 0.94]
+    solve(m, own = water, other = hexane) = X.tie_line_state(m, T, p, own, other)
+    a, b = solve(truth)
+    @test sum(a) ≈ 1 && sum(b) ≈ 1
+    φ(m, w) = X.fugacity_coefficients(m, T, p, w, false)
+    @test a .* φ(truth, a) ≈ b .* φ(truth, b) rtol = 1.0e-7
+    # the feed is on the tie line: the two phases and the feed are on one straight line
+    feed = (water .+ hexane) ./ 2
+    β = (feed .- a) ./ (b .- a)
+    @test maximum(β) - minimum(β) < 1.0e-6
+    # each phase is the one that it was compared with, in either order
+    @test solve(truth, hexane, water)[1] ≈ b rtol = 1.0e-6
+    # a component that no phase has
+    pair = solve(truth, [0.999, 0.0, 0.001], [0.01, 0.0, 0.99])
+    @test pair !== nothing && pair[1][2] == 0 && all(isfinite, pair[1])
+
+    measured = [
+        solve(truth, [1 - e - 1.0e-4, e, 1.0e-4], [0.01, e / 2, 0.99 - e / 2]) for
+        e in (0.02, 0.05, 0.1, 0.15)
+    ]
+    db = database([
+        liquids(reduce(vcat, [three_points(T, p / 1000, x, y) for (x, y) in measured])),
+    ])
+    m = ClapeyronModel(truth; molar_mass = :clapeyron)
+    data = fit_data(points(db), m; split = nothing, component_keys = KEYS)
+    @test all(g -> g.property == TIE, data.groups)
+    @test sort(length.(data.groups)) == [4, 8]
+    # the three points of a measurement share its weight
+    @test all(g -> all(≈(1 / 3), g.weights), data.groups)
+    @test fit_loss(data, m) < 1.0e-8
+    # a selection of the rows is a selection of points
+    some = points(tie_lines(db)[1:2])
+    @test length(fit_data(some, m; split = nothing, component_keys = KEYS)) == 6
+    # the points of a measurement are in the same subset
+    halves = fit_data(points(db), m; split = (0.5, 0.5, 0.0), component_keys = KEYS)
+    subset = Dict{Float64,Set{Int}}()
+    for g in halves.groups, (k, range) in enumerate(g.ranges), i in range
+        c = Dict(zip(g.args, g.conditions))
+        key = sum(
+            j ->
+                c[ThermophysicalDB.own_arg(j)][i] * c[ThermophysicalDB.other_arg(j)][i],
+            1:3,
+        )
+        push!(get!(subset, round(key; sigdigits = 8), Set{Int}()), k)
+    end
+    @test length(subset) == 4 && all(s -> length(s) == 1, values(subset))
+
+    # the derivatives in the parameters are those of finite differences
+    problem = FitProblem(data, m, (k13 = (0.3, 0.0, 0.8), k12 = (-0.05, -0.4, 0.4)))
+    at(θ) = reduce(vcat, solve(X.mixture_model(problem.build, θ).model))
+    θ, h = [0.38, -0.08], 1.0e-5
+    J = ForwardDiff.jacobian(at, θ)
+    for j = 1:2
+        δ = [i == j ? h : 0.0 for i = 1:2]
+        @test J[:, j] ≈ (at(θ .+ δ) .- at(θ .- δ)) ./ (2h) rtol = 1.0e-4
+    end
+    result = fit_parameters(problem; log = :quiet)
+    @test result.parameters.k13 ≈ 0.4 atol = 1.0e-4
+    @test result.parameters.k12 ≈ -0.1 atol = 1.0e-4
+end
+
+@testitem "A tie line that the model does not have is estimated from the fugacities" tags =
+    [:clapeyron] setup = [TieLineData] begin
+    using ThermophysicalDB, Clapeyron
+    X = Base.get_extension(ThermophysicalDB, :ThermophysicalDBClapeyronExt)
+    TIE = X.TIE_LINE_PROPERTY
+    names = ["water", "ethanol", "hexane"]
+    raw(k13) = (m = PR(names); set_k!(m, [0.0 -0.1 k13; -0.1 0.0 0.05; k13 0.05 0.0]); m)
+    model(k) = ClapeyronModel(raw(k); molar_mass = :clapeyron)
+    T, p = 300.0, 1.0e5
+    a, b = X.tie_line_state(raw(0.4), T, p, [0.9, 0.0999, 1.0e-4], [0.01, 0.05, 0.94])
+    args = ([T], [p], [1.0], [0.0], ([w] for w in a)..., ([w] for w in b)...)
+    function near(m)
+        out, estimated = [NaN], [false]
+        ThermophysicalDB.evaluate_near!(out, m, TIE, args, [a[1]]; estimated)
+        return out[1], estimated[1]
+    end
+    @test near(model(0.4)) == (evaluate(model(0.4), TIE, map(only, args)...), false)
+    # without two phases there is no value, and a fit gets the estimate
+    one_phase = model(-0.6)
+    @test isnan(evaluate(one_phase, TIE, map(only, args)...))
+    value, estimated = near(one_phase)
+    @test estimated && 0 < value < 1
+    # the estimate of the model that has the measured equilibrium is the measured value
+    guess = X.estimate_tie_lines!([NaN], [false], model(0.4), args)
+    @test only(guess) ≈ a[1] rtol = 1.0e-7
+    # a binary and a model of one substance have no such property
+    @test ThermophysicalDB.tie_line_property(
+        ClapeyronModel(PR(names[1:2]); molar_mass = :clapeyron),
+    ) === nothing
+end
+
+@testitem "Tie lines of two liquids with a model of activity coefficients alone" tags =
+    [:clapeyron] setup = [TieLineData] begin
+    using ThermophysicalDB, Clapeyron
+    using .TieLineData: database, liquids, three_points, KEYS
+    X = Base.get_extension(ThermophysicalDB, :ThermophysicalDBClapeyronExt)
+    names = ["water", "ethanol", "hexane"]
+    raw = NRTL(
+        names;
+        userlocations = (
+            a = [0.0 0.2 4.0; 0.1 0.0 0.8; 3.0 0.9 0.0],
+            b = zeros(3, 3),
+            c = [0.0 0.3 0.2; 0.3 0.0 0.3; 0.2 0.3 0.0],
+        ),
+    )
+    T, p = 300.0, 1.0e5
+    measured = [
+        X.tie_line_state(raw, T, p, [0.97 - e, e, 0.03], [0.03, e, 0.97 - e]) for
+        e in (0.02, 0.05)
+    ]
+    @test all(!isnothing, measured)
+    for (x, y) in measured
+        γ(w) = Clapeyron.activity_coefficient(raw, p, T, w)
+        @test x .* γ(x) ≈ y .* γ(y) rtol = 1.0e-7
+        @test maximum(abs, x .- y) > 0.5
+    end
+    m = ClapeyronModel(raw; molar_mass = :clapeyron)
+    db = database([
+        liquids(reduce(vcat, [three_points(T, p / 1000, x, y) for (x, y) in measured])),
+    ])
+    data = fit_data(points(db), m; split = nothing, component_keys = KEYS)
+    @test length(data) == 6 && fit_loss(data, m) < 1.0e-8
+    # it has no gas to compare with
+    @test ThermophysicalDB.tie_line_property(m) == X.TIE_LINE_PROPERTY
+    @test ThermophysicalDB.tie_line_property(m, true) === nothing
+end
+
+@testitem "The tie line of a liquid and a gas" tags = [:clapeyron] begin
+    using ThermophysicalDB, Clapeyron
+    X = Base.get_extension(ThermophysicalDB, :ThermophysicalDBClapeyronExt)
+    model = PR(["propane", "butane", "pentane"])
+    T, p = 300.0, 3.0e5
+    liquid, gas = [0.2, 0.4, 0.4], [0.6, 0.3, 0.1]
+    x, y = X.tie_line_state(model, T, p, liquid, gas, 2)
+    @test sum(x) ≈ 1 && sum(y) ≈ 1
+    @test x .* X.fugacity_coefficients(model, T, p, x, false) ≈
+          y .* X.fugacity_coefficients(model, T, p, y, true) rtol = 1.0e-7
+    # the light component is in the gas, the heavy one in the liquid
+    @test y[1] > x[1] && y[3] < x[3]
+    # the same tie line with the phases given in the other order
+    @test all(X.tie_line_state(model, T, p, gas, liquid, 1) .≈ (y, x))
+end
