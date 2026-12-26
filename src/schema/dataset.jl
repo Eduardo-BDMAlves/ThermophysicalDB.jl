@@ -138,7 +138,10 @@ end
 
 # The dataset was edited now (a few nanoseconds: the text is made only when it is shown or saved).
 @inline function touch!(ds::Dataset)
-    getfield(ds, :stamps).modified = time()
+    # always later than the last stamp: two edits can fall in one tick of the clock (about 1 ms
+    # on Windows), and what is cached for a stamp would be taken as up to date
+    stamps = getfield(ds, :stamps)
+    stamps.modified = max(time(), nextfloat(stamps.modified))
     return nothing
 end
 

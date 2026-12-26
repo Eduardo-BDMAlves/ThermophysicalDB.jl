@@ -248,7 +248,7 @@ Main.DocsEosCache.provide_fit!(
 # the history comes back from the cache as numbers: put it in a `FitHistory` again
 trace = FitHistory(
     (:segment, :sigma, :epsilon),
-    [(g.property, g.phase) for g in data.groups],
+    [(g.property, g.phase, g.region) for g in data.groups],
     Int.(history.iteration),
     Int.(history.round),
     history.loss,

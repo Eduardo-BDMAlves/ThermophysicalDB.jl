@@ -1,0 +1,264 @@
+# The compositions of the phases in equilibrium: the vapor of a bubble point, the liquid of a dew
+# point and the two phases of a flash of a binary mixture at a given temperature and pressure.
+#
+# The archive gives each value that an experiment measured as a point of its own: the temperature
+# of a bubble point at a pressure and the composition of its vapor are two points with the same
+# conditions. The states that the bubble and dew points of a fit solve are kept in the model of the
+# parameters (`states`), so that the composition of a point of the same experiment is read from the
+# same solution instead of being solved again; a state that is not there is solved from the start
+# of Clapeyron.
+
+# The composition of the phase that a bubble (`saturation = bubble_pressure`, ...) or a dew point
+# does not give: the mole fraction of the component `k` (a condition, the position of the component
+# in the model) in the vapor of a bubble point or in the liquid of a dew point.
+struct PhaseComposition{F} <: Function
+    saturation::F
+end
+
+function (c::PhaseComposition)(model, x, k, z)
+    state = saturation_state(c.saturation, model, x, z, NaN)
+    return component_fraction(state === nothing ? nothing : last(state), k)
+end
+
+# The mole fraction of the component `k` of a binary mixture in one phase (`phase = :liquid` or
+# `:vapour`) of the flash at the temperature `T` and the pressure `p`.
+struct FlashComposition <: Function end
+
+(::FlashComposition)(model, T, p, k; phase = :liquid, guess::Real = NaN) =
+    flash_fraction(flash_state(model, T, p, k, guess), k, phase)
+
+function component_fraction(w, k)
+    j = Int(k)
+    (w === nothing || !(1 <= j <= length(w))) && return NaN
+    return w[j]
+end
+
+flash_fraction(state, k, phase) =
+    state === nothing ? NaN : component_fraction(phase === :liquid ? state[1] : state[2], k)
+
+const COMPOSITION_PROPERTIES = (
+    ("Bubble vapor mole fraction at temperature", PhaseComposition(bubble_pressure)),
+    ("Bubble vapor mole fraction at pressure", PhaseComposition(bubble_temperature)),
+    ("Dew liquid mole fraction at temperature", PhaseComposition(dew_pressure)),
+    ("Dew liquid mole fraction at pressure", PhaseComposition(dew_temperature)),
+)
+const FLASH_PROPERTY = "Equilibrium mole fraction"
+
+function register_composition_properties!()
+    for (name, f) in COMPOSITION_PROPERTIES
+        register_property!(
+            MIXTURE,
+            name,
+            f;
+            args = (first(MIXTURE_SATURATION_ARGS[f.saturation]), :component, :composition),
+            phased = false,
+            unit = "1",
+        )
+    end
+    register_property!(
+        MIXTURE,
+        FLASH_PROPERTY,
+        FlashComposition();
+        args = (:temperature, :pressure, :component),
+        phased = true,
+        unit = "1",
+    )
+    register_property!(
+        MIXTURE,
+        TIE_LINE_PROPERTY,
+        TieLineComposition();
+        args = (:temperature, :pressure, :component, :gas, :tie_line),
+        phased = false,
+        unit = "1",
+    )
+    return nothing
+end
+
+const MIXTURE_SATURATION_ARGS = Dict{Any,Tuple{Symbol,Symbol}}(
+    bubble_pressure => (:temperature, :composition),
+    dew_pressure => (:temperature, :composition),
+    bubble_temperature => (:pressure, :composition),
+    dew_temperature => (:pressure, :composition),
+)
+
+is_composition(f) = f isa Union{PhaseComposition,FlashComposition,TieLineComposition}
+
+# The mole fraction of a component in a phase (the property "Mole fraction" of the archive) is the
+# composition of the other phase of a bubble or a dew point when the point gives the composition of
+# one phase and the temperature or the pressure, and that of a phase of a flash when it gives both
+# and no composition.
+function ThermophysicalDB.mixture_property(
+    m::ClapeyronModel,
+    property::AbstractString,
+    composition_phase::AbstractString,
+    phase::AbstractString,
+    has_temperature::Bool,
+    has_pressure::Bool,
+)
+    # an activity is that of a component of the liquid
+    property in ACTIVITY_DATA &&
+        !(clapeyron_phase(phase) in (:liquid, :stable)) &&
+        return nothing
+    property == "Mole fraction" ||
+        return ThermophysicalDB.mixture_property(m, property, composition_phase)
+    is_mixture(m) || return nothing
+    known, own = clapeyron_phase(composition_phase), clapeyron_phase(phase)
+    (known === nothing || own === nothing) && return nothing
+    if known === own
+        # no composition is given: a flash at the temperature and the pressure
+        return has_temperature && has_pressure && length(m.components) == 2 ?
+               FLASH_PROPERTY : nothing
+    end
+    bubble = known === :liquid
+    has_temperature &&
+        return bubble ? COMPOSITION_PROPERTIES[1][1] : COMPOSITION_PROPERTIES[3][1]
+    has_pressure &&
+        return bubble ? COMPOSITION_PROPERTIES[2][1] : COMPOSITION_PROPERTIES[4][1]
+    return nothing
+end
+
+ThermophysicalDB.group_rank(m::ClapeyronModel, property::AbstractString) =
+    is_mixture(m) &&
+    haskey(get(ThermophysicalDB.PROPERTY_REGISTRY, MIXTURE, ()), property) &&
+    is_composition(property_spec(MIXTURE, property).f) ? 1 : 0
+
+# ---- the states of a model ------------------------------------------------------------------
+# The states that the evaluation of a model of the parameters has solved, by the point: a dictionary
+# of a fresh model of a fit (`mixture_model`), filled by its bubble and dew points and read by the
+# compositions of the same experiment.
+const States = Dict{Any,Any}
+
+model_states(m::ClapeyronModel) = get(m.options, :states, nothing)
+
+saturation_key(f, x, z) = (f, Float64(x), Float64[Float64(v) for v in z])
+flash_key(T, p) = (:flash, Float64(T), Float64(p))
+
+# The bubble or dew points of a fit, solved as `mixture_loop!` does, with their states kept.
+function saturation_loop!(out, f, model, args::Tuple, nc::Int, guess, states::States)
+    nan = convert(eltype(out), NaN)
+    @inbounds for i in eachindex(out)
+        point = map(c -> c[i], args)
+        x = point[1]
+        z = [point[1+j] for j = 1:nc]
+        start = guess === nothing ? NaN : Float64(guess[i])
+        state = try
+            saturation_state(f, model, x, z, start)
+        catch err
+            numerical_failure(err) || rethrow()
+            nothing
+        end
+        state === nothing || (states[saturation_key(f, x, z)] = state)
+        out[i] = state === nothing ? nan : first(state)
+    end
+    return out
+end
+
+# The compositions of the points of a group, from the states of the model when it has them.
+function composition_evaluate!(
+    out,
+    m::ClapeyronModel,
+    f::PhaseComposition,
+    args::Tuple;
+    guess = nothing,
+    phase = :stable,
+)
+    nc = length(m.components)
+    states = model_states(m)
+    nan = convert(eltype(out), NaN)
+    @inbounds for i in eachindex(out)
+        x, k = args[1][i], args[2][i]
+        z = [args[2+j][i] for j = 1:nc]
+        key = saturation_key(f.saturation, x, z)
+        state = states === nothing ? nothing : get(states, key, nothing)
+        if state === nothing
+            state = try
+                saturation_state(f.saturation, m.model, x, z, NaN)
+            catch err
+                numerical_failure(err) || rethrow()
+                nothing
+            end
+            state === nothing || states === nothing || (states[key] = state)
+        end
+        value = component_fraction(state === nothing ? nothing : last(state), k)
+        out[i] = isfinite(value) ? value : nan
+    end
+    return out
+end
+
+function composition_evaluate!(
+    out,
+    m::ClapeyronModel,
+    ::FlashComposition,
+    args::Tuple;
+    guess = nothing,
+    phase = :liquid,
+)
+    states = model_states(m)
+    nan = convert(eltype(out), NaN)
+    @inbounds for i in eachindex(out)
+        T, p, k = args[1][i], args[2][i], args[3][i]
+        key = flash_key(T, p)
+        state = states === nothing ? nothing : get(states, key, nothing)
+        if state === nothing
+            start = guess === nothing ? NaN : Float64(guess[i])
+            state = flash_state(m.model, T, p, k, start)
+            state === nothing || states === nothing || (states[key] = state)
+        end
+        value = flash_fraction(state, k, phase)
+        out[i] = isfinite(value) ? value : nan
+    end
+    return out
+end
+
+# ---- the flash of a binary mixture ----------------------------------------------------------
+# The two phases of a binary mixture at `(T, p)`, `(liquid, vapor)`, or `nothing`. They do not depend on the feed, as long
+# as it is between them. The flash of Clapeyron starts with the measured composition as the feed (the mole fraction
+# `guess` of the component `k`) and, without it or when that finds no two phases, with the equimolar mixture. Where a feed
+# is one phase, Clapeyron also gives the composition of the phase that would appear, and the next feed is halfway to it.
+const FLASH_FEEDS = 10
+# The successive substitutions before the second-order stage of the flash: the default of Clapeyron, which is enough for
+# most states and the fastest, and then few of them, since near a critical point they converge to a single phase.
+const FLASH_SUBSTITUTIONS = ((; ss_iters = 21, nacc = 5), (; ss_iters = 5, nacc = 0))
+
+function flash_state(model, T, p, k, guess)
+    primal = Clapeyron.Solvers.primalval(model)
+    for substitutions in FLASH_SUBSTITUTIONS, feed in (measured_feed(k, guess), [0.5, 0.5])
+        feed === nothing && continue
+        found = search_two_phases(primal, T, p, feed, substitutions)
+        found === nothing && continue
+        z, result = found
+        first_try = substitutions === first(FLASH_SUBSTITUTIONS)
+        primal === model && first_try && return two_phases(result)
+        # once more from the solution: with the parameters of the fit, for their derivatives, and to converge fully
+        method = Clapeyron.MichelsenTPFlash(;
+            equilibrium = result.data.vapour_idx == -1 ? :lle : :vle,
+            flash_result = result,
+            second_order = true,
+        )
+        state = two_phases(clapeyron_flash(model, T, p, z, method))
+        state === nothing || return state
+    end
+    return nothing
+end
+
+# The first feed from `z` on that has two phases, with its flash.
+function search_two_phases(model, T, p, z, substitutions)
+    method = Clapeyron.MichelsenTPFlash(; second_order = true, substitutions...)
+    for _ = 1:FLASH_FEEDS
+        result = clapeyron_flash(model, T, p, z, method)
+        result === nothing && return nothing
+        two_phases(result) === nothing || return z, result
+        a, b = result.compositions
+        all(isfinite, a) && all(isfinite, b) || return nothing
+        # no other phase would appear
+        maximum(abs, a .- b) > SAME_PHASE || return nothing
+        z = (a .+ b) ./ 2
+    end
+    return nothing
+end
+
+function measured_feed(k, guess)
+    j = Int(k)
+    (isfinite(guess) && 0 < guess < 1 && j in (1, 2)) || return nothing
+    return j == 1 ? [guess, 1 - guess] : [1 - guess, guess]
+end

@@ -29,7 +29,7 @@ the balance used (see [`balance_report`](@ref)). [`plot_history`](@ref) draws it
 """
 struct FitHistory
     names::Tuple
-    groups::Vector{Tuple{String,String}}
+    groups::Vector{Tuple{String,String,Symbol}}
     iteration::Vector{Int}
     round::Vector{Int}
     loss::Vector{Float64}
@@ -47,7 +47,7 @@ end
 function FitHistory(problem)
     return FitHistory(
         free_names(problem.space),
-        [(g.property, g.phase) for g in problem.data.groups],
+        [(g.property, g.phase, g.region) for g in problem.data.groups],
         Int[],
         Int[],
         Float64[],

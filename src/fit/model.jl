@@ -24,7 +24,9 @@ const DEFAULT_MODEL_ARGS = (:pressure, :temperature)
 The conditions that `model` takes for `property`, in the order of the arguments of
 [`evaluate`](@ref): `(:pressure, :temperature)` (the default, a property of one phase),
 `(:temperature,)` (a property on the saturation line) or `(:temperature, :x1)` (an equilibrium of a
-mixture). Temperature is in kelvin and pressure in pascal.
+mixture). Temperature is in kelvin and pressure in pascal. A model of a mixture with
+[`model_components`](@ref) takes the composition as `:z1, :z2, ...`, the mole fractions of its
+components in its own order (`(:pressure, :temperature, :z1, :z2)` for a binary).
 """
 model_args(::AbstractModel, ::AbstractString) = DEFAULT_MODEL_ARGS
 
@@ -57,6 +59,98 @@ The molar mass (kg/mol) with which a mass density or a specific volume stated fo
 an amount density for `model`: that of a pure fluid, `NaN` (the default) otherwise.
 """
 state_molar_mass(::AbstractModel) = NaN
+
+"""
+    model_components(model) -> Union{Nothing,Vector{String}}
+
+The components of `model`, in its own order, when it is a model of a mixture whose properties
+depend on the composition: [`fit_data`](@ref) then places each point by the amounts of these
+components (the conditions `:z1, :z2, ...`, mole fractions in this order, see
+[`model_args`](@ref)). `nothing` (the default) for a model of one substance, which takes the
+compositions as the table has them.
+"""
+model_components(::AbstractModel) = nothing
+
+"""
+    mixture_property(model, property, composition_phase) -> Union{Nothing,String}
+
+The property of `model` that a point of the data of `property` measures, for a mixture whose
+amounts the source gives in `composition_phase` (`"Liquid"`, `"Gas"`, ...; the phase of the
+point when the source does not say). The vapor pressure of a mixture whose liquid composition
+is known is its bubble pressure, and the one of a known vapor its dew pressure: a model of
+mixtures answers `"Bubble pressure"` or `"Dew pressure"`. `nothing` leaves the point out. The
+default is `property`.
+"""
+mixture_property(::AbstractModel, property::AbstractString, ::AbstractString) =
+    String(property)
+
+"""
+    mixture_property(model, property, composition_phase, phase, has_temperature, has_pressure)
+        -> Union{Nothing,String}
+
+[`mixture_property`](@ref) of a point whose own phase is `phase` (the phase of the value) and
+whose temperature or pressure may be what was measured (`has_temperature`, `has_pressure`: whether
+the point gives them as conditions). A mole fraction in the vapor of a point that gives the
+temperature and the liquid is the vapor of a bubble point at that temperature; one at a given
+temperature and pressure is the composition of a phase of a flash. The default is the method of
+three arguments.
+"""
+mixture_property(
+    model::AbstractModel,
+    property::AbstractString,
+    composition_phase::AbstractString,
+    ::AbstractString,
+    ::Bool,
+    ::Bool,
+) = mixture_property(model, property, composition_phase)
+
+"""
+    group_rank(model, property) -> Int
+
+The order in which a fit evaluates the groups of `property`: those of a lower rank first. A model
+whose values of one property come from the states solved for another (the composition of the
+vapor of a bubble point, from the bubble point that a temperature of the same experiment solves)
+ranks the first one higher, so that the states are there when it is evaluated. `0` by default.
+"""
+group_rank(::AbstractModel, ::AbstractString) = 0
+
+# The keywords of `table` with which the compositions of the points become the mole fractions of `model`
+# (the solvent of a molality, for a model of a solution).
+composition_options(::AbstractModel) = (;)
+
+# Whether `model` describes the composition `x`, mole fractions of its components: `false` leaves the
+# point out of a fit (a pure solvent, in a model of its solutions).
+takes_composition(::AbstractModel, x) = true
+
+# The values `column` of the condition `name` of the points for `property` of `model`, which may fill the
+# ones that the data do not state (the pressure of an activity coefficient) or take out points that it
+# cannot calculate (`NaN`). `temperature()` gives the temperatures of the points.
+adapt_condition(
+    ::AbstractModel,
+    property::AbstractString,
+    name::Symbol,
+    column,
+    temperature,
+) = column
+
+# The InChIKeys of the components of `model`, from their names in the compound database.
+component_keys_of(model::AbstractModel) =
+    [component_inchikey(c) for c in model_components(model)]
+
+# The points of the database `source` that a plan of `model` takes, `components` by name or key.
+plan_points(source, ::AbstractModel, components) =
+    points(source; component = components, exact = true, match = :all)
+
+# The condition that holds the mole fraction of the component `k` of a model of a mixture.
+composition_arg(k::Integer) = Symbol(:z, k)
+
+# Whether a condition is an amount of a component: `:x1..:x3` (as in the table) or `:z1, :z2,
+# ...` (mole fractions in the order of the model).
+function is_composition_arg(a::Symbol)
+    a in (:x1, :x2, :x3) && return true
+    s = String(a)
+    return length(s) >= 2 && s[1] == 'z' && all(isdigit, SubString(s, 2))
+end
 
 """
     takes_states(model) -> Bool
@@ -106,6 +200,37 @@ function evaluate!(
     phase::AbstractString = "",
 )
     return apply_pointwise!(out, (c...) -> evaluate(model, property, c...; phase), args)
+end
+
+"""
+    evaluate_near!(out, model, property, args::Tuple, guess::AbstractVector; phase = "",
+                   estimated = nothing) -> out
+
+[`evaluate!`](@ref) with the measured value of each point at hand: a model whose value comes from an
+iterative solver (a bubble or a dew point, or the density of a mixture) starts it from `guess` (in
+SI), which is where the root is when the model describes the point. The value is still the one of
+the model; only the start of the search changes. A fit calls this with the measured values of its
+points; the default ignores `guess`.
+
+`estimated`, a vector of `Bool` of the length of `out`, asks for an estimate where the model has no
+value: a model may then put in `out` an approximation of the value where its solver finds none (a
+bubble point of a mixture outside the phase envelope of the model, from the fugacities at the
+measured state) and set `estimated` to `true` there. The loss of a fit asks for it, so that such a
+point pulls the parameters toward the data instead of adding a constant `penalty`; the reports
+([`fit_residuals`](@ref), the statistics of [`group_report`](@ref)) do not, and count those points
+apart. The default gives no estimate (`estimated` all `false`).
+"""
+function evaluate_near!(
+    out::AbstractVector,
+    model::AbstractModel,
+    property::AbstractString,
+    args::Tuple,
+    guess::AbstractVector;
+    phase::AbstractString = "",
+    estimated::Union{Nothing,AbstractVector{Bool}} = nothing,
+)
+    estimated === nothing || fill!(estimated, false)
+    return evaluate!(out, model, property, args; phase)
 end
 
 # The values of `f` at the points; `f` is an argument so that the loop is compiled for it.

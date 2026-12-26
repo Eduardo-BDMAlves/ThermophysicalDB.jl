@@ -1,9 +1,9 @@
 # Statistics of the deviation of a fitted model from the data: by subset (training, validation, test), by
-# property and phase, and by region of the state (compressed liquid, vapor, gas, near the critical point).
+# property and phase, with the points near the critical point apart.
 #
 # The same function serves every kind of fit: it needs a model that [`evaluate!`] can evaluate at the points of
-# the groups of a `FitData`, and, for the regions, a `region_context` (the critical point and the saturation
-# pressure of the model), which a package extension supplies for the equations of Clapeyron.
+# the groups of a `FitData`, and, for the points without a pressure, a `region_context` (the critical point and the
+# saturation pressure of the model), which a package extension supplies for the equations of Clapeyron.
 
 # ---- the deviation that fits a property ---------------------------------------------------------------
 
@@ -44,95 +44,28 @@ for the others, where a relative error is not defined near zero.
 auto_deviation(property::AbstractString; unit::Symbol = :percent) =
     positive_property(property) ? DeviationSpec(:log; unit) : DeviationSpec(:absolute)
 
-# ---- regions of the state -------------------------------------------------------------------------------
-
-"""
-    RegionOptions(; critical_below, critical_above)
-
-The regions of the state of the statistics of a fit, from the reduced temperature `Tr = T / Tc` and pressure
-`pr = p / pc` and the saturation pressure of the model:
-
-| region | rule |
-|:---|:---|
-| `:near_critical` | `Tr` and `pr` both at least `1 - critical_below`, and at least one of them at most `1 + critical_above` |
-| `:compressed_liquid` | `Tr < 1` and `p` above the saturation pressure |
-| `:vapor` | `Tr < 1` and `p` at or below the saturation pressure |
-| `:gas` | `Tr >= 1` and not near the critical point |
-| `:saturation` | points with no pressure (vapor pressures, saturated densities) below `Tc` |
-
-The first rule that holds counts. The defaults are `critical_below = 0.05` and `critical_above = 0.10`: the
-supercritical region only a little above `Tc` or `pc`, extended slightly below them.
-"""
-Base.@kwdef struct RegionOptions <: AbstractFitOptions
-    critical_below::Float64 = 0.05
-    critical_above::Float64 = 0.10
-    function RegionOptions(critical_below, critical_above)
-        0 <= critical_below < 1 || throw(
-            ArgumentError(
-                "`critical_below` of RegionOptions is in [0, 1), got $critical_below",
-            ),
-        )
-        check_positive(:RegionOptions, :critical_above, critical_above; strict = false)
-        return new(critical_below, critical_above)
-    end
-end
-
-"The regions that [`RegionOptions`](@ref) knows, in the order of the tables."
-const REGIONS = (:compressed_liquid, :vapor, :near_critical, :gas, :saturation)
+# ---- the critical point and the saturation line of a model ------------------------------------------------
 
 """
     region_context(model) -> Union{Nothing,NamedTuple}
 
-What the regions need of a model: `(; Tc, pc, saturation)`, the critical temperature and pressure and a function
+What the region near the critical point ([`CriticalRegion`](@ref)) and the saturation points need of a model: `(; Tc, pc, saturation)`, the critical temperature and pressure and a function
 `saturation(T)` that gives its saturation pressure (`NaN` where it has none). `nothing`, the default, means that
-the model cannot say, and the statistics have the region `:all` only. The extension of Clapeyron has it for its
+the model cannot say. The extension of Clapeyron has it for its
 equations.
 """
 region_context(model) = nothing
 
-"""
-    classify_region(options, T, p, context; phase = "") -> Symbol
-
-The region of the state `(T, p)` ([`RegionOptions`](@ref)); `p` is `NaN` for a saturation point. `phase` (the
-phase of the data) decides when the model has no saturation pressure at `T`.
-"""
-function classify_region(
-    o::RegionOptions,
-    T::Real,
-    p::Real,
-    ctx;
-    phase::AbstractString = "",
-)
-    Tr = T / ctx.Tc
-    isfinite(Tr) || return :unclassified
-    lo, hi = 1 - o.critical_below, 1 + o.critical_above
-    if !isfinite(p)
-        # a saturation point: the pressure is the saturation pressure of the model
-        Tr < 1 || return :unclassified
-        ps = ctx.saturation(T)
-        pr = isfinite(ps) ? ps / ctx.pc : NaN
-        return Tr >= lo && pr >= lo ? :near_critical : :saturation
-    end
-    pr = p / ctx.pc
-    if Tr >= lo && pr >= lo && (Tr <= hi || pr <= hi)
-        return :near_critical
-    end
-    Tr >= 1 && return :gas
-    ps = ctx.saturation(T)
-    isfinite(ps) && return p > ps ? :compressed_liquid : :vapor
-    return occursin("liquid", lowercase(phase)) ? :compressed_liquid : :vapor
-end
-
 # ---- options of the report -----------------------------------------------------------------------------------
 
 """
-    ReportOptions(; subsets, deviation, deviation_unit, regions, by_region, min_points, quantile)
+    ReportOptions(; subsets, deviation, deviation_unit, by_region, min_points, quantile)
 
 What the statistics of a fit show. `subsets` are the subsets of the data (the validation points guide a fit
 and the test points are only for this report, so that its number is not tuned). `deviation = :auto` takes the
 log of the ratio for positive properties and the absolute difference for the others ([`auto_deviation`](@ref));
 any kind of [`DeviationSpec`](@ref) (`:relative`, `:log`, `:smape`, `:absolute`...) forces one for all, in
-`deviation_unit`. `regions` ([`RegionOptions`](@ref)) and `by_region = false` turn the regions off.
+`deviation_unit`. `by_region = false` leaves out the rows of the points near the critical point.
 `min_points` marks the cells with fewer points as unreliable and `quantile` is the level of the tail (`0.95`)
 that is reported as `tail_abs`. `uncertainty = false` leaves out the uncertainty of the properties from the
 covariance of the coefficients (with the coverage factor `coverage`, 2 by default) that the report of a Helmholtz
@@ -142,7 +75,6 @@ Base.@kwdef struct ReportOptions <: AbstractFitOptions
     subsets::Vector{Symbol} = [:train, :validation, :test]
     deviation::Symbol = :auto
     deviation_unit::Symbol = :percent
-    regions::RegionOptions = RegionOptions()
     by_region::Bool = true
     min_points::Int = 20
     quantile::Float64 = 0.95
@@ -152,7 +84,6 @@ Base.@kwdef struct ReportOptions <: AbstractFitOptions
         subsets,
         deviation,
         deviation_unit,
-        regions,
         by_region,
         min_points,
         quantile,
@@ -181,7 +112,6 @@ Base.@kwdef struct ReportOptions <: AbstractFitOptions
             collect(Symbol, subsets),
             deviation,
             deviation_unit,
-            regions,
             by_region,
             min_points,
             quantile,
@@ -209,6 +139,10 @@ Tables.jl (`DataFrame(stats)`), and `table_string` gives it as text, Markdown, H
 
 The deviation of the rows is chosen by property ([`auto_deviation`](@ref)), so the numbers of different
 properties are not on the same scale: compare the same property between subsets and regions.
+
+The phase is the one that the source of the points gives. The region is `:all` for all the points of the
+property and phase and, when `data` has some of them near the critical point ([`CriticalRegion`](@ref)),
+`:near_critical` for those and `:away_from_critical` for the others.
 """
 struct FitStatistics
     rows::Vector{NamedTuple}
@@ -278,22 +212,17 @@ function statistics_conditions(g::FitGroup, range::UnitRange{Int}, ctx, model = 
     return conds
 end
 
-# The pressure that places each point of `range` in a region: the measured one, `NaN` for a point on the
-# saturation line, and the pressure of the model for a point that states its density.
-function region_pressure(g::FitGroup, conds, ip, range::UnitRange{Int})
-    ip === nothing && return fill(NaN, length(range))
-    has_states(g, range) || return view(g.conditions[ip], range)
-    return [
-        isfinite(g.density[i]) ? conds[ip][j] : g.conditions[ip][i] for
-        (j, i) in enumerate(range)
-    ]
-end
+# The points near the critical point and the others, as `region => positions` in `near`; empty when there
+# are none near it.
+region_parts(near) =
+    any(near) ? (:near_critical => findall(near), :away_from_critical => findall(!, near)) :
+    ()
 
 """
     fit_statistics(data, model; options = ReportOptions(), context = region_context(model)) -> FitStatistics
 
-The statistics of the deviation of `model` from the points of `data`, by subset, property (and phase) and region
-([`ReportOptions`](@ref)). A cell is also given for all the points of the property (`region = :all`). Points
+The statistics of the deviation of `model` from the points of `data`, by subset, property and phase
+([`ReportOptions`](@ref)), with the points near the critical point apart as in the groups of `data`. Points
 without a pressure (vapor pressures, saturated densities) are evaluated at the saturation pressure of the model,
 and those that state their density in place of the pressure at the pressure of the model at that state.
 """
@@ -305,7 +234,7 @@ function fit_statistics(
     title::AbstractString = "",
 )
     rows = NamedTuple[]
-    use_regions = options.by_region && context !== nothing
+    data, near = joined_regions(data)
     for subset in options.subsets, (ig, g) in enumerate(data.groups)
         range = subset_range(g, subset)
         isempty(range) && continue
@@ -337,22 +266,9 @@ function fit_statistics(
                 deviation_stats(dev, options.quantile),
             ),
         )
-        use_regions || continue
-        ip = findfirst(==(:pressure), g.args)
-        it = findfirst(==(:temperature), g.args)
-        it === nothing && continue
-        original_p = region_pressure(g, conds, ip, range)
-        regions = [
-            classify_region(
-                options.regions,
-                conds[it][j],
-                original_p[j],
-                context;
-                phase = g.phase,
-            ) for j in eachindex(range)
-        ]
-        for region in unique(regions)
-            idx = findall(==(region), regions)
+        options.by_region || continue
+        for (region, idx) in region_parts(view(near[ig], range))
+            isempty(idx) && continue
             push!(
                 rows,
                 merge(

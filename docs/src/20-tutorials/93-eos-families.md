@@ -129,12 +129,11 @@ For an associating molecule, the SAFT equations and CPA include `epsilon_assoc` 
 
 ## What can and cannot be differentiated
 
-The `:optimization` backend takes the gradient of the loss through the whole equation with dual numbers (ForwardDiff). Two things stop it:
+The `:optimization` backend takes the gradient of the loss through the whole equation with dual numbers (ForwardDiff). Clapeyron keeps the parameters of the cubic equations, of their alpha functions and translations and of the **CPA** in `Float64` fields, where a dual number does not fit. For a fit, the extension swaps those parts for twins: the same equations of Clapeyron with fields of any number type. So the five families of this page have derivatives, also in the **acentric factor** of the alpha function and in the **critical volume** of the translation, which live in submodels of the equation.
 
-1. The parameters of the **CPA** of Clapeyron have a fixed `Float64` type (`CPAParam`), so a dual number cannot be put in them.
-2. The **acentric factor** of the alpha function and the **critical volume** of the translation live in submodels of the equation, which `EstimationModel` of Clapeyron cannot set (it fails with `UndefVarError: recursive_getparam`, a misspelled function in Clapeyron 0.6.29). This package sets them itself, and they have fixed `Float64` fields too.
+`differentiation_hint(problem.build)` says which kind a model is: `:forward` for these five, and `:finite` for a model with a part that has no twin. The package computes no finite differences: a model without derivatives goes to a **derivative-free** solver, Powell's BOBYQA (`NLopt.LN_BOBYQA()` of `OptimizationNLopt`), which builds a quadratic model of the loss from about ``2n+1`` evaluations and respects the bounds.
 
-Both are reported by `differentiation_hint(problem.build)`. For those models the fit uses a **derivative-free** solver, Powell's BOBYQA (`NLopt.LN_BOBYQA()` of `OptimizationNLopt`), which builds a quadratic model of the loss from about ``2n+1`` evaluations and respects the bounds. With ``n`` parameters, finite differences cost ``n+1`` evaluations of the model *at every iteration*: on this problem the five families took more than 25 minutes with finite differences and about three with BOBYQA. Both parameters stay free in the fit, even though fitting them is not the usual practice (``\omega`` is a property of the molecule and the volume translation is normally set from the density at a reference temperature): they are the knobs that make the cubic equations competitive for the liquid, and the comparison shows what they buy.
+The acentric factor and the critical volume stay free in the fit, even though fitting them is not the usual practice (``\omega`` is a property of the molecule and the volume translation is normally set from the density at a reference temperature): they are the knobs that make the cubic equations competitive for the liquid, and the comparison shows what they buy.
 
 ## Fitting and comparing
 

@@ -144,7 +144,7 @@ end
     )
     @test newton.losses.train < 1.0e-8
     # Errors.
-    @test_throws ArgumentError fit_parameters(prob)
+    @test_throws ArgumentError fit_parameters(prob; optimizer = :none)
     @test_throws DimensionMismatch fit_parameters(
         prob;
         optimizer = OptimizationOptimJL.NelderMead(),

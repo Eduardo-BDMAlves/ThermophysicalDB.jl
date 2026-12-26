@@ -1,5 +1,5 @@
 # The data of a fit: the points of a selection put in groups that a model can evaluate at once,
-# each group of one property and one phase, with the points of each subset (training,
+# each group of one property and one phase (and, near the critical point, of that region), with the points of each subset (training,
 # validation, test) next to each other. The subsets are made by reference: the points of one
 # article are never in two subsets, so that the validation is not done with points that the
 # fit has already seen through another property of the same article.
@@ -23,6 +23,8 @@ automatic balance of the groups reads it (see `balance` in [`fit_parameters`](@r
 `density` is the amount density (mol/m3) of the points that state their density in place of the
 pressure (an isochore, see [`StateTable`](@ref)), whose pressure is then `NaN`, and `NaN` for the
 others; it is empty when no point of the group does (see [`state_pressure`](@ref)).
+`region` is `:near_critical` for the points near the critical point, which are a group of their own
+(see [`CriticalRegion`](@ref)), and `:all` for the others.
 """
 struct FitGroup{N}
     property::String
@@ -38,6 +40,7 @@ struct FitGroup{N}
     weights::Vector{Float64}
     uncertainty::Vector{Float64}
     density::Vector{Float64}
+    region::Symbol
 end
 
 # A group without the weights of the points (every point counts the same) and, then, without
@@ -115,7 +118,45 @@ FitGroup(
     Float64[],
 )
 
+# A group that is not of a region.
+FitGroup(
+    property,
+    phase,
+    unit,
+    to_si,
+    args,
+    conditions,
+    y,
+    reference,
+    ranges,
+    scale,
+    weights,
+    uncertainty,
+    density,
+) = FitGroup(
+    property,
+    phase,
+    unit,
+    to_si,
+    args,
+    conditions,
+    y,
+    reference,
+    ranges,
+    scale,
+    weights,
+    uncertainty,
+    density,
+    :all,
+)
+
 Base.length(g::FitGroup) = length(g.y)
+
+"The phase of a group for the tables and the figures, with its region when it has one."
+phase_label(phase::AbstractString, region::Symbol) =
+    region === :all ? String(phase) :
+    string(phase, isempty(phase) ? "" : ", ", replace(string(region), '_' => ' '))
+phase_label(g::FitGroup) = phase_label(g.phase, g.region)
 
 "Whether some point of `g` in `range` states its density in place of the pressure."
 has_states(g::FitGroup, range) =
@@ -144,7 +185,9 @@ reference, and empty otherwise. With
 whatever its number of points; with `false` it is the sum, and every point counts the same.
 `skipped` is the number of points left out because the value or a condition is missing, and
 `screening` holds the [`OutlierResult`](@ref) of the outliers that `fit_data(...; outliers = ...)` left
-out (empty without it): `reasons(data.screening[1])` says why each point was excluded.
+out (empty without it): `reasons(data.screening[1])` says why each point was excluded. `group_weights`
+are the multipliers of the properties, and `critical_region` is the [`CriticalRegion`](@ref) with its
+critical point (`nothing` when the points near it are not apart).
 """
 struct FitData
     groups::Vector{FitGroup}
@@ -154,11 +197,34 @@ struct FitData
     mean::Bool
     skipped::Int
     screening::Vector{OutlierResult}
+    group_weights::Dict{String,Float64}
+    critical_region::Union{Nothing,CriticalRegion}
 end
 
-# Data without a screening of outliers.
-FitData(groups, references, reference_subset, split_by, mean, skipped) =
-    FitData(groups, references, reference_subset, split_by, mean, skipped, OutlierResult[])
+# Data without a screening of outliers or a region near the critical point.
+FitData(
+    groups,
+    references,
+    reference_subset,
+    split_by,
+    mean,
+    skipped,
+    screening = OutlierResult[],
+) = FitData(
+    groups,
+    references,
+    reference_subset,
+    split_by,
+    mean,
+    skipped,
+    screening,
+    Dict{String,Float64}(),
+    nothing,
+)
+
+# A copy with some fields changed.
+with_fields(x::T; changes...) where {T<:Union{FitGroup,FitData}} =
+    Base.typename(T).wrapper((get(changes, n, getfield(x, n)) for n in fieldnames(T))...)
 
 Base.length(d::FitData) = sum(length, d.groups; init = 0)
 
@@ -283,7 +349,8 @@ end
 
 """
     fit_data(source, model; property = nothing, split = (0.7, 0.15, 0.15), split_by = :stratified,
-             seed = 1, shuffle = true, group_weights = :mean, kwargs...) -> FitData
+             seed = 1, shuffle = true, group_weights = :mean,
+             critical_region = CriticalRegion(), kwargs...) -> FitData
 
 The points of `source` (a selection, a table, or what [`plotdata`](@ref) takes, with its
 `kwargs` such as `unit`) in groups for fitting `model`: one group for each property and phase.
@@ -295,6 +362,11 @@ points that state a density, a molar or a specific volume in place of the pressu
 [`StateTable`](@ref)): their density goes in the `density` of the group, in mol/m3 (a mass basis
 through [`state_molar_mass`](@ref)), and the model is evaluated at its own pressure at that state,
 [`state_pressure`](@ref).
+
+A selection of a database is fitted with the points it has: those that were kept with
+`points(db; duplicate = true)` are kept here too. `duplicate` (`false`, `true` or a
+[`DuplicateRules`](@ref), as in [`points`](@ref)) looks for the repeated points again; with a whole
+`Database` as `source` its default is `false`.
 
 `split` gives the shares of the training, validation and test points; `split = nothing` puts
 everything in training. `split_by` says how the points are chosen, in each group of a property
@@ -318,6 +390,56 @@ order; `shuffle = false` keeps the order of the selection. `group_weights` is
 does not drown one with few), `:sum` (every point counts the same) or a dictionary of property
 names and multipliers of the group (the mean, times that number; 1 for those that are not in it).
 
+# The region near the critical point
+
+An equation of state is often far from the data near the critical point, where a small error of the
+temperature or of the pressure is a large one of the density. For a model of a pure fluid that has a
+critical point, the points of each property and phase that are near it are a group of their own
+(`region = :near_critical`), with their row in [`group_report`](@ref) and in the other reports.
+`critical_region` ([`CriticalRegion`](@ref)) says how near, and what they count:
+
+```julia
+fit_data(db, model; component = "propane",
+    critical_region = CriticalRegion(radius = 0.05, weight = Dict("Mass density" => 0.5)))
+```
+
+Every other point stays in the group of its property and phase, and `critical_region = nothing` leaves
+all of them there. The region counts by its share of the training points of the property times its weight,
+$CRITICAL_REGION_WEIGHT by default: with a weight of 1 the loss of the training points is the same as without the
+separation (the automatic balance of the groups, `balance = :auto`, does weigh the region on its own).
+[`fit_plan`](@ref) says how many points are in the region and what they count, and [`edit_plan`](@ref)
+changes it. With `group_weights = :sum`, where every point counts the same, the default is `nothing`. A
+property whose training points are all on one side stays in one group.
+
+# Mixtures
+
+A model of a mixture (one with [`model_components`](@ref), such as a [`ClapeyronModel`](@ref) of
+several components) takes the points of its systems and of their subsystems: for a model of
+carbon dioxide and methane, the points of the binary and of each pure substance. The amounts of
+each point are converted to mole fractions (mass fractions need the molar masses, see
+[`convert_composition`](@ref)) and put in the order of the model, as the conditions `:z1, :z2,
+...`; a point of a system with another compound, or without its amounts, is left out. The
+components of the model are found in the data by their InChIKey ([`component_inchikey`](@ref));
+`component_keys` gives them (InChIKeys or names, in the order of the model) when a name of the
+model is not one that the compound database knows.
+
+A vapor pressure or a boiling temperature of a mixture is a bubble point when the source gives
+the composition of the liquid and a dew point when it gives that of the vapor (the phase of the
+composition, or of the point when the source does not say): the groups are those of the model,
+named after its properties (`"Bubble pressure"`, `"Dew pressure"`, ...; see
+[`mixture_property`](@ref)), and `group_weights` takes those names.
+
+An activity coefficient or an activity is of one component, relative to its pure liquid; those relative to
+infinite dilution are left out. The coefficients of a component at infinite dilution (a mole fraction of zero)
+are a property of their own, `"Activity coefficient at infinite dilution"`, with its group, its weight in
+`group_weights` and its statistics: they are most of the activity coefficients of the archive, and would
+outweigh those at finite concentration in one group. A molality is converted with the molar masses of the
+compound database, and a point without a pressure takes 101.325 kPa.
+
+The mole fractions of two phases of a ternary are the points of a tie line: they are put together as
+[`tie_lines`](@ref) does, and a model of three or more components calculates each one with a flash
+between the two measured phases ([`tie_line_property`](@ref)).
+
 # Outliers and weights of the points
 
 A fit takes the points as they are, and a measurement that is far from all the others (a wrong
@@ -337,7 +459,8 @@ counts thirty times a deviation of 1 % even with [`HuberLoss`](@ref). Two keywor
     points count more. A relative uncertainty below `uncertainty_floor` (default `1e-4`) counts as
     `uncertainty_floor`, and the weights stay within a factor `weight_ratio` (default `100`) of
     the median one, so that a single point with a very small uncertainty does not become the
-    fit. `missing_uncertainty` says what to do with a point that has no uncertainty:
+    fit. [`fit_helmholtz`](@ref) divides every row by its uncertainty by itself and does not use
+    these weights. `missing_uncertainty` says what to do with a point that has no uncertainty:
     `:median` (default) gives it the median weight of its group, `:drop` leaves it out, and a
     number is the relative uncertainty to assume (`0.01` is 1 %).
   - Only measured values enter a fit: `method_kind = :experimental` (default; a kind or a list of
@@ -353,6 +476,7 @@ function fit_data(
     seed::Integer = 1,
     shuffle::Bool = true,
     group_weights = :mean,
+    critical_region = group_weights === :sum ? nothing : CriticalRegion(),
     outliers = nothing,
     disputed::Symbol = :keep,
     weights = :equal,
@@ -360,6 +484,8 @@ function fit_data(
     uncertainty_floor::Real = 1.0e-4,
     weight_ratio::Real = 100.0,
     method_kind = :experimental,
+    component_keys = nothing,
+    duplicate = nothing,
     kwargs...,
 )
     disputed in (:keep, :drop) ||
@@ -374,13 +500,42 @@ function fit_data(
     uncertainty_floor > 0 || throw(ArgumentError("uncertainty_floor must be positive"))
     weight_ratio >= 1 || throw(ArgumentError("weight_ratio must be at least 1"))
     screening = OutlierResult[]
-    source = experimental_values(source, method_kind)
+    source = experimental_values(source, method_kind, duplicate)
+    # The repeated points are decided now: the other filters must not look for them again.
+    selects = source isa DatabaseView && any(k -> !(k in PLOTDATA_KEYS), keys(kwargs))
+    filters = selects ? (; kwargs..., duplicate = true) : values(kwargs)
     states = takes_states(model) ? collect(FIT_STATE_COLUMNS) : false
+    components = model_components(model)
+    mixture = components !== nothing && length(components) > 1
+    table_options =
+        mixture ?
+        (; mixture = true, composition = :mole_fraction, composition_options(model)...) :
+        (;)
     d = if outliers === nothing
-        plotdata(source; kwargs..., states, state_units = nothing)
+        plotdata(source; filters..., states, state_units = nothing, table_options)
     else
-        selection, screening = screen_outliers(source, outliers, disputed; kwargs...)
-        plotdata(selection; states, (k => v for (k, v) in kwargs if k in PLOTDATA_KEYS)...)
+        selection, screening = screen_outliers(source, outliers, disputed; filters...)
+        plotdata(
+            selection;
+            states,
+            table_options,
+            (k => v for (k, v) in pairs(filters) if k in PLOTDATA_KEYS)...,
+        )
+    end
+    mixture && check_mixture_columns(d)
+    # The mole fractions of the components of a model of a mixture, in its order, and the
+    # property of the model that each point measures (see `mixture_property`).
+    keys_ =
+        !mixture ? String[] :
+        component_keys === nothing ? component_keys_of(model) :
+        model_compound_keys(components::Vector{String}, component_keys)
+    amounts, fitted, component_column, ties = if mixture
+        described_amounts!(mixture_amounts(d, keys_), model),
+        mixture_properties(d, model),
+        property_components(d, keys_),
+        fitted_tie_lines(d, model, keys_)
+    else
+        nothing, nothing, nothing, nothing
     end
     density_column =
         states === false ? nothing : state_density(d, Float64(state_molar_mass(model)))
@@ -397,17 +552,12 @@ function fit_data(
     else
         property isa AbstractString ? [String(property)] : collect(String, property)
     end
-    mean, multipliers = if group_weights isa AbstractDict
-        true, Dict{String,Float64}(String(k) => Float64(v) for (k, v) in group_weights)
-    elseif group_weights in (:mean, :sum)
-        group_weights === :mean, Dict{String,Float64}()
-    else
-        throw(
-            ArgumentError(
-                "group_weights is :mean, :sum or a dictionary of properties, got $(repr(group_weights))",
-            ),
-        )
-    end
+    critical_region isa Union{Nothing,CriticalRegion} || throw(
+        ArgumentError(
+            "critical_region is a CriticalRegion or nothing, got $(repr(critical_region))",
+        ),
+    )
+    mean, multipliers = group_multipliers(group_weights)
     property_column = column(d, :property)
     phase_column = column(d, :phase)
     value_column = column(d, :value)
@@ -426,45 +576,72 @@ function fit_data(
         end
     end
     conditions = Dict{Symbol,Vector{Float64}}()
-    condition(name) = get!(() -> conditions_si(d, name), conditions, name)
+    mixture && place_activities!(fitted, amounts, component_column, d, model, keys_, source)
+    mixture && place_tie_lines!(fitted, conditions, d, model, amounts, ties)
+    condition(name) = get!(conditions, name) do
+        mixture && name === :component && return component_column
+        amounts !== nothing && is_composition_arg(name) ?
+        composition_column(amounts, name) : conditions_si(d, name)
+    end
+    # the conditions as the model takes them for each property (`adapt_condition`)
+    adapted = Dict{Tuple{String,Symbol},Vector{Float64}}()
+    target_condition(target, a) = get!(adapted, (target, a)) do
+        adapt_condition(model, target, a, condition(a), () -> condition(:temperature))
+    end
     entries = Tuple{String,String,Tuple{Vararg{Symbol}},Vector{Int}}[]
     skipped = 0
+    needs_uncertainty = weighted && missing_uncertainty === :drop
     for name in names
-        args = model_args(model, name)
-        columns = map(condition, args)
         in_property = findall(==(name), property_column)
         isempty(in_property) && throw(
             ArgumentError(
                 "the data have no points of $(repr(name)); they have $(join(repr.(properties(d)), ", "))",
             ),
         )
-        needs_uncertainty = weighted && missing_uncertainty === :drop
-        ip = density_column === nothing ? nothing : findfirst(==(:pressure), args)
-        # a point without its pressure counts when it states its density instead
-        conditions_known(i) =
-            ip === nothing ? all(c -> isfinite(c[i]), columns) :
-            all(j -> j == ip || isfinite(columns[j][i]), eachindex(columns)) &&
-            (isfinite(columns[ip][i]) || isfinite(density_column[i]))
-        usable = filter(
-            i ->
-                isfinite(value_column[i]) &&
-                conditions_known(i) &&
-                (!needs_uncertainty || positive_finite(uncertainty_column[i])),
-            in_property,
-        )
-        skipped += length(in_property) - length(usable)
-        for phase in unique(phase_column[usable])
-            rows = filter(i -> phase_column[i] == phase, usable)
-            units = unique(unit_column[rows])
-            length(units) == 1 || throw(
-                ArgumentError(
-                    "the values of $(repr(name)) have several units ($(join(units, ", "))); give `unit = ...` to convert them",
-                ),
+        # A model of a mixture can see several properties in one of the data (the bubble and
+        # the dew pressure in a vapor pressure); a point that it cannot place is left out.
+        targets = mixture ? unique(fitted[in_property]) : [String(name)]
+        for target in targets
+            in_target =
+                mixture ? filter(i -> fitted[i] == target, in_property) : in_property
+            if isempty(target)
+                skipped += length(in_target)
+                continue
+            end
+            args = model_args(model, target)
+            columns = map(a -> target_condition(target, a), args)
+            ip = density_column === nothing ? nothing : findfirst(==(:pressure), args)
+            # a point without its pressure counts when it states its density instead
+            conditions_known(i) =
+                ip === nothing ? all(c -> isfinite(c[i]), columns) :
+                all(j -> j == ip || isfinite(columns[j][i]), eachindex(columns)) &&
+                (isfinite(columns[ip][i]) || isfinite(density_column[i]))
+            usable = filter(
+                i ->
+                    isfinite(value_column[i]) &&
+                    conditions_known(i) &&
+                    (!needs_uncertainty || positive_finite(uncertainty_column[i])),
+                in_target,
             )
-            push!(entries, (name, phase, args, rows))
+            skipped += length(in_target) - length(usable)
+            for phase in unique(phase_column[usable])
+                rows = filter(i -> phase_column[i] == phase, usable)
+                units = unique(unit_column[rows])
+                length(units) == 1 || throw(
+                    ArgumentError(
+                        "the values of $(repr(name)) have several units ($(join(units, ", "))); give `unit = ...` to convert them",
+                    ),
+                )
+                push!(entries, (target, phase, args, rows))
+            end
         end
     end
     isempty(entries) && throw(ArgumentError("there are no points to fit"))
+    # the groups whose values come from the states that other groups solve go after them
+    sort!(entries; by = e -> group_rank(model, e[1]), alg = Base.Sort.MergeSort)
+    link =
+        mixture ? link_tie_lines!(equilibrium_links(d, entries, reference_of), ties) :
+        nothing
     shares = if split === nothing
         (1.0, 0.0, 0.0)
     else
@@ -489,9 +666,8 @@ function fit_data(
         end
         subset_of = split_by_reference(sizes, reference_keys, shares, seed)
     end
-    groups = FitGroup[]
-    for (name, phase, args, rows) in entries
-        subsets = if split === nothing
+    all_subsets = map(entries) do (name, phase, args, rows)
+        if split === nothing
             fill(0x01, length(rows))
         elseif split_by === :reference
             [subset_of[reference_of[i]] for i in rows]
@@ -510,6 +686,17 @@ function fit_data(
                 out
             end
         end
+    end
+    # the values of one experiment are in the same subset: the one of its first group
+    link === nothing || split === nothing || same_subsets!(all_subsets, entries, link)
+    region, saturation = located_region(
+        critical_region,
+        model,
+        critical_lookup(d, source, something(component_keys, components, Some(nothing))),
+    )
+    groups = FitGroup[]
+    for (e, (name, phase, args, rows)) in enumerate(entries)
+        subsets = all_subsets[e]
         order = sortperm(subsets; alg = Base.Sort.MergeSort)
         rows = rows[order]
         counts = [count(==(UInt8(k)), subsets) for k = 1:3]
@@ -533,29 +720,491 @@ function fit_data(
         else
             Float64[]
         end
-        push!(
-            groups,
-            FitGroup(
-                name,
-                phase,
-                unit_column[rows[1]],
-                to_si,
-                args,
-                map(a -> condition(a)[rows], args),
-                value_column[rows] .* to_si,
-                reference_of[rows],
-                ranges,
-                get(multipliers, name, 1.0),
-                point_weights,
-                relative_uncertainty(uncertainty_column[rows], value_column[rows]),
-                group_density(density_column, rows, args, condition),
-            ),
+        link === nothing || (point_weights = shared_weights(point_weights, rows, link))
+        whole = FitGroup(
+            name,
+            phase,
+            unit_column[rows[1]],
+            to_si,
+            args,
+            map(a -> target_condition(name, a)[rows], args),
+            value_column[rows] .* to_si,
+            reference_of[rows],
+            ranges,
+            get(multipliers, name, 1.0),
+            point_weights,
+            relative_uncertainty(uncertainty_column[rows], value_column[rows]),
+            group_density(density_column, rows, args, condition),
         )
+        append!(groups, region_groups(whole, model, region, saturation, mean))
     end
-    return FitData(groups, reference_keys, subset_of, split_by, mean, skipped, screening)
+    return FitData(
+        groups,
+        reference_keys,
+        subset_of,
+        split_by,
+        mean,
+        skipped,
+        screening,
+        multipliers,
+        region,
+    )
+end
+
+# ---- the region near the critical point -----------------------------------------------------
+
+# What `group_weights` says: whether the loss of a group is its mean, and the multipliers.
+function group_multipliers(group_weights)
+    group_weights === :mean && return true, Dict{String,Float64}()
+    group_weights === :sum && return false, Dict{String,Float64}()
+    group_weights isa AbstractDict || throw(
+        ArgumentError(
+            "group_weights is :mean, :sum or a dictionary of properties, got $(repr(group_weights))",
+        ),
+    )
+    all(k -> k isa AbstractString, keys(group_weights)) || throw(
+        ArgumentError(
+            "the keys of `group_weights` are names of properties; the weight of the points near the critical point is that of `critical_region = CriticalRegion(weight = ...)`",
+        ),
+    )
+    return true, Dict{String,Float64}(String(k) => Float64(v) for (k, v) in group_weights)
+end
+
+# The region with its critical point (that of the user, or `measured()`, or that of the model) and the
+# saturation pressure of the model; `nothing` when the points near the critical point are not apart.
+function located_region(region, model, measured)
+    none = (nothing, T -> NaN)
+    region === nothing && return none
+    components = model_components(model)
+    components !== nothing && length(components) > 1 && return none
+    context = region_context(model)
+    point = region.point
+    if point === nothing
+        context === nothing && return none
+        point = something(measured(), (; T = context.Tc, p = context.pc))
+    end
+    saturation = context === nothing ? (T -> NaN) : context.saturation
+    return CriticalRegion(; region.radius, region.weight, point), saturation
+end
+
+# A function that gives the critical point measured in the points of `d` or, when the filters of the
+# user left it out, in the database of `source` for the compound in `names`.
+critical_lookup(d, source, names) =
+    () -> something(
+        critical_pair(critical_constants(d, :median)),
+        database_critical_point(source, names),
+        Some(nothing),
+    )
+
+database_critical_point(source, names) = nothing
+database_critical_point(::Union{Database,DatabaseView}, ::Nothing) = nothing
+function database_critical_point(source::Union{Database,DatabaseView}, names)
+    db = source isa Database ? source : source.database
+    try
+        found = points(db; component = names, exact = true, match = :all)
+        return critical_pair(
+            critical_constants(experimental_values(found, :experimental, nothing)),
+        )
+    catch err
+        # a compound or a property that the database does not have
+        err isa ArgumentError || rethrow()
+        return nothing
+    end
+end
+
+# The data with other weights of the properties or another region near the critical point, as `fit_data`
+# would have made it. A region without its point takes that of the data.
+function with_weights(data::FitData, model, group_weights, critical_region)
+    mean, multipliers =
+        group_weights === nothing ? (data.mean, data.group_weights) :
+        group_multipliers(group_weights)
+    known = data.critical_region === nothing ? nothing : data.critical_region.point
+    region, saturation = located_region(critical_region, model, () -> known)
+    whole, _ = joined_regions(data)
+    groups = FitGroup[]
+    for g in whole.groups
+        scaled = with_fields(g; scale = get(multipliers, g.property, 1.0))
+        append!(groups, region_groups(scaled, model, region, saturation, mean))
+    end
+    return with_fields(
+        data;
+        groups,
+        mean,
+        group_weights = multipliers,
+        critical_region = region,
+    )
+end
+
+# Tells the user what the region near the critical point is, how many points it has and their weight.
+function notify_region(data::FitData)
+    near = [g for g in data.groups if g.region === :near_critical]
+    isempty(near) && return nothing
+    n = sum(length, near)
+    rows = map(near) do g
+        weight = short(region_weight(data.critical_region, g.property))
+        "\n  $(g.property), $(g.phase): $(length(g)) points, weight $weight"
+    end
+    @info "$n of the $(length(data)) points are near the critical point, $(data.critical_region)$(join(rows))\nTo change it before the fit: `plan = edit_plan(plan; critical_region = CriticalRegion(radius = 0.05, weight = 1.0))`"
+    return nothing
+end
+
+# The points of a property and phase as one group, or as two when some are near the critical point.
+# With a weight of 1 for the region, the share of the training points in the scale keeps the loss of the
+# two together that of the one.
+function region_groups(g::FitGroup, model, region, saturation, mean::Bool)
+    it = findfirst(==(:temperature), g.args)
+    (region === nothing || it === nothing) && return (g,)
+    ip = findfirst(==(:pressure), g.args)
+    near = map(eachindex(g.y)) do i
+        T = g.conditions[it][i]
+        p = ip === nothing ? NaN : g.conditions[ip][i]
+        # the pressure of a point that states its density is only needed near the critical temperature
+        if !isfinite(p) &&
+           !isempty(g.density) &&
+           isfinite(g.density[i]) &&
+           near_critical_temperature(region, T)
+            p = Float64(state_pressure(model, g.density[i], T, ()))
+            isfinite(p) || return false
+        end
+        near_critical(region, T, p, saturation)
+    end
+    weight = region_weight(region, g.property)
+    all(near) && return (with_fields(g; region = :near_critical, scale = g.scale * weight),)
+    train = g.ranges[1]
+    inside = count(view(near, train))
+    (inside == 0 || inside == length(train)) && return (g,)
+    share = mean ? inside / length(train) : 1.0
+    rest = mean ? 1 - share : 1.0
+    return (
+        group_part(g, .!near, g.scale * rest, :all),
+        group_part(g, near, g.scale * share * weight, :near_critical),
+    )
+end
+
+# The points of `g` where `keep` is true, in the same order.
+function group_part(g::FitGroup, keep, scale::Real, region::Symbol)
+    idx = findall(keep)
+    part(v) = isempty(v) ? v : v[idx]
+    stops = cumsum([count(view(keep, r)) for r in g.ranges])
+    return with_fields(
+        g;
+        conditions = map(part, g.conditions),
+        y = g.y[idx],
+        reference = g.reference[idx],
+        ranges = (1:stops[1], (stops[1]+1):stops[2], (stops[2]+1):stops[3]),
+        scale = Float64(scale),
+        weights = part(g.weights),
+        uncertainty = part(g.uncertainty),
+        density = part(g.density),
+        region,
+    )
+end
+
+# The data with the points near the critical point back in the group of their property and phase, and
+# which points of each group they are.
+function joined_regions(data::FitData)
+    joined, near = FitGroup[], Vector{Bool}[]
+    for g in data.groups
+        mark = fill(g.region === :near_critical, length(g))
+        # only a group near the critical point goes back: others with the same name are apart on purpose
+        k =
+            g.region === :all ? nothing :
+            findfirst(
+                o -> o.property == g.property && o.phase == g.phase && o.args == g.args,
+                joined,
+            )
+        if k === nothing
+            push!(joined, with_fields(g; region = :all))
+            push!(near, mark)
+        else
+            near[k] = joined_columns(joined[k], g, near[k], mark)
+            joined[k] = join_groups(joined[k], g)
+        end
+    end
+    return with_fields(data; groups = joined), near
+end
+
+# A column of the points of two groups, sorted by subset.
+joined_columns(a::FitGroup, b::FitGroup, va, vb) =
+    reduce(vcat, ([va[a.ranges[k]]; vb[b.ranges[k]]] for k = 1:3))
+
+function join_groups(a::FitGroup, b::FitGroup)
+    # the columns that are empty stand for the same value at every point
+    full(v, g, x) = isempty(v) ? fill(x, length(g)) : v
+    both(va, vb) = joined_columns(a, b, va, vb)
+    optional(name, x) =
+        isempty(getfield(a, name)) && isempty(getfield(b, name)) ? Float64[] :
+        both(full(getfield(a, name), a, x), full(getfield(b, name), b, x))
+    stops = cumsum([length(a.ranges[k]) + length(b.ranges[k]) for k = 1:3])
+    return with_fields(
+        a;
+        conditions = map(both, a.conditions, b.conditions),
+        y = both(a.y, b.y),
+        reference = both(a.reference, b.reference),
+        ranges = (1:stops[1], (stops[1]+1):stops[2], (stops[2]+1):stops[3]),
+        weights = optional(:weights, 1.0),
+        uncertainty = optional(:uncertainty, NaN),
+        density = optional(:density, NaN),
+    )
 end
 
 positive_finite(x) = isfinite(x) && x > 0
+
+# The subset of each value of an experiment of several values is the one of its value in the first
+# group (in the order of `entries`).
+function same_subsets!(all_subsets, entries, link)
+    chosen = Dict{Int32,UInt8}()
+    for (e, (_, _, _, rows)) in enumerate(entries)
+        subsets = all_subsets[e]
+        for (k, i) in enumerate(rows)
+            l = link[i]
+            l == 0 && continue
+            subsets[k] = get!(chosen, l, subsets[k])
+        end
+    end
+    return all_subsets
+end
+
+# The weights of the points of a group (empty when they count the same) when the values of one
+# experiment share its weight: each of the `m` values of an experiment counts `1/m`.
+function shared_weights(weights, rows, link)
+    any(i -> link[i] != 0, rows) || return weights
+    counts = Dict{Int32,Int}()
+    for l in link
+        l == 0 || (counts[l] = get(counts, l, 0) + 1)
+    end
+    out = isempty(weights) ? ones(length(rows)) : copy(weights)
+    for (k, i) in enumerate(rows)
+        l = link[i]
+        l == 0 || (out[k] /= counts[l])
+    end
+    return out
+end
+
+# ---- mixtures ----------------------------------------------------------------------------
+
+# A table made by `fit_data` for a mixture has the compounds of each point; one given as a table
+# of points has to be made with `table(...; mixture = true, composition = :mole_fraction)`.
+function check_mixture_columns(d::PlotData)
+    names = keys(parent(d.table))
+    all(in(names), (:compound1, :xphase1)) || throw(
+        ArgumentError(
+            "a model of a mixture needs the compounds of each point: give a selection " *
+            "(`points(...)`), or a table made with `table(...; mixture = true, " *
+            "composition = :mole_fraction)`",
+        ),
+    )
+    return nothing
+end
+
+const INCHIKEY_PATTERN = r"^[A-Z]{14}-[A-Z]{10}-[A-Z]$"
+
+"""
+    component_inchikey(name; database = nothing, online = true) -> String
+
+The InChIKey of the compound `name` (a name, a CAS number, an InChIKey, ... as
+[`lookup_compounds`](@ref) takes it), from the compound database of the package
+([`compound_database`](@ref)), and from PubChem with `online = true` when the database does not
+have it. [`fit_data`](@ref) uses it to find the components of a model of a mixture in the
+systems of the data. A text that is already an InChIKey is returned as it is. Of several compounds with
+that name, it is the one that has it as its main name or, if none does, as its IUPAC name.
+"""
+function component_inchikey(
+    name::AbstractString;
+    database::Union{Nothing,CompoundDB} = nothing,
+    online::Bool = true,
+)
+    occursin(INCHIKEY_PATTERN, name) && return String(name)
+    db = database === nothing ? compound_database() : database
+    found = lookup_compounds(db, name; online, choose = :all)
+    exact = findall(k -> k ∉ (:contains, :similar), found.match)
+    keys_ = values_by_main_name(db, found, exact, name) do rows
+        unique(filter(!isempty, found.inchikey[rows]))
+    end
+    isempty(keys_) && throw(
+        ArgumentError(
+            "no compound with an InChIKey is called $(repr(name)) in the compound database" *
+            (online ? " or in PubChem" : "") *
+            "; give the InChIKeys of the components to `fit_data` (`component_keys = [...]`)",
+        ),
+    )
+    length(keys_) == 1 || throw(
+        ArgumentError(
+            "$(repr(name)) is more than one compound ($(join(keys_, ", "))); give the InChIKeys " *
+            "of the components to `fit_data` (`component_keys = [...]`)",
+        ),
+    )
+    return keys_[1]
+end
+
+# The different values that `values_of(rows)` gives for the records `rows` of `found`, all with the name `name`. When they
+# are several, it is the one of the records with `name` as their main name, or else as their IUPAC name, if those have
+# only one: PubChem lists "methanol" among the names of 1,4-benzodioxane-2-methanol too.
+function values_by_main_name(
+    values_of::F,
+    db::CompoundDB,
+    found,
+    rows,
+    name::AbstractString,
+) where {F}
+    values_ = values_of(rows)
+    length(values_) > 1 || return values_
+    wanted = normalize_name(name)
+    for main in (i -> found.name[i], i -> db.iupac[found.id[i]])
+        same = values_of(filter(i -> normalize_name(main(i)) == wanted, rows))
+        length(same) == 1 && return same
+    end
+    return values_
+end
+
+# The identities of the components of a model, as `table(...; mixture = true)` writes them.
+function model_compound_keys(components::AbstractVector{<:AbstractString}, given)
+    length(given) == length(components) || throw(
+        DimensionMismatch(
+            "component_keys has $(length(given)) entries and the model $(length(components)) components",
+        ),
+    )
+    return [component_inchikey(String(c)) for c in given]
+end
+
+# The mole fraction of each component of the model at each point, one column per component:
+# the amounts of the system put in the order of the model, `0` for a component that the system
+# does not have and `1` for the one of a pure substance. `NaN` in every column for a point
+# whose system has a compound that the model does not have, or an amount that is not known.
+function mixture_amounts(d::PlotData, keys_::AbstractVector{<:AbstractString})
+    t = parent(d.table)
+    n = length(column(d, :property))
+    position = Dict{String,Int}(k => i for (i, k) in enumerate(keys_))
+    out = [zeros(n) for _ in keys_]
+    compound = (t.compound1, t.compound2, t.compound3)
+    amount = (t.x1, t.x2, t.x3)
+    @inbounds for i = 1:n
+        nc = count(c -> !isempty(c[i]), compound)
+        ok = nc > 0
+        for j = 1:nc
+            k = get(position, compound[j][i], 0)
+            x = nc == 1 ? 1.0 : amount[j][i]
+            if k == 0 || !isfinite(x)
+                ok = false
+                break
+            end
+            out[k][i] = x
+        end
+        if !ok
+            for c in out
+                c[i] = NaN
+            end
+        end
+    end
+    return out
+end
+
+# The amounts without those of the points that the model does not describe (`takes_composition`).
+function described_amounts!(amounts, model)
+    for i in eachindex(first(amounts))
+        x = [c[i] for c in amounts]
+        all(isfinite, x) && !takes_composition(model, x) || continue
+        foreach(c -> c[i] = NaN, amounts)
+    end
+    return amounts
+end
+
+# The component of the model that the property of each point refers to (the mole fraction of a
+# component in a phase), as its position in the model; `NaN` for a property of the whole system.
+function property_components(d::PlotData, keys_::AbstractVector{<:AbstractString})
+    t = parent(d.table)
+    :property_compound in keys(t) || return fill(NaN, length(column(d, :property)))
+    position = Dict{String,Int}(k => i for (i, k) in enumerate(keys_))
+    return [Float64(get(position, c, 0)) for c in t.property_compound]
+end
+
+# The experiment of each point of a bubble or a dew point or of a flash, as a number: the values
+# that one experiment measured together (the temperature of a bubble point and the composition of
+# its vapor) have the same reference, the same conditions and the same composition, and in the
+# archive each is a point of its own. `0` for a point that no other point of `entries` shares.
+function equilibrium_links(d::PlotData, entries, reference_of)
+    t = parent(d.table)
+    T, p = column(d, :temperature), column(d, :pressure)
+    x = (t.x1, t.x2, t.x3)
+    key(i) = (reference_of[i], T[i], p[i], x[1][i], x[2][i], x[3][i])
+    owners = Dict{Tuple{Int32,Float64,Float64,Float64,Float64,Float64},Vector{Int}}()
+    for (e, (target, _, _, rows)) in enumerate(entries)
+        is_fluid_saturation(target) || continue
+        for i in rows
+            push!(get!(owners, key(i), Int[]), e)
+        end
+    end
+    link = zeros(Int32, length(T))
+    number = Dict{Tuple{Int32,Float64,Float64,Float64,Float64,Float64},Int32}()
+    for (target, _, _, rows) in entries
+        is_fluid_saturation(target) || continue
+        for i in rows
+            k = key(i)
+            length(unique(owners[k])) > 1 || continue
+            link[i] = get!(number, k, Int32(length(number) + 1))
+        end
+    end
+    return link
+end
+
+# The column of the condition `:zk` of a mixture.
+function composition_column(amounts, name::Symbol)
+    s = String(name)
+    s[1] == 'z' || throw(
+        ArgumentError(
+            "a model of a mixture takes the composition as :z1, :z2, ... (mole fractions in its order), got $(repr(name))",
+        ),
+    )
+    k = parse(Int, SubString(s, 2))
+    1 <= k <= length(amounts) || throw(
+        ArgumentError("the model has $(length(amounts)) components, not a component $k"),
+    )
+    return amounts[k]
+end
+
+# A solid phase of the closed list of ThermoML (or a phase that a user calls solid): a crystal, a
+# metastable crystal or a glass, not a liquid crystal.
+is_solid_phase(phase::AbstractString) =
+    startswith(phase, "Crystal") ||
+    phase == "Metastable crystal" ||
+    phase == "Glass" ||
+    startswith(lowercase(phase), "solid")
+
+has_solid_phase(phases::AbstractString) =
+    any(p -> is_solid_phase(strip(p)), eachsplit(phases, ';'))
+
+# A bubble or a dew point, or the phases of a flash: an equilibrium of a liquid and a vapor only.
+is_fluid_saturation(property::AbstractString) =
+    startswith(property, "Bubble ") ||
+    startswith(property, "Dew ") ||
+    startswith(property, "Equilibrium ")
+
+# The property of the model that each point measures (`""` when it cannot place the point): the
+# phase of the composition is the one of the first component whose phase the source gives, and
+# the phase of the point otherwise. A point whose system has a solid phase (the frost point of
+# carbon dioxide in a gas, which the archive gives as a vapor pressure of the mixture) is not a
+# bubble or a dew point, and is left out.
+function mixture_properties(d::PlotData, model)
+    t = parent(d.table)
+    property, phase = column(d, :property), column(d, :phase)
+    temperature, pressure = column(d, :temperature), column(d, :pressure)
+    xphase = (t.xphase1, t.xphase2, t.xphase3)
+    system_phases = :phases in keys(t) ? t.phases : nothing
+    memo = Dict{Tuple{String,String,String,Bool,Bool},String}()
+    return map(eachindex(property)) do i
+        j = findfirst(c -> !isempty(c[i]), xphase)
+        where_ = j === nothing ? phase[i] : xphase[j][i]
+        known_T, known_p = isfinite(temperature[i]), isfinite(pressure[i])
+        target = get!(memo, (property[i], where_, phase[i], known_T, known_p)) do
+            something(
+                mixture_property(model, property[i], where_, phase[i], known_T, known_p),
+                "",
+            )
+        end
+        solid = system_phases !== nothing && has_solid_phase(system_phases[i])
+        return solid && is_fluid_saturation(target) ? "" : target
+    end
+end
 
 # The keywords of `plotdata` itself (the others select the points).
 # The state columns from which `fit_data` reads the density of a point without its pressure.
@@ -734,12 +1383,27 @@ end
 # ----------------------------------------------------------------------------------
 
 # The values of the model at the points of `range` of the group, in the element type `T`.
-function group_calculated(g::FitGroup, model, range::UnitRange{Int}, ::Type{T}) where {T}
+function group_calculated(
+    g::FitGroup,
+    model,
+    range::UnitRange{Int},
+    ::Type{T};
+    estimated::Union{Nothing,AbstractVector{Bool}} = nothing,
+) where {T}
     calc = Vector{T}(undef, length(range))
     conds =
         has_states(g, range) ? model_conditions(g, model, range) :
         map(c -> view(c, range), g.conditions)
-    evaluate!(calc, model, g.property, conds; phase = g.phase)
+    # the measured values start the solvers of the model (a bubble point from the measured pressure)
+    evaluate_near!(
+        calc,
+        model,
+        g.property,
+        conds,
+        view(g.y, range);
+        phase = g.phase,
+        estimated,
+    )
     return calc
 end
 
@@ -756,7 +1420,7 @@ function model_conditions(g::FitGroup, model, range::UnitRange{Int})
     it = findfirst(==(:temperature), g.args)
     conds = map(c -> view(c, range), g.conditions)
     (ip === nothing || it === nothing || !has_states(g, range)) && return conds
-    xs = Tuple(j for (j, a) in enumerate(g.args) if a in (:x1, :x2, :x3))
+    xs = Tuple(j for (j, a) in enumerate(g.args) if is_composition_arg(a))
     composition(i) = map(j -> g.conditions[j][i], xs)
     pressure(i) =
         isfinite(g.density[i]) ?
@@ -768,7 +1432,7 @@ function model_conditions(g::FitGroup, model, range::UnitRange{Int})
 end
 
 """
-    fit_residuals(data, model; subset = :all, deviation = DeviationSpec()) -> Vector{Vector{Float64}}
+    fit_residuals(data, model; subset = :all, deviation = PropertyDeviations()) -> Vector{Vector{Float64}}
 
 The deviation of the values of `model` from the measured ones for each group of `data` (the
 order of `data.groups`), in the points of `subset`. `NaN` where the model gives no value.
@@ -777,12 +1441,14 @@ function fit_residuals(
     data::FitData,
     model::AbstractModel;
     subset::Symbol = :all,
-    deviation::DeviationSpec = DeviationSpec(),
+    deviation = PropertyDeviations(),
 )
+    deviations = property_deviations(deviation)
     return map(data.groups) do g
         range = subset_range(g, subset)
         calc = group_calculated(g, model, range, Float64)
-        deviation!(Vector{Float64}(undef, length(range)), view(g.y, range), calc, deviation)
+        spec = deviation_of(deviations, g.property)
+        deviation!(Vector{Float64}(undef, length(range)), view(g.y, range), calc, spec)
     end
 end
 
@@ -799,7 +1465,9 @@ function group_loss(
 ) where {T}
     n = length(range)
     n == 0 && return zero(T)
-    calc = group_calculated(g, model, range, T)
+    # a point without a value of the model gets its estimate, where the model has one (see
+    # `evaluate_near!`), and the `penalty` otherwise
+    calc = group_calculated(g, model, range, T; estimated = Vector{Bool}(undef, n))
     factor = unit_factor(spec)
     kind, alpha, epsilon = spec.kind, spec.alpha, spec.epsilon
     total = zero(T)
@@ -815,14 +1483,15 @@ function group_loss(
 end
 
 """
-    fit_loss(data, model; loss = SquaredLoss(), subset = :train, deviation = DeviationSpec(),
+    fit_loss(data, model; loss = SquaredLoss(), subset = :train, deviation = PropertyDeviations(),
              penalty = 1e3, T = Float64) -> T
 
 The loss of `model` on the points of `subset` of `data`: the sum over the groups of the loss of
 each group (its mean or its sum, see [`fit_data`](@ref)) times its multiplier (and, when `balance`
 has one number for each group, times that: the automatic balance of [`fit_parameters`](@ref)). A point where the
 model gives no value (a `NaN`) counts as a deviation of `penalty`, so that a search is pushed
-away from the parameters where the model is not defined, instead of stopping at a `NaN`. `T` is the
+away from the parameters where the model is not defined, instead of stopping at a `NaN`. `deviation` is
+one [`DeviationSpec`](@ref) or that of each property ([`PropertyDeviations`](@ref)). `T` is the
 element type of the values of the model: give the one of the parameters (a dual number) to
 differentiate the loss.
 """
@@ -831,7 +1500,7 @@ function fit_loss(
     model::AbstractModel;
     loss::AbstractLoss = SquaredLoss(),
     subset::Symbol = :train,
-    deviation::DeviationSpec = DeviationSpec(),
+    deviation = PropertyDeviations(),
     penalty::Real = 1.0e3,
     T::Type = Float64,
     balance::AbstractVector{<:Real} = Float64[],
@@ -839,6 +1508,7 @@ function fit_loss(
     npoints(data, subset) > 0 || throw(
         ArgumentError("there are no points in the subset $(repr(subset)) of the data"),
     )
+    deviations = property_deviations(deviation)
     total = zero(T)
     for (i, g) in enumerate(data.groups)
         total += group_loss(
@@ -846,7 +1516,7 @@ function fit_loss(
             model,
             loss,
             subset_range(g, subset),
-            deviation,
+            deviation_of(deviations, g.property),
             penalty,
             data.mean,
             T,
@@ -854,4 +1524,131 @@ function fit_loss(
         )
     end
     return total
+end
+
+"""
+    plotdata(data::FitData; property = nothing, subset = :all, database = nothing,
+             pressure_unit = "kPa") -> PlotData
+
+The points of a fit as data of a figure, with the properties as the fit reads them: the vapour
+pressure of a mixture is a `"Bubble pressure"` or a `"Dew pressure"`, the mole fraction of a phase
+a `"Bubble vapor mole fraction at temperature"`, and so on, which a model of a mixture can
+calculate. So every figure that compares a model with the data ([`plot_residuals`](@ref),
+[`plot_parity`](@ref), [`plot_deviation_map`](@ref), [`plot_comparison`](@ref)) shows the
+deviations that the fit sees, for any model:
+
+```julia
+d = fit_data(selection, model)
+plot_residuals(plotdata(d; property = "Bubble pressure", database = db);
+               model = ["start" => start, "fitted" => result.model],
+               args = (:pressure, :temperature, :x1, :x2))
+```
+
+`property` keeps the groups of one property (a model is evaluated for one property at a time;
+`unique(g.property for g in d.groups)` lists them), `subset` the points of `:train`, `:validation`, `:test` or
+`:all` (the column `subset` says which one each point is in, for [`plot_subset_scores`](@ref)). The values are in the unit of the data, the temperature in kelvin and the pressure in
+`pressure_unit`. `args` of a model are those of the fit (`(:pressure, :temperature, :x1, :x2)`
+for a binary mixture). `database` (the database or a view of it) gives the authors of the
+references, for the legend; without it the references are named by their DOI.
+"""
+function plotdata(
+    data::FitData;
+    property = nothing,
+    subset::Symbol = :all,
+    database = nothing,
+    pressure_unit::AbstractString = "kPa",
+    calc = nothing,
+)
+    groups = [g for g in data.groups if property === nothing || g.property == property]
+    isempty(groups) && throw(
+        ArgumentError(
+            "the data of the fit have no group of $(repr(property)); they have $(join(unique(g.property for g in data.groups), ", "))",
+        ),
+    )
+    to_pa = PRESSURE_TO_PASCAL[pressure_unit]
+    n = sum(g -> length(subset_range(g, subset)), groups)
+    source, doi = Vector{String}(undef, n), Vector{String}(undef, n)
+    year = Vector{Int16}(undef, n)
+    prop, phase, unit = (Vector{String}(undef, n) for _ = 1:3)
+    temperature, pressure, value = (fill(NaN, n) for _ = 1:3)
+    xs = ntuple(_ -> fill(NaN, n), 3)
+    # the other conditions of the models (the composition in the order of a model, `:z1`, ...)
+    others = Dict{Symbol,Vector{Float64}}(
+        a => fill(NaN, n) for g in groups for
+        a in g.args if !(a in (:temperature, :pressure, :x1, :x2, :x3))
+    )
+    subsets = Vector{String}(undef, n)
+    k = 0
+    for g in groups, i in subset_range(g, subset)
+        k += 1
+        subsets[k] = string(FIT_SUBSETS[findfirst(r -> i in r, g.ranges)])
+        parts = split(data.references[g.reference[i]], '|')
+        source[k] = parts[1]
+        doi[k] = length(parts) > 1 ? parts[2] : ""
+        year[k] = length(parts) > 2 ? something(tryparse(Int16, parts[3]), Int16(0)) : 0
+        prop[k], phase[k], unit[k] = g.property, g.phase, g.unit
+        value[k] = g.y[i] / g.to_si
+        for (a, c) in zip(g.args, g.conditions)
+            if a === :temperature
+                temperature[k] = c[i]
+            elseif a === :pressure
+                pressure[k] = c[i] / to_pa
+            elseif a in (:x1, :x2, :x3)
+                xs[parse(Int, string(a)[2])][k] = c[i]
+            else
+                others[a][k] = c[i]
+            end
+        end
+    end
+    columns = (;
+        source,
+        doi,
+        year,
+        components = fill("", n),
+        xkind = fill("Mole fraction", n),
+        property = prop,
+        method = fill("", n),
+        phase,
+        temperature,
+        pressure,
+        x1 = xs[1],
+        x2 = xs[2],
+        x3 = xs[3],
+        value,
+        unit,
+        unc_k2 = fill(NaN, n),
+        subset = subsets,
+    )
+    names = sort!(collect(keys(others)))
+    columns = merge(columns, NamedTuple{Tuple(names)}(Tuple(others[a] for a in names)))
+    refs = Dict{RefKey,RefInfo}()
+    if database !== nothing
+        for d in unique(doi)
+            isempty(d) && continue
+            view = points(database; doi = d)
+            for part in (view isa DatabaseView ? view.parts : (view,))
+                reference_infos(part, refs)
+            end
+        end
+    end
+    return PlotData(PointTable(columns, "K", pressure_unit), calc, refs)
+end
+
+"""
+    ModelComparison(data::FitData; model, labels = nothing, subset = :all, database = nothing)
+
+The comparison of models on the points of a fit, each property with the conditions that the fit
+gives to the model (the composition in its order, the temperature of a bubble point, ...): the
+same as `ModelComparison(plotdata(data; subset, database); model, labels, args)` with the `args`
+of each group of the fit.
+"""
+function ModelComparison(
+    data::FitData;
+    model,
+    labels = nothing,
+    subset::Symbol = :all,
+    database = nothing,
+)
+    args = Dict{Any,Any}(g.property => g.args for g in data.groups)
+    return ModelComparison(plotdata(data; subset, database); model, labels, args)
 end

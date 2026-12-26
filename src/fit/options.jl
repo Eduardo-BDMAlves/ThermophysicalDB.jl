@@ -321,7 +321,7 @@ Base.@kwdef struct ParametersOptions <: AbstractFitOptions
     subset::Symbol = :train
     bounds::Bool = true
     maxiters::Int = 1000
-    history::Symbol = :full
+    history::Symbol = :auto
     keep_best::Symbol = :final
     patience::Union{Nothing,Int} = nothing
     stagnation::Union{Nothing,NamedTuple} = nothing
@@ -358,6 +358,8 @@ Base.@kwdef struct ParametersOptions <: AbstractFitOptions
             throw(ArgumentError("`balance_damping` of ParametersOptions is in (0, 1]"))
         check_positive(:ParametersOptions, :maxiters, maxiters)
         check_positive(:ParametersOptions, :restarts, restarts; strict = false)
+        patience === nothing || check_positive(:ParametersOptions, :patience, patience)
+        stagnation === nothing || check_stagnation(stagnation)
         return new(
             backend,
             balance,
@@ -378,10 +380,10 @@ Base.@kwdef struct ParametersOptions <: AbstractFitOptions
     end
 end
 
-# The keywords that a backend takes: the optimization backend all of them, the others the common ones.
+# The keywords that a backend takes: the ones of this package all of them, the others the common ones.
 function backend_keywords(o::ParametersOptions)
     common = (; subset = o.subset, bounds = o.bounds)
-    if o.backend === :optimization
+    if o.backend in (:optimization, :least_squares)
         return merge(
             common,
             (;
@@ -421,11 +423,13 @@ end
 # ---- empirical Helmholtz equations ---------------------------------------------------------------------
 
 """
-    SolverOptions(; subset, ridge, iterations, tolerance, default_uncertainty)
+    SolverOptions(; subset, ridge, iterations, tolerance, default_uncertainty, ridge_to)
 
 The numerical options of [`fit_helmholtz`](@ref): the `subset` of the data that is fitted, the relative
 `ridge` of the least-squares step, the iteration budget and the relative `tolerance` of the sum of squares,
-and the relative uncertainty assumed for the points that have none.
+and the relative uncertainty assumed for the points that have none. The ridge draws the coefficients that the
+data do not determine to zero (`ridge_to = :zero`) or to those of the start (`:start`, for a start that is a
+published equation, with a `ridge` near `1e-4`).
 """
 Base.@kwdef struct SolverOptions <: AbstractFitOptions
     subset::Symbol = :train
@@ -433,13 +437,22 @@ Base.@kwdef struct SolverOptions <: AbstractFitOptions
     iterations::Int = 30
     tolerance::Float64 = 1.0e-8
     default_uncertainty::Float64 = 1.0e-3
-    function SolverOptions(subset, ridge, iterations, tolerance, default_uncertainty)
+    ridge_to::Symbol = :zero
+    function SolverOptions(
+        subset,
+        ridge,
+        iterations,
+        tolerance,
+        default_uncertainty,
+        ridge_to,
+    )
         check_choice(:SolverOptions, :subset, subset, (:train, :validation, :test, :all))
         check_positive(:SolverOptions, :ridge, ridge; strict = false)
         check_positive(:SolverOptions, :iterations, iterations)
         check_positive(:SolverOptions, :tolerance, tolerance)
         check_positive(:SolverOptions, :default_uncertainty, default_uncertainty)
-        return new(subset, ridge, iterations, tolerance, default_uncertainty)
+        check_choice(:SolverOptions, :ridge_to, ridge_to, (:zero, :start))
+        return new(subset, ridge, iterations, tolerance, default_uncertainty, ridge_to)
     end
 end
 
@@ -470,7 +483,7 @@ robust_threshold(o::RobustOptions) =
     o.loss === :cauchy ? 2.385 : o.loss === :tukey ? 4.685 : 1.345
 
 """
-    SaturationOptions(; enabled, initial_weight, weight_ratio, extra_iterations, retry, retry_threshold)
+    SaturationOptions(; enabled, initial_weight, weight_ratio, extra_iterations, retry, retry_threshold, from_start)
 
 Vapor pressures and saturated densities in [`fit_helmholtz`](@ref): `enabled = false` leaves those rows
 out. They come in after the other rows have converged, with a weight that starts at `initial_weight` and is
@@ -484,6 +497,10 @@ reduced chi-square of the rows that are not saturation rows is compared before t
 and at the end; when it grew by more than `retry_threshold` times (against at least 1, the uncertainty of the
 data), the fit is made again with a gentler continuation (`initial_weight / 10`, `sqrt(weight_ratio)`, twice
 the `extra_iterations`), the one of lower training cost is kept and a warning says so.
+
+`from_start = true` has them in the fit from the first iteration, with their whole weight. It is for a start that
+already describes the saturation line (a published equation): without those rows, the first iterations could
+lose that line. [`fit_model`](@ref) sets it for a fluid that has an equation.
 """
 Base.@kwdef struct SaturationOptions <: AbstractFitOptions
     enabled::Bool = true
@@ -492,6 +509,7 @@ Base.@kwdef struct SaturationOptions <: AbstractFitOptions
     extra_iterations::Int = 30
     retry::Bool = true
     retry_threshold::Float64 = 10.0
+    from_start::Bool = false
     function SaturationOptions(
         enabled,
         initial_weight,
@@ -499,6 +517,7 @@ Base.@kwdef struct SaturationOptions <: AbstractFitOptions
         extra_iterations,
         retry,
         retry_threshold,
+        from_start,
     )
         0 < initial_weight <= 1 ||
             throw(ArgumentError("`initial_weight` of SaturationOptions is in (0, 1]"))
@@ -519,6 +538,7 @@ Base.@kwdef struct SaturationOptions <: AbstractFitOptions
             extra_iterations,
             retry,
             retry_threshold,
+            from_start,
         )
     end
 end
@@ -610,8 +630,8 @@ Base.@kwdef struct ConstraintOptions <: AbstractFitOptions
 end
 
 """
-    SelectionOptions(; monitor, keep_best, patience, restarts, restart_ridge, structure, min_terms,
-                       drop_fraction, structure_tolerance)
+    SelectionOptions(; monitor, keep_best, patience, stagnation, restarts, restart_ridge, structure,
+                       min_terms, drop_fraction, structure_tolerance)
 
 How [`fit_helmholtz`](@ref) uses the **validation** points (the test points are never used by a fit: they are for
 the final report):
@@ -620,7 +640,10 @@ the final report):
     uncertainty), kept in `fit.validation`.
   - `keep_best = :validation` returns the iterate with the lowest validation cost instead of the last one;
     `patience` stops the iterations after that many without a new best (early stopping).
-  - `restarts` is the number of times a stalled fit (no step lowers the cost) is restarted from where it is with
+  - `stagnation = (window = 25, tolerance = 1e-9)` finds a fit that is stuck, as in [`fit_parameters`](@ref): its
+    lowest cost has fallen by less than `tolerance` (relative) in the last `window` iterations (`nothing`: not
+    watched). The fit then goes on with the saturation rows if they have not come in, is restarted, or ends.
+  - `restarts` is the number of times a stalled fit (no step lowers the cost, or a stagnation) is restarted from where it is with
     the `ridge` multiplied by `restart_ridge`, which erases the memory of a bad direction.
   - `structure = :backward` selects the terms: the fit is repeated while the `drop_fraction` of the terms that
     matter least (`|n_k|` times the norm of its weighted column) is removed, until `min_terms` remain or the
@@ -631,6 +654,7 @@ Base.@kwdef struct SelectionOptions <: AbstractFitOptions
     monitor::Bool = true
     keep_best::Symbol = :final
     patience::Union{Nothing,Int} = nothing
+    stagnation::Union{Nothing,NamedTuple} = nothing
     restarts::Int = 0
     restart_ridge::Float64 = 10.0
     structure::Symbol = :none
@@ -641,6 +665,7 @@ Base.@kwdef struct SelectionOptions <: AbstractFitOptions
         monitor,
         keep_best,
         patience,
+        stagnation,
         restarts,
         restart_ridge,
         structure,
@@ -651,6 +676,7 @@ Base.@kwdef struct SelectionOptions <: AbstractFitOptions
         check_choice(:SelectionOptions, :keep_best, keep_best, (:final, :validation))
         check_choice(:SelectionOptions, :structure, structure, (:none, :backward))
         patience === nothing || check_positive(:SelectionOptions, :patience, patience)
+        stagnation === nothing || check_stagnation(stagnation)
         check_positive(:SelectionOptions, :restarts, restarts; strict = false)
         restart_ridge > 1 ||
             throw(ArgumentError("`restart_ridge` of SelectionOptions must exceed 1"))
@@ -675,6 +701,7 @@ Base.@kwdef struct SelectionOptions <: AbstractFitOptions
             monitor,
             keep_best,
             patience,
+            stagnation,
             restarts,
             restart_ridge,
             structure,
@@ -682,6 +709,33 @@ Base.@kwdef struct SelectionOptions <: AbstractFitOptions
             drop_fraction,
             structure_tolerance,
         )
+    end
+end
+
+"""
+    BalanceOptions(; balance, balance_ratio, balance_rounds, balance_damping)
+
+The balance of the properties in [`fit_helmholtz`](@ref), with the names, the defaults and the rounds of
+[`fit_parameters`](@ref): `balance = :auto` fits, weighs each property (and phase) by how well the equation
+describes it, and fits again from there. A row is already divided by the uncertainty `u` of its point, so the
+balance adds only the part of the model: the weight of a group is `u² / (u² + s²)`, with `s` the robust
+deviation of the equation from the group, which turns `1 / u²` into the `1 / (u² + s²)` of the other fits. It is
+1 for a group that the equation describes within its uncertainty and never less than `1 / balance_ratio`
+(`:auto` is the limit of `fit_parameters`). The selection of the structure, the refinement and the
+perturbations run in the last round only. [`balance_report`](@ref) lists the rounds.
+"""
+Base.@kwdef struct BalanceOptions <: AbstractFitOptions
+    balance::Symbol = :none
+    balance_ratio::Union{Symbol,Float64} = :auto
+    balance_rounds::Int = 3
+    balance_damping::Float64 = 0.5
+    function BalanceOptions(balance, balance_ratio, balance_rounds, balance_damping)
+        check_choice(:BalanceOptions, :balance, balance, (:none, :auto))
+        balance_ratio_of(balance_ratio)
+        check_positive(:BalanceOptions, :balance_rounds, balance_rounds)
+        0 < balance_damping <= 1 ||
+            throw(ArgumentError("`balance_damping` of BalanceOptions is in (0, 1]"))
+        return new(balance, balance_ratio, balance_rounds, balance_damping)
     end
 end
 
@@ -888,10 +942,10 @@ Base.@kwdef struct RefinementOptions <: AbstractFitOptions
 end
 
 """
-    HelmholtzOptions(; solver, robust, saturation, ideal, constraints, selection, globalization, refinement)
+    HelmholtzOptions(; solver, robust, saturation, ideal, constraints, selection, balance, globalization, refinement)
 
 All the options of [`fit_helmholtz`](@ref), in groups: [`SolverOptions`](@ref), [`RobustOptions`](@ref),
-[`SaturationOptions`](@ref), [`IdealOptions`](@ref), [`ConstraintOptions`](@ref), [`SelectionOptions`](@ref), [`GlobalizationOptions`](@ref) and [`RefinementOptions`](@ref). The function also takes
+[`SaturationOptions`](@ref), [`IdealOptions`](@ref), [`ConstraintOptions`](@ref), [`SelectionOptions`](@ref), [`BalanceOptions`](@ref), [`GlobalizationOptions`](@ref) and [`RefinementOptions`](@ref). The function also takes
 every option as a flat keyword (`ridge = 1e-9`, `robust = :cauchy`, `stability = true`), which goes to its
 group; `fit_helmholtz(...; options = opts, ridge = 1e-9)` is `opts` with that change.
 
@@ -908,6 +962,7 @@ Base.@kwdef struct HelmholtzOptions <: AbstractFitOptions
     ideal::IdealOptions = IdealOptions()
     constraints::ConstraintOptions = ConstraintOptions()
     selection::SelectionOptions = SelectionOptions()
+    balance::BalanceOptions = BalanceOptions()
     globalization::GlobalizationOptions = GlobalizationOptions()
     refinement::RefinementOptions = RefinementOptions()
 end
@@ -915,7 +970,7 @@ end
 # The flat names of every group of `HelmholtzOptions`, and the names that the old keywords had for a field
 # (`robust` is the loss of the group `robust`, ...).
 const HELMHOLTZ_FLAT = (
-    solver = (:subset, :ridge, :iterations, :tolerance, :default_uncertainty),
+    solver = (:subset, :ridge, :ridge_to, :iterations, :tolerance, :default_uncertainty),
     robust = (:robust_threshold, :robust_warmup, :robust_trim),
     saturation = (),
     ideal = (:ideal_exponents,),
@@ -935,6 +990,7 @@ const HELMHOLTZ_FLAT = (
         :monitor,
         :keep_best,
         :patience,
+        :stagnation,
         :restarts,
         :restart_ridge,
         :structure,
@@ -942,6 +998,7 @@ const HELMHOLTZ_FLAT = (
         :drop_fraction,
         :structure_tolerance,
     ),
+    balance = (:balance_ratio, :balance_rounds, :balance_damping),
     globalization = (
         :step_tolerance,
         :line_search,
@@ -999,6 +1056,7 @@ function update_options(o::HelmholtzOptions; changes...)
         :ideal => o.ideal,
         :constraints => o.constraints,
         :selection => o.selection,
+        :balance => o.balance,
         :globalization => o.globalization,
         :refinement => o.refinement,
     )
@@ -1021,6 +1079,8 @@ function update_options(o::HelmholtzOptions; changes...)
             groups[:robust] = update_options(groups[:robust]; loss = v)
         elseif k === :robust && v isa Bool
             groups[:robust] = update_options(groups[:robust]; loss = v ? :tukey : :none)
+        elseif k === :balance && v isa Symbol
+            groups[:balance] = update_options(groups[:balance]; balance = v)
         elseif k === :saturation && v isa Bool
             groups[:saturation] = update_options(groups[:saturation]; enabled = v)
         elseif k === :ideal && v isa Symbol
@@ -1046,6 +1106,7 @@ function update_options(o::HelmholtzOptions; changes...)
                 :ideal,
                 :constraints,
                 :selection,
+                :balance,
                 :globalization,
                 :refinement,
             )

@@ -214,8 +214,10 @@ end
 [`find_compounds`](@ref) that also understands what the compound database knows: a CAS
 number, a PubChem CID, an InChI, a SMILES (`"SMILES=..."`) or any synonym of a compound
 leads to the ThermoML compounds with the same InChIKey. A ThermoML compound that has no
-InChIKey is reached only through the names it has itself, so nothing is guessed. What the
-ordinary search finds comes after.
+InChIKey is reached only through the names it has itself, so nothing is guessed. When the text is
+a name that ThermoML gives to a compound with an InChIKey, that compound is the exact match, and
+others that the compound database gives for the same name are only close ones. What the ordinary
+search finds comes after.
 
 ```julia
 find_compounds(db, cdb, "7732-18-5")        # water, from its CAS number
@@ -239,11 +241,19 @@ function find_compounds(ds::Dataset, db::CompoundDB, text::AbstractString; limit
     # Exact matches only: the close names of the whole compound database are looked for when the search
     # failed (`candidate_compounds`), not on every search.
     records = lookup_local(db, text; limit = max(limit, 25), approximate = false)
+    # A compound that the dataset calls by this very name, with an InChIKey, is the one that is meant. The
+    # compound database has names cut short ("methanol" for 1,4-benzodioxane-2-methanol), so the other
+    # compounds that it gives for the same name are only close ones.
+    named = any(id -> !isempty(t.inchikey[id]), lookup_names(name_index(t), text))
     for (r, kind) in zip(records.id, records.match)
         key = db.inchikey[r]
         isempty(key) && continue
         id = get(t.index, key, NO_ID)
-        id == NO_ID || add!(id, kind in (:contains, :similar) ? kind : :exact)
+        id == NO_ID && continue
+        close =
+            kind in (:contains, :similar) ? kind :
+            named && kind === :name ? :contains : :exact
+        add!(id, close)
     end
     plain = find_compounds(ds, text; limit)
     for (id, kind) in zip(plain.id, plain.match)

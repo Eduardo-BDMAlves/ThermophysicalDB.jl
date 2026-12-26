@@ -8,34 +8,67 @@
 module ThermophysicalDBClapeyronExt
 
 using Clapeyron: Clapeyron
-using LinearAlgebra: norm, svd
+using LinearAlgebra: ColumnNorm, norm, qr, svd
 using ThermophysicalDB:
     ThermophysicalDB,
     ClapeyronModel,
     ClapeyronRecipe,
-    DeviationSpec,
+    OwnParameter,
+    PropertyDeviations,
     FitData,
     FitGroup,
     FitProblem,
     FitResult,
+    MultifluidDeparture,
+    MultifluidPair,
+    MultifluidSpec,
+    PairParameter,
     ParameterSpace,
     SquaredLoss,
+    StopRules,
+    FitMonitor,
+    forget!,
     free_initial,
     free_lower,
     free_upper,
+    out_of_patience,
     parameter_values,
     point_loss,
     property_spec,
     register_derived!,
     register_property!,
-    registered_properties
+    registered_properties,
+    stagnated,
+    use_restart!,
+    watch_loss!,
+    watch_validation!
 
 const FAMILY = :clapeyron
+const ForwardDiff = ThermophysicalDB.ForwardDiff
 
 include("clapeyron/helmholtz.jl")
 include("clapeyron/helmholtz_fit.jl")
 include("clapeyron/helmholtz_refine.jl")
 include("clapeyron/helmholtz_saturation.jl")
+include("clapeyron/mixtures.jl")
+include("clapeyron/multifluid_duals.jl")
+include("clapeyron/twins.jl")
+include("clapeyron/twin_methods.jl")
+include("clapeyron/twin_rules.jl")
+include("clapeyron/tie_lines.jl")
+include("clapeyron/equilibrium.jl")
+include("clapeyron/ideal.jl")
+include("clapeyron/groups.jl")
+include("clapeyron/activity.jl")
+include("clapeyron/catalogue.jl")
+include("clapeyron/plan.jl")
+include("clapeyron/electrolytes.jl")
+include("clapeyron/multifluid.jl")
+include("clapeyron/coolprop_json.jl")
+include("clapeyron/helmholtz_template.jl")
+include("clapeyron/departure_fit.jl")
+include("clapeyron/multifluid_fit.jl")
+include("clapeyron/equation_plans.jl")
 
 # ---- phase ------------------------------------------------------------------------------
 """
@@ -62,6 +95,9 @@ function clapeyron_phase(phase::AbstractString)
     ) && return :vapour
     return :stable                                           # "Fluid (supercritical or subcritical phases)"
 end
+
+# Whether the points are of the ideal gas, which is a part of the equation and not one of its phases.
+is_ideal_gas(phase::AbstractString) = lowercase(phase) == "ideal gas"
 
 # ---- constructors -----------------------------------------------------------------------
 function ThermophysicalDB.ClapeyronModel(
@@ -133,27 +169,27 @@ function set_molar_mass!(model, names, source, database)
     return model
 end
 
-function wrap(model, constructor, names, options)
-    length(names) == 1 || throw(
-        ArgumentError(
-            "ClapeyronModel takes one component for now (got $(length(names))); mixtures are not supported yet",
-        ),
-    )
-    return ClapeyronModel(model, constructor, names, options)
-end
+wrap(model, constructor, names, options) =
+    ClapeyronModel(model, constructor, names, options)
 
 # The name of the model in the legend of a figure that compares several: the equation.
 ThermophysicalDB.model_label(m::ClapeyronModel) = string(nameof(typeof(m.model)))
 
 # ---- evaluation -------------------------------------------------------------------------
-ThermophysicalDB.model_args(::ClapeyronModel, property::AbstractString) =
-    property_spec(FAMILY, property).args
+ThermophysicalDB.model_args(m::ClapeyronModel, property::AbstractString) =
+    is_mixture(m) ? mixture_args(m, property) : property_spec(FAMILY, property).args
 
-ThermophysicalDB.supports_property(::ClapeyronModel, property::AbstractString) =
+ThermophysicalDB.supports_property(m::ClapeyronModel, property::AbstractString) =
+    is_mixture(m) ? mixture_supports(property) :
     haskey(get(ThermophysicalDB.PROPERTY_REGISTRY, FAMILY, ()), property)
 
 # A point that states its density is placed at the pressure of the equation there, p(V, T) explicit.
 ThermophysicalDB.takes_states(::ClapeyronModel) = true
+
+# An analytic equation with an association or a chain term does not meet the critical point and the
+# liquid at once; in a cubic the critical constants are parameters, fixed by default.
+ThermophysicalDB.fits_critical_point(m::ClapeyronModel) =
+    !(m.model isa Union{Clapeyron.SAFTModel,Clapeyron.CPAModel})
 
 ThermophysicalDB.state_molar_mass(m::ClapeyronModel) =
     length(m.model) == 1 ? Float64(Clapeyron.molecular_weight(m.model)) : NaN
@@ -161,10 +197,12 @@ ThermophysicalDB.state_molar_mass(m::ClapeyronModel) =
 ThermophysicalDB.state_pressure(m::ClapeyronModel, density, temperature, composition = ()) =
     state_pressure(m.model, density, temperature, composition)
 
-# The mole numbers of the components from the mole fractions `x1, x2, ...` of the conditions.
+# The mole numbers of the components from the mole fractions of the conditions: all of them
+# (`z1, z2, ...`, in the order of the model) or all but the last (`x1, x2, ...`).
 function state_moles(model, composition::Tuple)
     n = length(model)
     n == 1 && return [1.0]
+    length(composition) == n && return collect(composition)
     length(composition) == n - 1 || return nothing
     return [composition..., 1 - sum(composition)]
 end
@@ -185,11 +223,29 @@ function ThermophysicalDB.evaluate(
     args...;
     phase::AbstractString = "",
 )
+    is_mixture(m) && return mixture_evaluate(m, property, args; phase)
     spec = property_spec(FAMILY, property)
     spec.phased || return spec.f(m.model, args...)
     ph = clapeyron_phase(phase)
     ph === nothing && return NaN
+    is_ideal_gas(phase) && return spec.f(ideal_part(m.model), args...; phase = ph)
     return spec.f(m.model, args...; phase = ph)
+end
+
+function ThermophysicalDB.evaluate_near!(
+    out::AbstractVector,
+    m::ClapeyronModel,
+    property::AbstractString,
+    args::Tuple,
+    guess::AbstractVector;
+    phase::AbstractString = "",
+    estimated::Union{Nothing,AbstractVector{Bool}} = nothing,
+)
+    estimated === nothing || fill!(estimated, false)
+    is_mixture(m) || return ThermophysicalDB.evaluate!(out, m, property, args; phase)
+    mixture_evaluate!(out, m, property, args; phase, guess)
+    estimated === nothing || estimate_missing!(out, estimated, m, property, args, guess)
+    return out
 end
 
 function ThermophysicalDB.evaluate!(
@@ -199,6 +255,7 @@ function ThermophysicalDB.evaluate!(
     args::Tuple;
     phase::AbstractString = "",
 )
+    is_mixture(m) && return mixture_evaluate!(out, m, property, args; phase)
     spec = property_spec(FAMILY, property)
     n = length(out)
     all(c -> length(c) == n, args) || throw(
@@ -211,6 +268,9 @@ function ThermophysicalDB.evaluate!(
         fill!(out, NaN)
         return out
     end
+    spec.phased &&
+        is_ideal_gas(phase) &&
+        return evaluate_loop!(out, spec.f, ideal_part(m.model), true, ph, args)
     return evaluate_loop!(out, spec.f, m.model, spec.phased, ph, args)
 end
 
@@ -239,12 +299,29 @@ end
 # the retry of `saturation_pressure` of the SAFT-VR Mie calls `x0_sat_pure_crit(model)`, a method that
 # does not exist). Those points have no value (`NaN`, which the loss counts as the `penalty`) and the
 # search goes on. A `MethodError` of a function that is not Clapeyron's is a mistake of the call, and
-# it stops the fit.
+# it stops the fit. The root finder of the fugacity method of a bubble or a dew point (Roots.jl)
+# throws an `ArgumentError` when its interval does not bracket a root. A solver that runs in a task
+# (the volume solver of a multifluid model) wraps its error in a `TaskFailedException`.
+# Clapeyron 0.6.31 and 0.6.32 return `oftype(TT, NaN)` with `TT` a type in
+# `critical_vsat_extrapolation` (the start of a saturation pressure near the critical point, where
+# the extrapolation has no value): `convert(DataType, NaN)` throws, where Clapeyron means no value.
+numerical_failure(err::TaskFailedException) = numerical_failure(err.task.exception)
 numerical_failure(err) =
     err isa
     Union{DomainError,ErrorException,BoundsError,InexactError,OverflowError,DivideError} ||
     nameof(typeof(err)) === :SingularException ||
-    (err isa MethodError && parentmodule(err.f) === Clapeyron)
+    (err isa ArgumentError && occursin("bracketing", err.msg)) ||
+    (err isa MethodError && parentmodule(err.f) === Clapeyron) ||
+    type_of_nan(err)
+
+type_of_nan(err) =
+    err isa MethodError &&
+    err.f === convert &&
+    length(err.args) == 2 &&
+    err.args[1] isa Type &&
+    err.args[1] <: Type &&
+    err.args[2] isa AbstractFloat &&
+    isnan(err.args[2])
 
 # ---- the parameters of a fit ----------------------------------------------------------------
 # The factor of a parameter is the number that Clapeyron multiplies it by to have it in SI: the
@@ -314,11 +391,8 @@ parameter_entries(parameters, factors) = throw(
 # Clapeyron's `EstimationModel` cannot set them (v0.6.29, `recursive_getparam` is not defined),
 # so the recipe sets them itself. `acentricfactor` is the one of the alpha function of the
 # cubics; `Vc` is the critical volume of the volume translation, from which Clapeyron computes
-# the shift of the Peneloux translation.
-const OWN_PARAMETERS = Dict{Symbol,Tuple{Symbol,Symbol}}(
-    :acentricfactor => (:alpha, :acentricfactor),
-    :Vc => (:translation, :Vc),
-)
+# the shift of the Peneloux translation. In the CPA these submodels are those of its cubic part.
+const OWN_PARAMETERS = (acentricfactor = :alpha, Vc = :translation)
 
 function ThermophysicalDB.FitProblem(
     data::FitData,
@@ -327,30 +401,40 @@ function ThermophysicalDB.FitProblem(
     fixed = (),
     factors = (;),
     loss = SquaredLoss(),
-    deviation = DeviationSpec(),
+    deviation = PropertyDeviations(),
     penalty::Real = 1.0e3,
 )
+    model = with_calculated_ab(model)
+    is_mixture(model) &&
+        return mixture_problem(data, model, parameters; fixed, loss, deviation, penalty)
     names, specs, dicts = parameter_entries(parameters, factors)
-    is_own = [n in keys(OWN_PARAMETERS) for n in names]
+    places = [own_parameter(model.model, n) for n in names]
+    is_own = places .!== nothing
     order = vcat(findall(!, is_own), findall(is_own))
-    names, specs, dicts = names[order], specs[order], dicts[order]
-    own = Pair{Symbol,Tuple{Symbol,Symbol}}[
-        n => OWN_PARAMETERS[n] for n in names if n in keys(OWN_PARAMETERS)
+    names, specs, dicts, places = names[order], specs[order], dicts[order], places[order]
+    own = Pair{Symbol,OwnParameter}[
+        n => place for (n, place) in zip(names, places) if place !== nothing
     ]
-    for (n, (sub, _)) in own
-        hasproperty(model.model, sub) || throw(
-            ArgumentError(
-                "the parameter $(repr(n)) belongs to the $(sub) of the equation, which $(nameof(typeof(model.model))) does not have",
-            ),
-        )
-    end
     space = ParameterSpace([n => s for (n, s) in zip(names, specs)]; fixed)
     estimation =
         count(!, is_own) == 0 ? nothing :
-        Clapeyron.EstimationModel(model.model, dicts[1:count(!, is_own)])
+        Clapeyron.EstimationModel(
+            model.model,
+            dicts[1:count(!, is_own)];
+            # Clapeyron sets every parameter of the name in the model and its submodels, and Reid has
+            # an `a` and a `b` like the CPA; those of the ideal gas are `ideal_a`, ...
+            ignorefield = [:idealmodel],
+        )
     recipe = ClapeyronRecipe(model, estimation, Tuple(names), own)
     return FitProblem(data, recipe, space; loss, deviation, penalty)
 end
+
+ThermophysicalDB.plan_problem(
+    data::FitData,
+    model::ClapeyronModel,
+    specs::NamedTuple;
+    options...,
+) = FitProblem(data, model, specs; options...)
 
 # ---- the parameters of each family --------------------------------------------------------
 # (initial, lower, upper) around a value, `spread` being the relative width of the bounds.
@@ -363,6 +447,10 @@ around(x, spread; lower = nothing, upper = nothing) = (
 has_association(params) =
     hasproperty(params, :epsilon_assoc) &&
     !isempty(Clapeyron.raw_values(params.epsilon_assoc))
+
+has_family(model) =
+    hasproperty(model, :params) &&
+    (:segment in propertynames(model.params) || :Tc in propertynames(model.params))
 
 function family_of(model)
     names = propertynames(model.params)
@@ -382,12 +470,9 @@ function ThermophysicalDB.default_parameters(
     free_critical::Bool = false,
     spread::Real = 0.5,
     free = (),
+    pairs = nothing,
 )
-    length(m.components) == 1 || throw(
-        ArgumentError(
-            "the default parameters are for a pure substance (mixtures come later)",
-        ),
-    )
+    is_mixture(m) && return mixture_default_parameters(m; pairs)
     spread > 0 || throw(ArgumentError("spread must be positive"))
     model = m.model
     params = model.params
@@ -415,12 +500,15 @@ function ThermophysicalDB.default_parameters(
     elseif family === :cpa
         push!(parameters, :a => around(params.a[1], spread))
         push!(parameters, :b => around(params.b[1], spread))
-        push!(parameters, :c1 => around(params.c1[1], spread))
+        # (an alpha function other than that of the CPA does not use `c1`)
+        own_acts(model, OwnParameter(Symbol[], :c1, 1, 1.0)) &&
+            push!(parameters, :c1 => around(params.c1[1], spread))
         tc =
             critical !== nothing && critical.temperature !== nothing ?
             critical.temperature.value : params.Tc[1]
         push!(parameters, :Tc => around(tc, 0.1))
         free_critical || :Tc in free || push!(fixed, :Tc)
+        append_parts!(parameters, model, spread)
     else
         tc =
             critical !== nothing && critical.temperature !== nothing ?
@@ -433,17 +521,7 @@ function ThermophysicalDB.default_parameters(
         for n in (:Tc, :Pc)
             free_critical || n in free || push!(fixed, n)
         end
-        if hasproperty(model, :alpha) &&
-           hasproperty(model.alpha, :params) &&
-           hasproperty(model.alpha.params, :acentricfactor)
-            ω = model.alpha.params.acentricfactor[1]
-            push!(parameters, :acentricfactor => (Float64(ω), -0.5, 1.5))
-        end
-        if hasproperty(model, :translation) &&
-           hasproperty(model.translation, :params) &&
-           hasproperty(model.translation.params, :Vc)
-            push!(parameters, :Vc => around(model.translation.params.Vc[1], spread))
-        end
+        append_parts!(parameters, model, spread)
     end
     if has_association(params)
         push!(parameters, :epsilon_assoc => around(params.epsilon_assoc.values[1], spread))
@@ -460,11 +538,33 @@ function ThermophysicalDB.default_parameters(
     return (; parameters = NamedTuple(parameters), fixed = Tuple(fixed))
 end
 
+# The parameters of the alpha function and of the translation of a cubic, or of the cubic part of
+# the CPA, that a fit changes by default.
+function append_parts!(parameters, model, spread::Real)
+    for name in keys(OWN_PARAMETERS)
+        own = own_place(model, name, 1)
+        own !== nothing && own_acts(model, own) || continue
+        push!(parameters, name => own_spec(model, name, own_value(model, own); spread))
+    end
+    # the parameters of an alpha function with its own (Twu, Mathias-Copeman, ...), and the shift
+    # of a translation that is not computed from others
+    for prefix in (:alpha, :translation), (name, spec) in own_entries(model, prefix; spread)
+        iszero(first(spec)) || push!(parameters, name => spec)
+    end
+    return parameters
+end
+
 # A model can carry dual numbers when all the parameters of Clapeyron have the type that
 # `promote_model` asks for; the CPA keeps `Float64` in the fields of its parameters, and the
 # parameters of the submodels are set by the recipe on `Float64` fields.
 function carries_duals(model)
-    promoted = Clapeyron.promote_model(Float32, model)
+    # Clapeyron 0.6.31 cannot promote every part of a model (the ancillaries of a multifluid)
+    promoted = try
+        Clapeyron.promote_model(Float32, model)
+    catch err
+        err isa MethodError || rethrow()
+        return false
+    end
     params = hasproperty(promoted, :params) ? promoted.params : nothing
     params === nothing && return true
     for name in propertynames(params)
@@ -481,8 +581,30 @@ function carries_duals(model)
     return true
 end
 
+# The bubble and dew points of Clapeyron take the derivative in the parameters by the implicit
+# function theorem: solved with numbers, then one linear system for the dual part, so the
+# gradient of a fit of pairs of PC-SAFT costs 1.6 evaluations of the loss. A model whose
+# parameters have a fixed `Float64` type in Clapeyron (the cubics and their parts, the activity
+# models, CPA, several SAFT variants) carries the dual numbers in the twins of the extension
+# (`twins.jl`); the pairs of a multifluid model in its generic mixing rule and departure
+# (`multifluid_duals.jl`). A model with a part that has neither has no derivative in its
+# parameters, and its fit goes to the solvers without derivatives: the package computes no finite
+# differences.
 ThermophysicalDB.differentiation_hint(r::ClapeyronRecipe) =
-    isempty(r.own) && carries_duals(r.template.model) ? :forward : :finite
+    is_multifluid(r.template.model) ?
+    (isempty(r.own) && multifluid_pairs_only(r) ? :forward : :finite) :
+    (twin_carries_duals(r.template.model) ? :forward : :finite)
+
+# whether the parameters of `model` can hold dual numbers: in the model itself (promoted by
+# Clapeyron) or in twins
+twin_carries_duals(model) = needs_twin(model) ? has_twin(model) : carries_duals(model)
+
+# A fit of the pairs of a multifluid model carries dual numbers in the generic mixing rule and
+# departure of the extension (`multifluid_duals.jl`), when the model has them.
+multifluid_pairs_only(r::ClapeyronRecipe) =
+    is_multifluid(r.template.model) &&
+    !isempty(r.pairs) &&
+    all(p -> p.alias in MULTIFLUID_KINDS, r.pairs)
 
 # The model of the parameters `p` (a `NamedTuple` of every parameter, in the order of the
 # recipe): a copy of the template with the element type of the parameters, so that the dual
@@ -491,22 +613,30 @@ function (r::ClapeyronRecipe)(p::NamedTuple)
     keys(p) == r.names ||
         throw(ArgumentError("the parameters are $(keys(p)), the recipe is for $(r.names)"))
     θ = collect(values(p))
+    is_mixture(r.template) && return mixture_model(r, θ)
     template = r.template
     nown = length(r.own)
     nclapeyron = length(θ) - nown
-    if isempty(r.own)
-        promoted = Clapeyron.promote_model(eltype(θ), template.model)
-        model = promoted === template.model ? deepcopy(promoted) : promoted
-        r.estimation === nothing || Clapeyron._set_eos_parameters!(model, r.estimation, θ)
+    model = if eltype(θ) === Float64
+        deepcopy(template.model)
+    elseif needs_twin(template.model)
+        # the parts whose parameters Clapeyron fixes to `Float64` in twins (`twins.jl`)
+        has_twin(template.model) || throw(
+            ArgumentError(
+                "the parameters of $(nameof(typeof(template.model))) have a fixed `Float64` type in Clapeyron and the extension has no twin of it: use a solver without derivatives",
+            ),
+        )
+        dual_twin(eltype(θ), template.model)
     else
-        model = deepcopy(template.model)
-        r.estimation === nothing ||
-            Clapeyron._set_eos_parameters!(model, r.estimation, θ[1:nclapeyron])
-        for (k, (_, (sub, name))) in enumerate(r.own)
-            getproperty(getproperty(model, sub).params, name).values[1] = θ[nclapeyron+k]
-        end
-        Clapeyron.recombine!(model)
+        promoted = Clapeyron.promote_model(eltype(θ), template.model)
+        promoted === template.model ? deepcopy(promoted) : promoted
     end
+    r.estimation === nothing ||
+        Clapeyron._set_eos_parameters!(model, r.estimation, θ[1:nclapeyron])
+    for (k, (_, own)) in enumerate(r.own)
+        set_own!(model, own, θ[nclapeyron+k])
+    end
+    isempty(r.own) || recombine_model!(model)
     return ClapeyronModel(
         model,
         template.constructor,
@@ -552,9 +682,16 @@ function group_estimation_data(g::FitGroup, range, loss, mean::Bool, balance::Re
     table = merge(inputs, (; out_value = g.y[range]))
     n = length(range)
     weight = balance * g.scale * (mean ? 1 / n : 1.0)
+    method = if is_ideal_gas(g.phase) && spec.phased
+        (model, c...) -> (spec.f(ideal_part(model), c...; phase),)
+    elseif states
+        estimation_method(spec, phase, g.args)
+    else
+        estimation_method(spec, phase)
+    end
     return Clapeyron.EstimationData(
         table,
-        states ? estimation_method(spec, phase, g.args) : estimation_method(spec, phase),
+        method,
         loss;
         data_weights = isempty(g.weights) ? fill(weight, n) : weight .* g.weights[range],
         normalize = false,
@@ -562,13 +699,20 @@ function group_estimation_data(g::FitGroup, range, loss, mean::Bool, balance::Re
 end
 
 function clapeyron_estimation(problem::FitProblem, recipe::ClapeyronRecipe, subset::Symbol)
-    loss = point_loss(problem)
     datas = Clapeyron.EstimationData[]
     for (i, g) in enumerate(problem.data.groups)
         range = ThermophysicalDB.subset_range(g, subset)
         balance = isempty(problem.balance) ? 1.0 : problem.balance[i]
-        isempty(range) ||
-            push!(datas, group_estimation_data(g, range, loss, problem.data.mean, balance))
+        isempty(range) || push!(
+            datas,
+            group_estimation_data(
+                g,
+                range,
+                point_loss(problem, g.property),
+                problem.data.mean,
+                balance,
+            ),
+        )
     end
     isempty(datas) && throw(
         ArgumentError("there are no points in the subset $(repr(subset)) of the data"),
@@ -593,6 +737,11 @@ function ThermophysicalDB.fit_backend(
     isempty(recipe.own) || throw(
         ArgumentError(
             "the backend :clapeyron cannot fit $(join(repr.(first.(recipe.own)), ", ")), which sit in a submodel of the equation (an upstream limitation of `EstimationModel`); use the backend :optimization",
+        ),
+    )
+    isempty(recipe.pairs) || throw(
+        ArgumentError(
+            "the backend :clapeyron does not fit the parameters of pairs of components; use the backend :optimization",
         ),
     )
     solver === nothing && throw(
@@ -627,9 +776,10 @@ saturation_pressure(model, T) = first(Clapeyron.saturation_pressure(model, T))
 saturation_temperature(model, p) = first(Clapeyron.saturation_temperature(model, p))
 entropy_vap(model, T) = Clapeyron.enthalpy_vap(model, T) / T
 molar_mass(model) = Clapeyron.molecular_weight(model)
-critical_temperature(model) = first(Clapeyron.crit_pure(model))
+critical_temperature(model) = Clapeyron.crit_pure(model)[1]
 critical_pressure(model) = Clapeyron.crit_pure(model)[2]
 critical_volume(model) = Clapeyron.crit_pure(model)[3]
+
 normal_boiling_temperature(model) = saturation_temperature(model, 101325.0)
 
 # The signatures of Clapeyron are `f(model, p, T; phase)`, the order of the default arguments.
@@ -702,6 +852,8 @@ function __init__()
         register_property!(FAMILY, name, f; args = (), phased = false, unit)
     end
     register_derived_properties!()
+    register_mixture_properties!()
+    register_composition_properties!()
     return nothing
 end
 

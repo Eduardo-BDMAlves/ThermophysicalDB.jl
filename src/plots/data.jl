@@ -148,8 +148,9 @@ read as text; the columns of a figure are always plain numbers. `calc` is a vect
 for a figure to compare with; for several models give a `NamedTuple` or a `Dict` of such vectors
 (`calc = (literature = v1, fitted = v2)`, the names are the labels of the legend), a vector of
 `label => values` pairs or a vector of vectors. `states` adds the state columns of the points, and
-`state_units` chooses their units, as in [`table`](@ref). Building it once and giving it to several figures
-saves the work of the table.
+`state_units` chooses their units, as in [`table`](@ref). `table_options` are other keywords of
+[`table`](@ref) (`(; mixture = true, composition = :mole_fraction)`), for a source that is not a
+table yet. Building it once and giving it to several figures saves the work of the table.
 """
 function plotdata(
     source;
@@ -161,6 +162,7 @@ function plotdata(
     this_work = :auto,
     states = false,
     state_units = nothing,
+    table_options::NamedTuple = (;),
     kwargs...,
 )
     if source isa PlotData
@@ -194,9 +196,19 @@ function plotdata(
             this_work,
             states,
             state_units,
+            table_options...,
         )
     else
-        table(view; unit, temperature_unit, pressure_unit, sortby, states, state_units)
+        table(
+            view;
+            unit,
+            temperature_unit,
+            pressure_unit,
+            sortby,
+            states,
+            state_units,
+            table_options...,
+        )
     end
     return PlotData(t, calc, reference_infos(view))
 end
@@ -259,6 +271,10 @@ function conditions_si(d::PlotData, name::Symbol)
         return PRESSURE_TO_PASCAL[unit] .* column(d, :pressure)
     elseif name in (:x1, :x2, :x3)
         return column(d, name)
+    elseif name in keys(parent(d.table)) && eltype(column(d, name)) <: Real
+        # another condition that the points carry, such as the composition of a model of a
+        # mixture in its own order (`:z1`, `:z2`) in the data of a fit
+        return Float64.(column(d, name))
     end
     throw(
         ArgumentError(
@@ -571,6 +587,9 @@ const VARIABLE_SYMBOLS = Dict{Symbol,String}(
     :x1 => "x_1",
     :x2 => "x_2",
     :x3 => "x_3",
+    :z1 => "z_1",
+    :z2 => "z_2",
+    :z3 => "z_3",
     :year => raw"\mathrm{year}",
 )
 

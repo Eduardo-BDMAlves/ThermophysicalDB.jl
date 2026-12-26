@@ -1114,6 +1114,200 @@ end
     end
 end
 
+@testitem "the vapour mole fraction of the second component is turned into that of the first" setup =
+    [VleSamples] tags = [:unit, :fast] begin
+    using ThermophysicalDB: ThermophysicalDB, equilibrium, PointTable, plotdata
+    base = VleSamples.rows()
+    n = length(base.doi)
+    a, b = "AAAAAAAAAAAAAA-UHFFFAOYSA-N", "BBBBBBBBBBBBBB-UHFFFAOYSA-N"
+    # the source of "10.1/p" gives the vapour composition of the second component
+    of = [
+        base.property[i] == "Mole fraction" && base.doi[i] == "10.1/p" ? b : "" for i = 1:n
+    ]
+    columns = (;
+        base...,
+        compound1 = fill(a, n),
+        compound2 = fill(b, n),
+        compound3 = fill("", n),
+        property_compound = of,
+    )
+    e = equilibrium(plotdata(PointTable(columns, "K", "kPa")))
+    p = findall(==("10.1/p"), e.doi)
+    @test all(i -> e.y[i] ≈ 1 - min(0.99, e.x[i] + 0.15), p)
+    # a row that does not name its compound is that of the first component, as before
+    t = findall(==("10.1/t"), e.doi)
+    @test all(i -> e.y[i] ≈ min(0.99, e.x[i] + 0.1), t)
+    # a ternary has no second component to complete
+    columns3 = merge(columns, (; compound3 = fill("CCCCCCCCCCCCCC-UHFFFAOYSA-N", n)))
+    e3 = equilibrium(plotdata(PointTable(columns3, "K", "kPa")))
+    @test all(i -> isnan(e3.y[i]), findall(==("10.1/p"), e3.doi))
+end
+
+@testitem "the points of a fit are data of the figures, with the properties of the fit" tags =
+    [:unit, :fast] begin
+    using ThermophysicalDB: FitData, FitGroup, OutlierResult, plotdata, model_values, column
+    bubble = FitGroup(
+        "Bubble pressure",
+        "Liquid",
+        "kPa",
+        1000.0,
+        (:pressure, :temperature, :x1, :x2),
+        ([NaN, NaN, NaN], [300.0, 310.0, 320.0], [0.1, 0.2, 0.3], [0.9, 0.8, 0.7]),
+        [2.0e5, 3.0e5, 4.0e5],
+        Int32[1, 1, 2],
+        (1:2, 3:3, 4:3),
+        1.0,
+    )
+    density = FitGroup(
+        "Mass density",
+        "Liquid",
+        "kg/m3",
+        1.0,
+        (:pressure, :temperature, :x1, :x2),
+        ([1.0e6], [300.0], [0.5], [0.5]),
+        [800.0],
+        Int32[2],
+        (1:1, 2:1, 2:1),
+        1.0,
+    )
+    refs = ["thermoml|10.1/a|2001", "thermoml|10.1/b|2002"]
+    data =
+        FitData([bubble, density], refs, UInt8[1, 2], :reference, false, 0, OutlierResult[])
+    d = plotdata(data; property = "Bubble pressure")
+    @test length(d) == 3
+    @test column(d, :value) ≈ [200.0, 300.0, 400.0]
+    @test column(d, :unit) == fill("kPa", 3)
+    @test column(d, :doi) == ["10.1/a", "10.1/a", "10.1/b"]
+    @test column(d, :year) == Int16[2001, 2001, 2002]
+    @test column(d, :x1) == [0.1, 0.2, 0.3]
+    # the model is evaluated with the conditions of the fit, and returns SI
+    @test model_values(
+        d,
+        (p, T, x1, x2) -> 1000T;
+        args = (:pressure, :temperature, :x1, :x2),
+    ) ≈ [300.0, 310.0, 320.0]
+    train = plotdata(data; property = "Bubble pressure", subset = :train)
+    @test length(train) == 2
+    rho = plotdata(data; property = "Mass density")
+    @test column(rho, :pressure) ≈ [1000.0]
+    @test_throws ArgumentError plotdata(data; property = "Viscosity")
+    @test length(plotdata(data)) == 4
+end
+
+@testitem "the quality of several models: comparison, scores and their figures" tags =
+    [:unit, :fast] begin
+    using ThermophysicalDB:
+        ThermophysicalDB,
+        PointTable,
+        plotdata,
+        ModelComparison,
+        model_scores,
+        figure_scorecard,
+        figure_deviation_cdf,
+        figure_deviation_trend,
+        figure_group_scores,
+        FigureSpec,
+        column
+    n = 8
+    T = collect(range(300.0, 370.0; length = n))
+    columns = (;
+        source = fill("thermoml", 2n),
+        doi = [isodd(i) ? "10.1/a" : "10.1/b" for i = 1:2n],
+        year = fill(Int16(2000), 2n),
+        components = fill("x", 2n),
+        xkind = fill("", 2n),
+        property = [fill("Mass density", n); fill("Speed of sound", n)],
+        method = fill("", 2n),
+        phase = fill("Liquid", 2n),
+        temperature = [T; T],
+        pressure = fill(100.0, 2n),
+        x1 = fill(NaN, 2n),
+        value = fill(1000.0, 2n),
+        unit = [fill("kg/m3", n); fill("m/s", n)],
+        unc_k2 = fill(NaN, 2n),
+        subset = [i <= 12 ? "train" : "test" for i = 1:2n],
+    )
+    d = plotdata(PointTable(columns, "K", "kPa"))
+    # "good" is 1 % above every value, "poor" 10 % below
+    calls = Ref(0)
+    c = ModelComparison(
+        d;
+        model = ["good" => (p, t) -> (calls[] += 1; 1010.0), "poor" => (p, t) -> 900.0],
+    )
+    @test length(c) == 2n && c.labels == ["good", "poor"]
+    # the values of the models are kept: no model runs again for a figure
+    before = calls[]
+    t = model_scores(c; statistic = :max)
+    @test calls[] == before
+    @test t.model == ["good", "poor", "good", "poor"]
+    @test t.group == ["Mass density", "Mass density", "Speed of sound", "Speed of sound"]
+    @test all(==(n), t.points)
+    @test t.score ≈ [1.0, 10.0, 1.0, 10.0]
+    bias = model_scores(c; statistic = :bias, deviation = :log)
+    @test bias.score[1] ≈ 100 * log(1000 / 1010) && bias.score[2] ≈ 100 * log(1000 / 900)
+    @test_throws ArgumentError model_scores(c; deviation = :absolute)
+    @test_throws ArgumentError model_scores(c; statistic = :aard)
+    sub = model_scores(c; by = :subset)
+    @test unique(sub.group) == ["train", "test"]
+    refs = model_scores(c; by = :reference)
+    @test length(unique(refs.group)) == 2
+    # one property of the comparison is data of the usual figures, with the values of the models
+    rho = c["Mass density"]
+    @test length(rho) == n && length(rho.calc) == 2
+    @test_throws ArgumentError c["Viscosity"]
+    card = figure_scorecard(c; statistic = :median)
+    @test card isa FigureSpec
+    @test card.panels[1].yticks[2] == ["Speed of sound", "Mass density"]
+    @test card.panels[1].xticks[2] == ["good", "poor"]
+    @test size(card.panels[1].layers[1].z) == (2, 2)
+    # each text knows the value of its cell, for a colour that reads over it
+    @test card.panels[1].layers[2].color == vec(permutedims(card.panels[1].layers[1].z))
+    @test figure_deviation_cdf(c; by = :property) isa FigureSpec
+    @test length(figure_deviation_cdf(c; by = :property).panels) == 2
+    @test length(figure_deviation_trend(c).panels) == 2
+    @test figure_group_scores(c; by = :subset) isa FigureSpec
+    # data and models in place of a comparison
+    @test figure_scorecard(d; model = (p, t) -> 1.0) isa FigureSpec
+    @test_throws ArgumentError figure_scorecard(c; model = (p, t) -> 1.0)
+end
+
+@testitem "a deviation map as contours, and P-x-y with several models" setup = [VleSamples] tags =
+    [:unit, :fast] begin
+    using ThermophysicalDB: figure_deviation_map, figure_vle, FigureSpec
+    d = VleSamples.data()
+    bubble = ThermophysicalDB.subset_data(
+        d,
+        ThermophysicalDB.column(d, :property) .== "Vapor or sublimation pressure",
+    )
+    f = figure_deviation_map(
+        bubble;
+        model = (p, T) -> 1000 * (100 + T / 10),
+        y = :x1,
+        kind = :contour,
+        grid = 20,
+        levels = 6,
+    )
+    layer = f.panels[1].layers[1]
+    @test layer.kind === :contour
+    @test size(layer.z) == (20, 20) && length(layer.levels) == 7
+    @test any(isfinite, layer.z)
+    # the surface is the mean of the deviations, so it stays within them
+    @test all(v -> isnan(v) || -100 <= v <= 100, layer.z)
+    @test_throws ArgumentError figure_deviation_map(
+        bubble;
+        model = (p, T) -> 1.0,
+        kind = :map,
+    )
+    two = figure_vle(
+        d,
+        :temperature;
+        model = ["a" => (T, x) -> (1.0e5, x), "b" => (T, x) -> (2.0e5, x)],
+        curve_points = 5,
+    )
+    labels = [l.label for l in two.panels[1].layers if l.kind === :lines]
+    @test "a" in labels && "b" in labels
+end
+
 @testitem "the legends of the equilibrium figures name the references" setup = [VleSamples] tags =
     [:unit, :fast] begin
     using ThermophysicalDB: plot_pxy, equilibrium

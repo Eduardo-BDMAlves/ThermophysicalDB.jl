@@ -125,6 +125,8 @@ ExperimentRef
 duplicates
 conflicts
 DuplicateRules
+data_corrections
+DataCorrection
 DuplicateReport
 ThermophysicalDB.Registry
 ThermophysicalDB.Catalog
@@ -225,8 +227,16 @@ plot_txy
 plot_xy
 plot_saturation
 plot_deviation_map
+ModelComparison
+model_scores
+plot_scorecard
+plot_deviation_cdf
+plot_deviation_trend
+plot_reference_scores
+plot_subset_scores
 plot_excess
 plot_ternary
+ternary_phases
 plot_history
 plot_years
 EquilibriumPoints
@@ -260,6 +270,7 @@ axis_label
 register_symbol!
 deviation
 DeviationSpec
+PropertyDeviations
 ```
 
 ## Models
@@ -274,6 +285,23 @@ supports_property
 takes_states
 state_pressure
 state_molar_mass
+model_components
+mixture_property
+with_vle
+MultifluidSpec
+MultifluidPure
+MultifluidPair
+MultifluidDeparture
+multifluid_pairs
+with_fitted_pairs
+with_estimated_pairs
+save_multifluid
+load_multifluid
+departure_problem
+fit_departure
+DepartureFit
+fit_multifluid
+MultifluidFit
 ```
 
 ### Data and loss of a fit
@@ -283,6 +311,10 @@ fit_data
 FitData
 FitGroup
 split_by_reference
+tie_lines
+TieLines
+points(::TieLines)
+tie_line_property
 AbstractLoss
 SquaredLoss
 HuberLoss
@@ -310,7 +342,15 @@ subset_losses
 ```@docs
 ClapeyronModel
 component_molar_mass
+component_inchikey
+ElectrolyteModel
 ClapeyronRecipe
+PairParameter
+OwnParameter
+FitConstraint
+AugmentedLagrangian
+constraint_report
+pair_parameter
 PropertySpec
 register_property!
 register_derived!
@@ -350,6 +390,24 @@ Filter = x -> !any(y -> x === y, (ThermophysicalDB.Dataset, ThermophysicalDB.Tem
 ```@docs
 FitResult
 fit_parameters
+fit_pairs
+search_problem
+RobustSolution
+SolverChain
+FitPlan
+HelmholtzPlan
+MultifluidPlan
+fit_plan
+edit_plan
+fit_problem
+fit_model
+FitLog
+ChainStage
+LevenbergMarquardtStage
+NewtonStage
+ChebyshevStage
+SolverStage
+InterpolatedGaussNewtonStage
 fit_backend
 group_report
 fit_report
@@ -368,6 +426,9 @@ CriticalConstants
 CriticalValue
 weighted_mean
 default_parameters
+parameter_catalogue
+ParameterCatalogue
+CatalogueEntry
 fit_families
 compare_fits
 FitComparison
@@ -393,6 +454,7 @@ solve_helmholtz_qp
 helmholtz_ideal_row!
 residual_derivatives
 helmholtz_fluid
+helmholtz_template
 unit_matrix!
 helmholtz_row!
 helmholtz_step
@@ -429,6 +491,7 @@ SaturationOptions
 IdealOptions
 ConstraintOptions
 SelectionOptions
+BalanceOptions
 GlobalizationOptions
 RefinementOptions
 update_options
@@ -436,13 +499,12 @@ to_dict
 from_dict
 write_options
 read_options
-RegionOptions
+CriticalRegion
 ReportOptions
 FitStatistics
 fit_statistics
 auto_deviation
 positive_property
-classify_region
 region_context
 HelmholtzReport
 ```

@@ -29,6 +29,10 @@ struct CriticalConstants
     density::Union{CriticalValue,Nothing}
 end
 
+critical_pair(c::CriticalConstants) =
+    c.temperature === nothing || c.pressure === nothing ? nothing :
+    (; T = Float64(c.temperature.value), p = Float64(c.pressure.value))
+
 function Base.show(io::IO, ::MIME"text/plain", c::CriticalConstants)
     println(io, "CriticalConstants")
     for (label, v, unit) in
@@ -125,6 +129,11 @@ function critical_constants(source; missing_uncertainty = :median, kwargs...)
         property = ["Critical temperature", "Critical pressure", "Critical density"],
         kwargs...,
     )
+    return critical_constants(d, missing_uncertainty)
+end
+
+# The same from the points of `d`, whatever other properties it has.
+function critical_constants(d::PlotData, missing_uncertainty)
     property, value, unit, unc =
         column(d, :property), column(d, :value), column(d, :unit), column(d, :unc_k2)
     function constant(prefix)

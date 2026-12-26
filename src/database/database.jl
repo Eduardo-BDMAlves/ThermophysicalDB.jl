@@ -799,8 +799,12 @@ function joined_table(
     sortby = nothing,
     rev::Bool = false,
     states = false,
+    composition = nothing,
     kwargs...,
 )
+    # the molar masses of a conversion come from the compound database of the selection
+    composition === nothing ||
+        (kwargs = (; compounds = compounds_of(v.database), kwargs..., composition))
     length(v.parts) == 1 && return table(v.parts[1]; sortby, rev, states, kwargs...)
     states === true && (states = present_states(v))
     kwargs = (; kwargs..., states)

@@ -478,6 +478,86 @@ end
     @test length(T.points(T.Database([R.member("archive", :thermoml, ds)]))) == 4
 end
 
+@testitem "a series that its first author published again under another DOI is left out" setup =
+    [Repeats] tags = [:unit, :fast] begin
+    T = ThermophysicalDB
+    R = Repeats
+    Ts = [293.15, 298.15, 303.15, 308.15, 313.15]
+    vs = [998.2, 997.0, 995.6, 994.0, 992.2]
+    function archive(series...)
+        ds = T.Dataset()
+        for (points, kw) in series
+            R.system!(ds, points; kw...)
+        end
+        return ds, T.Database([R.member("archive", :thermoml, ds)])
+    end
+    first = (; doi = "10.5555/first", authors = ["Kandil, M. E."], year = 2005)
+    again = (; doi = "10.5555/again", authors = ["Kandil, Mohamed"], year = 2005)
+
+    # The same five points under two DOIs of one first author: the later work is left out.
+    ds, db = archive((R.water(Ts, vs), first), (R.water(Ts, vs), again))
+    @test length(T.points(db; duplicate = true)) == 10
+    view = T.points(db)
+    @test length(view) == 5
+    @test T.table(view).doi == fill("10.5555/first", 5)
+    rep = T.duplicates(view)
+    @test length(rep) == 5 && all(==(:republished), rep.how)
+    @test all(==("10.5555/first / 10.5555/again"), rep.work)
+    @test all(==("archive"), rep.database) && all(==("archive"), rep.other_database)
+    @test rep.row == 1:5 && rep.other_row == 6:10
+    @test T.duplicates(db) |> length == 5
+    @test isempty(T.conflicts(db))
+    # The later copy alone, when the earlier one is not selected.
+    @test length(T.points(db; doi = "10.5555/again")) == 5
+    # Not looked for with `republished = 0`; a series needs `republished` points.
+    @test length(T.points(db; duplicate = T.DuplicateRules(republished = 0))) == 10
+    @test length(T.points(db; duplicate = T.DuplicateRules(republished = 6))) == 10
+    @test_throws ArgumentError T.DuplicateRules(republished = -1)
+    @test occursin("republished ≥ 3 points", sprint(show, T.DEFAULT_DUPLICATE_RULES))
+
+    # The order of publication is the year, not the order of the references.
+    _, db = archive(
+        (R.water(Ts, vs), (; first..., year = 2008)),
+        (R.water(Ts, vs), (; again..., year = 2005)),
+    )
+    @test T.table(T.points(db)).doi == fill("10.5555/again", 5)
+
+    # Another first author, or two points only: not a series published again.
+    _, db = archive(
+        (R.water(Ts, vs), first),
+        (R.water(Ts, vs), (; again..., authors = ["Poe, E."])),
+    )
+    @test length(T.points(db)) == 10
+    _, db = archive((R.water(Ts, vs), first), (R.water(Ts[1:2], vs[1:2]), again))
+    @test length(T.points(db)) == 7
+    @test length(T.points(db; duplicate = T.DuplicateRules(republished = 2))) == 5
+    # Points without temperature are never compared.
+    no_T = [(; p = 101.325 * k, v = 1000.0 + k) for k = 1:4]
+    _, db = archive((no_T, first), (no_T, again))
+    @test length(T.points(db)) == 8
+
+    # The new points of the later work are kept.
+    more = (vcat(Ts, [318.15, 323.15]), vcat(vs, [990.2, 988.0]))
+    ds, db = archive((R.water(Ts, vs), first), (R.water(more...), again))
+    @test length(T.points(db)) == 7
+
+    # The search is kept for the dataset and made again when the data change.
+    @test length(T.duplicates(db)) == 5
+    R.system!(
+        ds,
+        R.water(Ts, vs);
+        doi = "10.5555/third",
+        authors = ["Kandil, M."],
+        year = 2009,
+    )
+    @test length(T.points(db)) == 7
+    ds.measurements.value[1] = 900.0       # an edit of the earlier work
+    stamp = ds.stamps.modified
+    T.touch!(ds)
+    @test ds.stamps.modified > stamp       # also within one tick of the clock
+    @test length(T.points(db)) == 8        # its first point is no longer repeated in the later works
+end
+
 @testitem "a selection that is empty keeps a part, so it can be tabulated" setup = [Repeats] tags =
     [:unit, :fast] begin
     T = ThermophysicalDB
@@ -532,4 +612,36 @@ end
         keys[i] = T.work_key(ds, i % 2 == 0 ? a : b)
     end
     @test all(i -> keys[i] === (i % 2 == 0 ? key_a : key_b), 1:8)
+end
+
+@testitem "a fit takes the repeated points that the selection kept" setup = [Repeats] tags =
+    [:unit, :fast] begin
+    T = ThermophysicalDB
+    Ts, vs = [293.15, 298.15, 303.15, 308.15, 313.15], [998.2, 997.0, 995.6, 994.0, 992.2]
+    ds = T.Dataset()
+    for (doi, author) in
+        (("10.5555/first", "Kandil, M. E."), ("10.5555/again", "Kandil, M."))
+        Repeats.system!(ds, Repeats.water(Ts, vs); doi, authors = [author], year = 2005)
+    end
+    db = T.Database([Repeats.member("archive", :thermoml, ds)])
+    model = T.FunctionModel("Mass density" => ((p, T) -> 1000.0))
+    count_points(source; kw...) = length(T.fit_data(source, model; split = nothing, kw...))
+    one_copy, all_points = T.points(db), T.points(db; duplicate = true)
+    @test (length(one_copy), length(all_points)) == (5, 10)
+    @test count_points(one_copy) == 5
+    @test count_points(all_points) == 10
+    @test count_points(all_points; unit = "g/cm3") == 10
+    # The filters of `fit_data` select, and do not look for the repeated points again.
+    warm = (300.0, 320.0)
+    @test count_points(one_copy; temperature = warm) == 3
+    @test count_points(all_points; temperature = warm) == 6
+    @test count_points(all_points; temperature = warm, outliers = true) == 6
+    # `duplicate` looks for them when it is asked to; a whole database leaves them out.
+    @test count_points(all_points; duplicate = false) == 5
+    @test count_points(db) == 5
+    @test count_points(db; duplicate = true) == 10
+    @test count_points(db; duplicate = true, temperature = warm) == 6
+    @test count_points(db; duplicate = T.DuplicateRules(republished = 6)) == 10
+    @test_throws ArgumentError count_points(T.table(all_points); duplicate = true)
+    @test count_points(T.table(all_points)) == 10
 end

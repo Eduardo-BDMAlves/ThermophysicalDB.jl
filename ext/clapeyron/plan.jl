@@ -1,0 +1,471 @@
+# `fit_plan` and `fit_model` from the constructor of an equation of state of Clapeyron and the
+# names of the components.
+
+# The keywords of a constructor of Clapeyron that the plan takes: the submodels and the values of
+# the parameters (`userlocations`).
+const PLAN_SUBMODELS = (
+    :mixing,
+    :activity,
+    :alpha,
+    :translation,
+    :idealmodel,
+    :cubicmodel,
+    :radial_dist,
+    :puremodel,
+    :assoc_options,
+    :reference_state,
+    :userlocations,
+    :mixing_userlocations,
+    :activity_userlocations,
+    :alpha_userlocations,
+    :translation_userlocations,
+    :ideal_userlocations,
+    :pure_userlocations,
+    :verbose,
+)
+
+# The parameters that Clapeyron has no values for, with the value that the package gives.
+function package_values(chosen, n::Int)
+    get(chosen, :translation, nothing) === Clapeyron.ConstantTranslation &&
+    !haskey(chosen, :translation_userlocations) || return (;), ()
+    return (; translation_userlocations = (; v_shift = zeros(n))), (:translation_v_shift,)
+end
+
+# The molar masses of the components from the compound database attached to the source of the data, in
+# place of those of the files of Clapeyron: a mass density is converted with the molar mass of the
+# substance of the data. A value of the user stays, and so does that of a component that the database
+# does not have, and those of a multifluid model, which are part of its equation.
+function set_compound_masses!(model, components, source)
+    compounds = ThermophysicalDB.source_compounds(source)
+    compounds === nothing && return model
+    is_multifluid(model) && return model
+    params = params_at(model, Symbol[])
+    params !== nothing && hasproperty(params, :Mw) || return model
+    Mw = params.Mw
+    Mw isa Clapeyron.SingleParam && origin_of(Mw) in (:clapeyron, :groups) || return model
+    for (i, name) in enumerate(components)
+        key = ThermophysicalDB.source_key(source, name)
+        mass = ThermophysicalDB.exact_molar_mass(compounds, key)
+        isfinite(mass) && (Mw.values[i] = mass)
+    end
+    return model
+end
+
+function plan_model(
+    eos,
+    components,
+    submodels;
+    pures = (),
+    sites = (),
+    groups = :auto,
+    source = nothing,
+)
+    chosen = (; (k => v for (k, v) in pairs(submodels) if v !== nothing)...)
+    chosen, started = with_groups(eos, components, chosen, pures, groups, source)
+    if !isempty(pures) || !isempty(sites)
+        chosen = with_pures(eos, components, chosen, pures, sites)
+    end
+    extra, names = package_values(chosen, length(components))
+    m = ClapeyronModel(
+        eos(collect(String, components); chosen..., extra...);
+        molar_mass = :clapeyron,
+    )
+    set_compound_masses!(m.model, m.components, source)
+    # what the catalogue needs to tell the origin of each value
+    known = Dict{Symbol,Any}()
+    isempty(names) || (known[:package_values] = names)
+    isempty(started) || (known[:group_components] = Tuple(started))
+    isempty(pures) || (
+        known[:fitted_components] =
+            Tuple(only(Clapeyron.component_list(pure_model(r))) for r in pures)
+    )
+    if !isempty(known)
+        m = ClapeyronModel(
+            m.model,
+            m.constructor,
+            m.components,
+            merge(m.options, (; known...)),
+        )
+    end
+    return with_unifac(m, groups, source)
+end
+
+function split_submodels(kwargs)
+    submodels = (; (k => v for (k, v) in pairs(kwargs) if k in PLAN_SUBMODELS)...)
+    rest = (;
+        (
+            k => v for
+            (k, v) in pairs(kwargs) if !(k in PLAN_SUBMODELS || k in PURE_KEYWORDS)
+        )...
+    )
+    pure = (; (k => v for (k, v) in pairs(kwargs) if k in PURE_KEYWORDS)...)
+    return submodels, rest, pure
+end
+
+function ThermophysicalDB.fit_plan(
+    source,
+    eos::Union{Type{<:Clapeyron.EoSModel},Function},
+    components::AbstractVector{<:AbstractString};
+    kwargs...,
+)
+    is_electrolyte(eos) &&
+        return electrolyte_plan(source, eos, components, nothing; kwargs...)
+    kind = equation_kind(eos, components, kwargs)
+    kind === :none || return equation_plan(kind, source, eos, components; kwargs...)
+    submodels, rest, pure = split_submodels(kwargs)
+    keys_ = get(rest, :component_keys, nothing)
+    structures = ThermophysicalDB.keyed_source(source, components, keys_)
+    return ThermophysicalDB.fit_plan(
+        source,
+        plan_model(eos, components, submodels; pure..., source = structures);
+        rest...,
+    )
+end
+
+function ThermophysicalDB.fit_model(
+    source,
+    eos::Union{Type{<:Clapeyron.EoSModel},Function},
+    components::AbstractVector{<:AbstractString};
+    stages::Symbol = is_electrolyte(eos) ? :auto : :together,
+    pure_options = (;),
+    joint::Union{Nothing,Bool} = nothing,
+    kwargs...,
+)
+    kind = equation_kind(eos, components, kwargs)
+    if kind !== :none
+        # the joint fit of the pairs of a multifluid model is on unless the user turns it off
+        kind === :multifluid && joint !== nothing && (kwargs = (; kwargs..., joint))
+        return equation_fit(kind, source, eos, components; stages, pure_options, kwargs...)
+    end
+    joint = joint === true
+    is_electrolyte(eos) &&
+        return electrolyte_fit(source, eos, components, nothing; stages, joint, kwargs...)
+    submodels, rest, pure = split_submodels(kwargs)
+    if stages === :pures_then_pairs
+        return staged_fit(
+            source,
+            eos,
+            components,
+            submodels,
+            rest,
+            pure,
+            pure_options,
+            joint,
+        )
+    end
+    stages === :together || throw(
+        ArgumentError(
+            "`stages` is `:together` (one fit) or `:pures_then_pairs` (each pure fluid, then the mixture), got $(repr(stages))",
+        ),
+    )
+    (joint || !isempty(pure_options)) && throw(
+        ArgumentError("`joint` and `pure_options` go with `stages = :pures_then_pairs`"),
+    )
+    keys_ = get(rest, :component_keys, nothing)
+    structures = ThermophysicalDB.keyed_source(source, components, keys_)
+    return ThermophysicalDB.fit_model(
+        source,
+        plan_model(eos, components, submodels; pure..., source = structures);
+        rest...,
+    )
+end
+
+# ---- a mixture in stages ----------------------------------------------------------------------
+# Each pure fluid without a fit in `pures` is fitted alone (with its own points, the submodels of
+# the mixture, the keywords of the solver and those of `pure_options`), then the mixture with
+# those fits (`pures`), and with `joint` once more with the free parameters of every stage
+# together, from where the stages ended.
+const STAGE_KEYWORDS = (ThermophysicalDB.FIT_KEYWORDS..., :log)
+
+options_of(options::NamedTuple, name) = options
+function options_of(options, name)
+    for (component, given) in options
+        String(component) == name && return given
+    end
+    return (;)
+end
+
+# The part of `groups` that is of one component.
+groups_of(groups::Symbol, name) = groups
+groups_of(groups, name) = Tuple(g for g in groups if String(first(g)) == name)
+
+function staged_fit(source, eos, components, submodels, rest, pure, pure_options, joint)
+    length(components) > 1 ||
+        throw(ArgumentError("`stages = :pures_then_pairs` is for a mixture"))
+    given = Dict{String,Any}()
+    for r in get(pure, :pures, ())
+        given[only(Clapeyron.component_list(pure_model(r)))] = r
+    end
+    solver = (; (k => v for (k, v) in pairs(rest) if k in STAGE_KEYWORDS)...)
+    pures = map(collect(String, components)) do name
+        haskey(given, name) && return given[name]
+        return ThermophysicalDB.fit_model(
+            source,
+            eos,
+            [name];
+            submodels...,
+            solver...,
+            groups = groups_of(get(pure, :groups, :auto), name),
+            options_of(pure_options, name)...,
+        )
+    end
+    sites = (; (k => v for (k, v) in pairs(pure) if k !== :pures)...)
+    mixture = ThermophysicalDB.fit_model(
+        source,
+        eos,
+        components;
+        submodels...,
+        sites...,
+        rest...,
+        pures = Tuple(pures),
+    )
+    together = nothing
+    if joint
+        free = joint_parameters(mixture, pures)
+        mixture_options = (; (k => v for (k, v) in pairs(rest) if k !== :free)...)
+        together = ThermophysicalDB.fit_model(
+            source,
+            eos,
+            components;
+            submodels...,
+            sites...,
+            mixture_options...,
+            pures = Tuple(pures),
+            free,
+        )
+    end
+    return (; pures = Tuple(pures), mixture, joint = together)
+end
+
+# The free parameters of a fit, from their fitted values, with their bounds; `suffix` is the
+# position of a pure fluid in the mixture (`a` of the second one is `a_2`).
+function free_parameters(r::ThermophysicalDB.FitResult, suffix = nothing)
+    s = r.problem.space
+    return [
+        (suffix === nothing ? n : Symbol(n, "_", suffix)) =>
+            (Float64(r.parameters[n]), s.lower[i], s.upper[i]) for
+        (i, n) in enumerate(keys(r.parameters)) if !s.fixed[i]
+    ]
+end
+
+function joint_parameters(mixture, pures)
+    free = free_parameters(mixture)
+    for (k, r) in enumerate(pures)
+        r isa ThermophysicalDB.FitResult && append!(free, free_parameters(r, k))
+    end
+    return (; free...)
+end
+
+# ---- the fitted pure fluids in a mixture ------------------------------------------------------
+# `pures` are fits of the pure fluids (or their models) whose parameters the model of the mixture
+# takes; `sites` adds association sites to components (the solvation of carbon dioxide by water in
+# the CPA: `"carbon dioxide" => (e = 1,)`). Clapeyron writes each pure model to its own files
+# (`export_model`: the equation, its alpha function, translation and ideal gas), and the constructor of
+# the mixture reads them as `userlocations` of each part, before the files of the user.
+const PURE_KEYWORDS = (:pures, :sites, :groups)
+# the name of the files of the fitted pure fluids, by which the catalogue tells their origin
+const PURE_FILES = "fittedpure"
+
+pure_model(r::ThermophysicalDB.FitResult) = pure_model(r.model)
+pure_model(m::ClapeyronModel) = m.model
+pure_model(m::Clapeyron.EoSModel) = m
+pure_model(x) = throw(
+    ArgumentError(
+        "`pures` takes the results of fits of pure fluids (`fit_model`) or their models, got $(typeof(x))",
+    ),
+)
+
+# The parts of a model of Clapeyron, by the keyword of the constructor that gives their values.
+function part_keywords(model)
+    cubic = hasproperty(model, :cubicmodel) ? model.cubicmodel : model
+    keywords = Dict{Symbol,Symbol}()
+    for (field, keyword) in (
+        (:alpha, :alpha_userlocations),
+        (:translation, :translation_userlocations),
+        (:mixing, :mixing_userlocations),
+        (:activity, :activity_userlocations),
+    )
+        hasproperty(cubic, field) &&
+            getproperty(cubic, field) isa Clapeyron.EoSModel &&
+            (keywords[nameof(typeof(getproperty(cubic, field)))] = keyword)
+    end
+    hasproperty(model, :idealmodel) &&
+        (keywords[nameof(typeof(model.idealmodel))] = :ideal_userlocations)
+    return keywords
+end
+
+# The name of the part of a file written by `export_model(model, PURE_FILES)`: Clapeyron names it
+# by the `summary` of the part, which carries the module (`Clapeyron.CPA`) where Clapeyron is not
+# imported.
+function file_part(file)
+    part = chop(last(split(basename(file), PURE_FILES * "_"; limit = 2)); tail = 4)
+    return Symbol(last(split(part, '.')))
+end
+
+has_rows(file) = count(!isempty, eachline(file)) > 3
+
+# The parts that the model of the mixture and a pure model must share.
+function part_names(model)
+    cubic = hasproperty(model, :cubicmodel) ? model.cubicmodel : model
+    names = Pair{Symbol,Symbol}[:equation=>nameof(typeof(model))]
+    hasproperty(model, :cubicmodel) && push!(names, :cubicmodel => nameof(typeof(cubic)))
+    for field in (:alpha, :translation)
+        hasproperty(cubic, field) &&
+            push!(names, field => nameof(typeof(getproperty(cubic, field))))
+    end
+    hasproperty(model, :idealmodel) &&
+        push!(names, :idealmodel => nameof(typeof(model.idealmodel)))
+    return names
+end
+
+function check_same_parts(pure, mixture, name)
+    for ((part, a), (_, b)) in zip(part_names(pure), part_names(mixture))
+        a === b || throw(
+            ArgumentError(
+                "the fit of $(name) has $(part) = $(a) and the mixture $(b): give the mixture the submodels of the fits of its pure fluids",
+            ),
+        )
+    end
+end
+
+function add_locations(chosen, files::Dict{Symbol,Vector{String}})
+    out = Dict{Symbol,Any}(pairs(chosen))
+    for (keyword, list) in files
+        given = get(out, keyword, String[])
+        given isa AbstractString && (given = [given])
+        given isa AbstractVector || throw(
+            ArgumentError(
+                "with `pures` or `sites`, `$(keyword)` must be files (a vector of paths), not $(typeof(given))",
+            ),
+        )
+        out[keyword] = vcat(list, given)
+    end
+    return (; out...)
+end
+
+function with_pures(eos, components, chosen, pures, sites)
+    dir = mktempdir()
+    files = Dict{Symbol,Vector{String}}()
+    fitted = Dict{String,Any}()
+    for r in pures
+        model = pure_model(r)
+        names = Clapeyron.component_list(model)
+        length(names) == 1 || throw(
+            ArgumentError(
+                "`pures` takes models of one component, got one of $(length(names))",
+            ),
+        )
+        name = only(names)
+        name in components ||
+            throw(ArgumentError("$(name) of `pures` is not a component of the mixture"))
+        haskey(fitted, name) && throw(ArgumentError("$(name) is twice in `pures`"))
+        fitted[name] = model
+        location = mkpath(joinpath(dir, "pure$(length(fitted))"))
+        Clapeyron.export_model(model, PURE_FILES; location)
+        keywords = part_keywords(model)
+        for file in readdir(location; join = true)
+            has_rows(file) || continue
+            keyword = get(keywords, file_part(file), :userlocations)
+            push!(get!(files, keyword, String[]), file)
+        end
+    end
+    if !isempty(sites)
+        table = site_table(components, sites)
+        push!(
+            get!(files, :userlocations, String[]),
+            Clapeyron.ParamTable(:like, table; name = "sites", location = dir),
+        )
+    end
+    chosen = add_locations(chosen, files)
+    mixture = eos(collect(String, components); chosen...)
+    for (name, model) in fitted
+        check_same_parts(model, mixture, name)
+    end
+    isempty(sites) && return chosen
+    cross = solvation_table(mixture, components, sites, chosen)
+    cross === nothing && return chosen
+    file = Clapeyron.ParamTable(:assoc, cross; name = "solvation", location = dir)
+    return add_locations(chosen, Dict(:userlocations => [file]))
+end
+
+# The sites of `sites` as the columns `n_<site>` of a table of single parameters.
+function site_table(components, sites)
+    given = Dict{String,Any}(String(first(s)) => last(s) for s in sites)
+    for name in keys(given)
+        name in components ||
+            throw(ArgumentError("$(name) of `sites` is not a component of the mixture"))
+    end
+    names = sort!(unique!([Symbol(k) for v in values(given) for k in keys(v)]))
+    species = [c for c in components if haskey(given, c)]
+    columns =
+        [Symbol("n_", s) => [Int(get(given[c], s, 0)) for c in species] for s in names]
+    return (; species, columns...)
+end
+
+# The start of the association between a site of `sites` and the opposite site of another
+# component that associates with itself (the modified CR-1 rule: half the energy of that component
+# and its volume), for the pairs that the files do not give.
+function solvation_table(mixture, components, sites, chosen)
+    location = mktempdir()
+    Clapeyron.export_model(mixture, "mixture"; location)
+    files = filter(
+        f -> startswith(basename(f), "assocdata") && has_rows(f),
+        readdir(location; join = true),
+    )
+    rows = NamedTuple[]
+    for file in files, line in Iterators.drop(eachline(file), 3)
+        isempty(line) && continue
+        f = split(line, ',')
+        push!(
+            rows,
+            (;
+                species1 = String(f[1]),
+                species2 = String(f[2]),
+                site1 = String(f[3]),
+                site2 = String(f[4]),
+                epsilon_assoc = parse(Float64, f[5]),
+                bondvol = parse(Float64, f[6]),
+            ),
+        )
+    end
+    has(a, sa, b, sb) = any(
+        r ->
+            (r.species1, r.site1, r.species2, r.site2) == (a, sa, b, sb) ||
+            (r.species1, r.site1, r.species2, r.site2) == (b, sb, a, sa),
+        rows,
+    )
+    out = NamedTuple[]
+    for (name, given) in sites, site in keys(given)
+        a, sa = String(name), String(site)
+        for r in rows
+            r.species1 == r.species2 && r.species1 != a || continue
+            for (mine, theirs) in ((r.site1, r.site2), (r.site2, r.site1))
+                mine == sa || continue
+                # `a` takes the place of the site `mine` of the other component, so it bonds with
+                # the opposite site `theirs`
+                has(a, sa, r.species1, theirs) && continue
+                push!(
+                    out,
+                    (;
+                        species1 = r.species1,
+                        species2 = a,
+                        site1 = theirs,
+                        site2 = sa,
+                        epsilon_assoc = r.epsilon_assoc / 2,
+                        bondvol = r.bondvol,
+                    ),
+                )
+            end
+        end
+    end
+    isempty(out) && return nothing
+    unique!(out)
+    return (;
+        species1 = [r.species1 for r in out],
+        species2 = [r.species2 for r in out],
+        site1 = [r.site1 for r in out],
+        site2 = [r.site2 for r in out],
+        epsilon_assoc = [r.epsilon_assoc for r in out],
+        bondvol = [r.bondvol for r in out],
+    )
+end

@@ -82,15 +82,19 @@ function comparison_matrices(c::FitComparison)
         "seconds",
     ]
     names = unique(String[r.name for r in c.properties])
-    groups = unique((r.property, r.phase) for r in c.properties)
+    groups = unique((r.property, r.phase, r.region) for r in c.properties)
     by = Matrix{String}(undef, length(groups), 3 + length(names))
-    for (i, (property, phase)) in enumerate(groups)
+    for (i, (property, phase, region)) in enumerate(groups)
         by[i, 1] = property
-        by[i, 2] = phase
+        by[i, 2] = phase_label(phase, region)
         by[i, 3] = "-"
         for (j, name) in enumerate(names)
             k = findfirst(
-                r -> r.name == name && r.property == property && r.phase == phase,
+                r ->
+                    r.name == name &&
+                    r.property == property &&
+                    r.phase == phase &&
+                    r.region === region,
                 c.properties,
             )
             by[i, 3] = k === nothing ? by[i, 3] : string(c.properties[k].n)
@@ -134,13 +138,18 @@ end
 
 fmt(x) = x === nothing || (x isa Real && isnan(x)) ? "-" : string(round(x; sigdigits = 4))
 
-# The sum of squares and the number of finite deviations of the points of a subset.
+# The sum of squares and the number of finite deviations of the points of a subset, without the groups
+# whose unit is another (`pooled_groups`).
 function pooled_deviation(data::FitData, model, subset::Symbol, spec)
     sse, n = 0.0, 0
-    for r in fit_residuals(data, model; subset, deviation = spec), x in r
-        isfinite(x) || continue
-        sse += x * x
-        n += 1
+    inside = pooled_groups(spec, [g.property for g in data.groups])
+    for (r, counts) in zip(fit_residuals(data, model; subset, deviation = spec), inside)
+        counts || continue
+        for x in r
+            isfinite(x) || continue
+            sse += x * x
+            n += 1
+        end
     end
     return sse, n
 end
@@ -157,9 +166,9 @@ the same for every model; the problem of each model has its own parameters. `kwa
 [`fit_parameters`](@ref) for all the models, and `options[name]` (a `NamedTuple`) adds to them for
 one model, for example its own `optimizer`. `derivative_free` is a solver without derivatives
 (`NLopt.LN_BOBYQA()` of `OptimizationNLopt`, `NelderMead()`) for the models that cannot carry dual
-numbers (`differentiation_hint` is `:finite`): it needs no finite differences, which cost one
-evaluation of the model for each parameter at every iteration, and it respects the bounds. A fit that throws is not the end of the
-comparison: its entry has the retcode `:Failed` and the message in `errors`.
+numbers (`differentiation_hint` is `:finite`); without it they get the default chain, which picks solvers
+without derivatives for them. The package computes no finite differences. A fit that throws is
+not the end of the comparison: its entry has the retcode `:Failed` and the message in `errors`.
 
 `baseline` adds references that are not fitted, on the same points, to the table (retcode
 `:Reference`): a model, a `name => model` pair or a collection of them (as in [`fit_report`](@ref)),
@@ -167,10 +176,10 @@ or `:initial`, the start of each fit (`"PC-SAFT (initial)"`, the parameters of t
 the problems began from them), which shows what fitting gained over the original parameters.
 
 The table is made in `subset` (`:test` if the data have test points, `:train` otherwise).
-Equations that carry no dual number (the CPA, the acentric factor and the translation of the
-cubics) need `derivative_free = NLopt.LN_BOBYQA()` (`using OptimizationNLopt`) or
-`using FiniteDiff`. The `BOBYQA()` of `OptimizationPRIMA` is the same algorithm, but its Linux
-binaries crash on glibc 2.41 and newer (PRIMA.jl issue #25).
+Equations that carry no dual number (the CPA, the cubics and their activity models) cannot take a
+solver with a gradient. The `BOBYQA()` of `OptimizationPRIMA` is the same algorithm as the one of
+NLopt, but an exception in its C code ends the Julia session, and its Linux binaries crash on glibc
+2.41 and newer (PRIMA.jl issue #25).
 """
 function compare_fits(
     problems;
@@ -272,6 +281,7 @@ function compare_fits(
                     name,
                     row.property,
                     row.phase,
+                    row.region,
                     row.n,
                     row.mean_abs,
                     row.bias,
@@ -321,6 +331,7 @@ function compare_fits(
                     name,
                     row.property,
                     row.phase,
+                    row.region,
                     row.n,
                     row.mean_abs,
                     row.bias,
@@ -334,7 +345,7 @@ end
 
 """
     fit_families(data, models; critical = nothing, parameters = Dict(), subset = :test,
-                 loss = SquaredLoss(), deviation = DeviationSpec(), penalty = 1000.0,
+                 loss = SquaredLoss(), deviation = PropertyDeviations(), penalty = 1000.0,
                  options = Dict(), derivative_free = nothing, kwargs...) -> FitComparison
 
 Fits several families of equations of state to the same `data` and compares them, see
@@ -352,7 +363,7 @@ function fit_families(
     parameters = Dict(),
     subset::Symbol = :test,
     loss = SquaredLoss(),
-    deviation = DeviationSpec(),
+    deviation = PropertyDeviations(),
     penalty::Real = 1.0e3,
     options = Dict(),
     derivative_free = nothing,

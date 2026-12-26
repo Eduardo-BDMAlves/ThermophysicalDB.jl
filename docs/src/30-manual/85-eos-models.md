@@ -21,7 +21,7 @@ m = ClapeyronModel(SRK, ["toluene"]; alpha = TwuAlpha)      # options go to the 
 m = ClapeyronModel(PCSAFT(["toluene"]))                      # a model that is already built
 ```
 
-One component for now: the mixtures arrive with the composition of the points.
+A list of several components is a model of their mixture, see [Mixtures](#mixtures).
 
 ### The molar mass
 
@@ -95,6 +95,63 @@ fit_residuals(data, m)       # percent deviation of each point
 
 A heat capacity measured along an isochore states its density, not its pressure (see [`StateTable`](@ref)). An equation of state gives the pressure explicitly at `(ρ, T)`, so such points are not left out: [`fit_data`](@ref) reads the density they state (amount or mass density, molar or specific volume; a mass basis needs a pure fluid) into the `density` of the group, and the model is evaluated at its own pressure there, [`state_pressure`](@ref), which is the same state on the root of the phase of the point. In a fit of the parameters that pressure follows them at every step, and in [`fit_helmholtz`](@ref) the row is written at the stated density directly, so an isochoric heat capacity is an exact linear row. A model without [`takes_states`](@ref) (a [`FunctionModel`](@ref)) still leaves those points out and counts them in `skipped`.
 
+## The automatic fit
+
+[`fit_model`](@ref) fits an equation from its constructor, the names of the components and the submodels, with everything else chosen by the package: the points of exactly those components, every property that the model can calculate (in the units of the package, in groups by property and phase, split into training, validation and test points), the default parameters with their bounds (the own parameters of a pure substance, the pairs of a mixture) and the default solver.
+
+```julia
+using ThermophysicalDB, Clapeyron
+db = database()
+result = fit_model(db, PR, ["ethanol", "water"]; mixing = MHV1Rule, activity = NRTL,
+                   temperature = (280.0, 420.0))
+group_report(result)
+```
+
+A selection of your own goes in the place of the database, with the points that you chose and no others:
+
+```julia
+chosen = points(db; component = "propane", temperature = (200.0, 400.0), property = ["Mass density", "Speed of sound"])
+chosen = setdiff(chosen, points(chosen; pressure = (50_000, Inf)))      # without the points above 50 MPa
+plan = fit_plan(chosen, PCSAFT, ["propane"])
+```
+
+A fit of a pure substance leaves out the points of other compounds that the selection has, and says how many they are.
+
+The keywords of [`points`](@ref) and [`fit_data`](@ref) filter the points (`temperature`, `property`, `outliers`, ...). Before it fits anything, [`fit_plan`](@ref) shows what would be fitted: the groups of points with their training, validation and test counts, the parameters with their start and bounds, and the solver. [`edit_plan`](@ref) changes the plan (it can drop a property, fix a parameter or set its bounds), and `fit_model(plan)` runs it:
+
+```julia
+plan = fit_plan(db, PR, ["ethanol", "water"]; mixing = MHV1Rule, activity = NRTL)
+plan = edit_plan(plan; drop = "Bubble pressure" => "Gas", fix = :b21)
+result = fit_model(plan)
+```
+
+The submodels are those of Clapeyron, by the keywords of its constructors (`alpha`, `translation`, `mixing`, `activity`, `idealmodel`, `cubicmodel`, ...); a model that Clapeyron does not have is written for Clapeyron first. Every parameter of the equation and of its submodels can be fitted. `free` says which ones the fit changes, with a start or `(initial, lower, upper)` when wanted, and `fixed` gives values to others:
+
+```julia
+plan = fit_plan(db, CPA, ["ethanol"]; translation = ConstantTranslation, idealmodel = ReidIdeal,
+                free = (:c1, :epsilon_assoc, :bondvol, :translation_v_shift),
+                fixed = (a = 0.85, b = 4.9e-5))
+```
+
+The plan lists every parameter with its value and where it comes from: the user, the files of Clapeyron or a default of the package (the shift of `ConstantTranslation`, which Clapeyron has no values for, starts at zero). The parameters in `fixed` are equality constraints of the fit, and so are the `conditions` on what the whole equation calculates, such as its critical point (in the CPA, with the association):
+
+```julia
+fit_plan(db, CPA, ["ethanol"]; idealmodel = ReidIdeal,
+         conditions = ("Critical temperature" => 514.8, "Critical pressure" => 6.149e6))
+```
+
+The solvers minimize the augmented Lagrangian ([`AugmentedLagrangian`](@ref)): the loss of the points plus a term for each constraint, in rounds that update the multipliers until every constraint is met within a relative ``10^{-6}``. [`constraint_report`](@ref) has the value that each one reached and its multiplier, which says how much the loss would change with the target.
+
+[`parameter_catalogue`](@ref) has the names: a prefix for the submodels (`alpha_M`, `translation_v_shift`, `ideal_a`), and in a mixture the position of the component (`segment_1`, `epsilon_assoc_2`) or of the pair (`k12`, `epsilon_assoc12`).
+
+The critical temperature, pressure and density are not data of the default fit of a SAFT equation or of the CPA: these equations cannot meet the critical point and the liquid at once, and a few critical points would count as much as thousands of densities. The plan says what it left out; `critical_point = true` keeps them:
+
+```julia
+fit_model(db, PCSAFT, ["ethanol"]; critical_point = true)
+```
+
+While it runs, the fit writes its own log ([`FitLog`](@ref)), apart from the log of the database (`audit.log`): a line at the start, one at the end of each stage of the solver (its loss before and after, its iterations, its time and the points without a value) and one at the end, and a bar of the iterations in a terminal. `log = :verbose` adds a line every few iterations, `log = :quiet` silences it, and `FitLog(; file = "fit.log")` also writes the lines to a file, with the time of day.
+
 ## Fitting the parameters of the equation
 
 The model is also a recipe for a fit: `FitProblem(data, model, parameters)` takes the [`ClapeyronModel`](@ref), the data of [`fit_data`](@ref) and the parameters to fit, and the equation is rebuilt with the parameters of every step of the search. The parameters of the equation are named as Clapeyron names them (`segment`, `sigma`, `epsilon`, `epsilon_assoc`, `bondvol` for PC-SAFT; `lambda_a`, `lambda_r` for SAFT-VR Mie; `c1` and `a`, `b` for CPA; `Tc`, `Pc` for the cubic equations, whose `a` and `b` are recomputed; and, set by this package because Clapeyron's estimation cannot reach a submodel, `acentricfactor` (alpha function) and `Vc` (the critical volume of a Peneloux translation), see [`default_parameters`](@ref)).
@@ -110,12 +167,18 @@ problem = FitProblem(
 )
 ```
 
-Each parameter is a tuple `(initial, lower, upper)` (a number alone has no bounds). `sigma` is given in angstrom, because Clapeyron stores it in metre: the factor `1e-10` is the default for `sigma`, and `factors = (name = 1e-3,)` gives another one to any parameter. The same parameters can be given as the dictionaries of the estimation of Clapeyron, a vector of `Dict(:param => :segment, :guess => 2.8, :lower => 1.0, :upper => 5.0)` (`:factor` is the scale); the problem is the same, and the package does not duplicate what a user of Clapeyron already has. A parameter that is a vector or a matrix (a pair of components) belongs to the mixtures, which are not supported yet.
+Each parameter is a tuple `(initial, lower, upper)` (a number alone has no bounds). `sigma` is given in angstrom, because Clapeyron stores it in metre: the factor `1e-10` is the default for `sigma`, and `factors = (name = 1e-3,)` gives another one to any parameter. The same parameters can be given as the dictionaries of the estimation of Clapeyron, a vector of `Dict(:param => :segment, :guess => 2.8, :lower => 1.0, :upper => 5.0)` (`:factor` is the scale); the problem is the same, and the package does not duplicate what a user of Clapeyron already has. A parameter of a pair of components belongs to the mixtures, see [Mixtures](#mixtures).
 
-The problem is run by [`fit_parameters`](@ref) with either backend, with the same problem, bounds, split of the data and result:
+The problem is run by [`fit_parameters`](@ref). Without a solver it runs the default one, a chain of solvers that starts again, changes the solver and searches the whole box by itself when a solver fails, gets stuck or leaves points without a value, and returns the best parameters that it saw (see the section "The default solver" of [`fit_parameters`](@ref); `result.solution` says what each stage did):
 
 ```julia
-using Optimization, OptimizationOptimJL, ForwardDiff
+result = fit_parameters(problem)
+```
+
+A solver of your choice, or the estimation of Clapeyron, runs alone, with the same problem, bounds, split of the data and result:
+
+```julia
+using OptimizationOptimJL
 result = fit_parameters(problem; optimizer = OptimizationOptimJL.LBFGS())        # automatic differentiation
 
 using Optim
@@ -147,13 +210,14 @@ bound_report(result)                                  # which parameters are at 
 
 [`group_report`](@ref) gives, for each property and phase, the number of points, the loss, the signed mean deviation (`bias`), the mean and the largest absolute deviation and the points without a value; `subset = :validation` or `:test` judges the parameters on the points that the fit did not use. [`bound_report`](@ref) says which parameters ended within `1e-3` of the width of their bounds from one of them, and [`fit_parameters`](@ref) warns when it happens: the data ask for more than the bounds allow, or the model is being forced to a compromise that a single parameter cannot give. Widen the bound to see which.
 
-Three keywords of [`fit_data`](@ref) steer the compromise, all of them acting on the loss and not on the search, so they work with both backends:
+These keywords of [`fit_data`](@ref) steer the compromise, all of them acting on the loss and not on the search, so they work with both backends:
 
 | keyword | what it does | when |
 | --- | --- | --- |
 | `outliers = true` (or a `NamedTuple` of the keywords of [`find_outliers`](@ref)) | leaves out the points that the outlier detection marks, before the groups are made; `data.screening` keeps the results and `disputed = :drop` also leaves out the points that only one analysis questions | a wrong unit, a typing error, a sample that was not the compound |
 | `weights = :uncertainty` | each point counts as ``1/u^2`` (relative uncertainty at ``k = 2``), limited to a factor `weight_ratio = 100` around the median one and to `uncertainty_floor = 1e-4`; `missing_uncertainty = :median` (default), `:drop` or a number says what a point without uncertainty gets | the articles differ a lot in how well they measured |
 | `group_weights = Dict("Speed of sound" => 0.3)` | multiplies the loss of that property | a property that the equation reproduces badly and that should not decide the parameters |
+| `critical_region = CriticalRegion(radius = 0.05, weight = 0.2)` | multiplies the loss of the points near the critical point, which are a group of their own: those at a distance of at most `radius` of it in reduced temperature and pressure. The other points stay in the group of their property and phase. `weight = Dict("Mass density" => 0.5)` is for one property. [`fit_plan`](@ref) says how many points are in it and what they count, and [`edit_plan`](@ref) changes it before the fit | the equation cannot follow the critical region, and its large deviations should not decide the parameters |
 
 ```julia
 data = fit_data(
@@ -194,6 +258,8 @@ The risk of this kind of weighting is a feedback: a property that the model fits
 
 The balance has a cost: it is the properties that the model fits best that dominate, and a property that the model describes badly counts less, which can hide a deficiency of the model that the plain sum would show. Compare `group_report` with and without it, and look at `balance_report`: a group whose weight falls at every round is one that the model cannot describe.
 
+The rounds are the same code for every fit of the package: `balance = :auto` is also a keyword of [`fit_pairs`](@ref), [`fit_departure`](@ref) and [`fit_helmholtz`](@ref), and goes to every stage of [`fit_multifluid`](@ref) in `fit_options`. `fit_helmholtz` divides each row by the uncertainty ``u`` of its point from the start, so its balance adds only the part of the model: the weight of a property is ``u^2/(u^2+s^2)``, which is 1 where the equation is within the uncertainty of the data (see [`BalanceOptions`](@ref)).
+
 ### Following a fit: the history, the scale of the parameters and the search
 
 The `:optimization` backend records what the solver does at each iteration, in `result.history` (a [`FitHistory`](@ref)), and [`plot_history`](@ref) draws it:
@@ -230,11 +296,333 @@ result = fit_parameters(
 )
 ```
 
+`keep_best`, `patience`, `stagnation` and `restarts` mean the same in every fit: they are the rules of the backend `:least_squares` (the departure functions, where `stagnation` is watched by default), and of [`fit_helmholtz`](@ref) (in [`SelectionOptions`](@ref)).
+
 ### Comparing families of equations
 
 [`fit_families`](@ref) fits several equations to the *same* [`fit_data`](@ref) (the same split, weights and loss) and returns a [`FitComparison`](@ref): a table by model (parameters, root mean square deviation of the training, validation and test points, AIC and BIC, time, retcode) and by property, and the fitted models for [`plot_comparison`](@ref) (`fitted_models`). [`default_parameters`](@ref) gives the parameters of each family, and [`critical_constants`](@ref) the critical point of the substance from the literature, weighted by the uncertainties, which fixes `Tc` and `Pc` of the cubic equations and of CPA.
 
-The CPA of Clapeyron (fixed `Float64` fields) and the parameters of a submodel (`acentricfactor`, `Vc`) cannot carry the dual numbers of the automatic differentiation: `differentiation_hint` says `:finite`, and `fit_families(...; derivative_free = NLopt.LN_BOBYQA())` (`using OptimizationNLopt`) fits those models without derivatives, which costs far fewer evaluations than finite differences. The `:clapeyron` backend cannot set `acentricfactor` and `Vc` (upstream limitation) and says so. See the [tutorial](@ref tutorial_eos_families).
+Clapeyron keeps the parameters of the cubics, of CPA and of their submodels (`acentricfactor`, `Vc`) in fixed `Float64` fields; the extension has twins of those models, with the same equations and parametric fields, so they carry the dual numbers of the automatic differentiation and `differentiation_hint` says `:forward`. A model with a part that has no twin says `:finite`, and `fit_families(...; derivative_free = NLopt.LN_BOBYQA())` (`using OptimizationNLopt`) fits it without derivatives. The `:clapeyron` backend cannot set `acentricfactor` and `Vc` (upstream limitation) and says so. See the [tutorial](@ref tutorial_eos_families).
+
+## Mixtures
+
+A `ClapeyronModel` of several components is a model of their mixture, and the composition of
+each point is one of its conditions: `:z1, :z2, ...`, the mole fractions of the components in
+the order of the model ([`model_args`](@ref) gives `(:pressure, :temperature, :z1, :z2)` for the
+density of a binary). The model gives the homogeneous properties of the mixture (density, molar
+volume, heat capacities, speed of sound, ...), the excess enthalpy, volume and heat capacity (the
+mixture minus its pure components at the same pressure, temperature and phase), and the bubble
+and dew points (`"Bubble pressure"`, `"Dew pressure"`, `"Bubble temperature"`,
+`"Dew temperature"`).
+
+```julia
+using ThermophysicalDB, Clapeyron
+m = ClapeyronModel(PR, ["carbon dioxide", "methane"])
+evaluate(m, "Mass density", 5e6, 240.0, 0.4, 0.6; phase = "Liquid")
+evaluate(m, "Bubble pressure", 230.0, 0.9, 0.1)
+```
+
+[`fit_data`](@ref) places each point in the model: the components of its system are found by
+their InChIKey ([`component_inchikey`](@ref), or `component_keys` of `fit_data` when a name of
+the model is not one the compound database knows), and its amounts are converted to mole
+fractions and put in the order of the model; the points of the pure substances are in it too,
+at a mole fraction of one. A point of a system with another compound is left out. ThermoML
+writes a bubble or a dew point as a vapor pressure or a boiling temperature of the mixture,
+with the phase in which the source gives the composition: the liquid makes it a bubble point
+and the vapor a dew point ([`mixture_property`](@ref)), and the groups of the data are named
+after the property of the model.
+
+### [Tie lines of ternaries](@id tie_lines_fit)
+
+ThermoML stores every mole fraction as a point of its own, so one measurement of two phases of a
+ternary is usually three points, none of which has the whole composition of a phase.
+[`tie_lines`](@ref) puts them together: one row for each measurement, with the temperature, the
+pressure and the complete composition of the two phases (liquid + gas or liquid + liquid). The rows
+are what the articles report, and nothing is interpolated between them. They can be filtered and
+exported as a table, and `points` gives the points of the rows that are left:
+
+```julia
+names = ["water", "ethanol", "ethyl acetate"]
+lines = tie_lines(db; component = names, exact = true, match = :all)
+some = filter(row -> row.x1 < 0.1, lines)         # any condition on the columns
+plan = fit_plan(points(some), PCSAFT, names)      # or `fit_plan(db, PCSAFT, names)` for all of them
+```
+
+A model of three or more components compares its own tie line with the measured one. At a given temperature
+and pressure a ternary has many tie lines, so the one to compare is that of the flash of a feed
+between the two measured phases (their equimolar mixture), which `MichelsenTPFlash` of Clapeyron solves from the
+measured compositions. Each point keeps its own deviation, in the property
+`"Tie line mole fraction"`; the points of one measurement share its weight and are in the same subset.
+
+Where the model has no two phases, the fit uses an estimate, as it does for the bubble points: the
+composition that would have the fugacities of the other measured phase. It is the measured one when the model
+has that equilibrium. [`group_report`](@ref) counts these points in `estimated`.
+
+[`plot_ternary`](@ref) compares the measured tie lines with the whole diagram of the models, before or
+after a fit: the boundaries of the regions of two phases, some tie lines and the regions of three phases, in a
+panel for each temperature and pressure. The diagram is that of `phase_diagram` of Clapeyron:
+
+```julia
+start = ClapeyronModel(PCSAFT, names)
+plot_ternary(lines; model = ["start" => start, "fit" => fit.model], at = [298.15, 313.15])
+```
+
+Four things to know:
+
+- The deviation of a fit is relative by default, so a mole fraction of 0.001 counts as much as one of 0.9, and
+  the trace components can dominate the loss. In a fit of tie lines alone, `deviation = DeviationSpec(:absolute)`
+  compares the mole fractions themselves. [Sorensen1979](@cite) is about the correlation of liquid-liquid
+  equilibria.
+- A mole fraction that the experiment fixed, and the one that is missing to 1, are not points of the archive and
+  have no deviation of their own.
+- A model of activity coefficients alone (`NRTL`, `UNIQUAC`) has no gas: it uses the tie lines of two liquids.
+- Measurements with three phases, with an incomplete phase or with repeated values are left out, and `tie_lines`
+  shows how many. A fit also leaves out those without a reported temperature or pressure.
+
+### [Activity coefficients](@id activity_fit)
+
+A fit of a mixture takes the activity coefficients and the activities of its components, relative to the pure
+liquid at the same temperature and pressure. A value relative to infinite dilution is left out, and a point without a
+pressure takes 101.325 kPa, because the activity of a liquid hardly changes with it.
+
+Most of the activity coefficients of the archive are at infinite dilution, so they are a property of their own,
+`"Activity coefficient at infinite dilution"`, with a weight of its own:
+
+```julia
+plan = fit_plan(db, NRTL, ["ethanol", "ethylbenzene"]; puremodel = PR,
+    group_weights = Dict("Activity coefficient at infinite dilution" => 0.5))
+```
+
+They also start the fit. Two coefficients at infinite dilution, one for each component, determine the two parameters of
+a pair at one temperature [SchreiberEckert1971](@cite), so a pair without published parameters starts from the values
+that agree best with the measured ones. The plan shows them as "measured infinite dilution". Only the training points
+are used, and a published parameter or one given by the user stays as the start.
+
+### [A deviation for each property](@id property_deviations)
+
+Two choices say what a fit minimizes: the `deviation` is how the difference between a measured and a calculated value is
+taken, and the `loss` how much it counts ([`SquaredLoss`](@ref) or [`HuberLoss`](@ref)). Any loss goes with any
+deviation. The deviation is relative for every property but the activity coefficients, which take the logarithm: they
+go from 0.1 to more than 10000, and `ln(exp / calc)` weighs half and twice the value alike. A dictionary changes it for the
+properties that it names, and a [`DeviationSpec`](@ref) alone is that of all of them:
+
+```julia
+fit_model(db, NRTL, names; puremodel = PR,
+    deviation = Dict("Bubble pressure" => :log, "Excess molar heat capacity" => :absolute),
+    loss = HuberLoss(1.0))
+```
+
+- An excess property crosses zero, where a relative deviation has no bound. `:absolute` avoids it, but it is in the SI unit
+  of the property and not in percent, so give the group a weight in `group_weights` or use `balance = :auto`.
+- With a deviation that is not `:absolute`, the `delta` of `HuberLoss` is in percent for every property.
+- [`fit_report`](@ref) names the deviation of each property. A group with an `:absolute` deviation next to others in percent
+  stays out of the pooled RMS, AIC and BIC.
+
+A fit of a mixture changes the parameters of the pairs of components, named after their
+positions in the model: `k12` is the `k` of the first and the second component, `l12` its `l`,
+and [`pair_parameter`](@ref) gives the name from the names of the components.
+[`default_parameters`](@ref) gives the `k` of every pair (`pairs = (:k, :l)` adds `l`), starting
+at the value that the parameters of the model imply (those of the database of Clapeyron).
+
+```julia
+data = fit_data(points(db; component = ["carbon dioxide", "methane"], match = :all), m)
+defaults = default_parameters(m)          # (parameters = (k12 = (0.0, -0.5, 0.5),), fixed = ())
+problem = FitProblem(data, m, defaults.parameters)
+using OptimizationNLopt
+result = fit_parameters(problem; optimizer = NLopt.LN_BOBYQA())
+```
+
+How a parameter enters the equation depends on the family:
+
+| equation | `k` | `l` |
+| :-- | :-- | :-- |
+| cubic with the van der Waals one-fluid rule (PR, SRK, ...) | `set_k!` of Clapeyron: a_ij = (1 - k) sqrt(a_i a_j) | `set_l!`: b_ij = (1 - l) (b_i + b_j) / 2 |
+| PC-SAFT and its variants | `set_k!`: epsilon_ij = (1 - k) sqrt(epsilon_i epsilon_j) | `set_l!`: sigma_ij = (1 - l) (sigma_i + sigma_j) / 2 |
+| SAFT-VR Mie, CPA and others without `set_k!` | (1 - k) times the cross energy (`epsilon`, or `a`) of the combining rule of the equation | (1 - l) times the cross size (`sigma`, or `b`) |
+
+A multifluid model (`GERG2008`, `EOS_CG`, `EOS_LNG` of Clapeyron) has no `k`: its mixture is
+the reducing functions of the temperature and the density, each with a `beta` and a `gamma` per
+pair, and a departure function for some pairs, weighted by `F`:
+
+```math
+T_r(x) = \sum_i \sum_j x_i x_j \, \beta_{T,ij} \gamma_{T,ij} \frac{x_i + x_j}{\beta_{T,ij}^2 x_i + x_j} \sqrt{T_{c,i} T_{c,j}}, \qquad
+\alpha^r = \sum_i x_i \alpha^r_{0i}(\delta, \tau) + \sum_i \sum_{j > i} x_i x_j F_{ij} \alpha^r_{ij}(\delta, \tau),
+```
+
+and ``v_r`` the same with ``\beta_v``, ``\gamma_v`` and ``(v_{c,i}^{1/3} + v_{c,j}^{1/3})^3/8``.
+The names are `beta_T12`, `gamma_T12`, `beta_v12`, `gamma_v12` and `F12`, and
+[`default_parameters`](@ref) gives the first four at the published values. `beta` is not
+symmetric (``\beta_{ji} = 1/\beta_{ij}``): Clapeyron keeps both entries and its reducing
+functions read only one of them, so the fit writes both. `F12` is the factor inside the
+departure function of the pair, and only a pair that has one can fit it. What the data can tell
+sets how many to fit: bubble and dew points alone determine `beta_T` and `gamma_T` (for propane +
+carbon dioxide of GERG-2008, a fit of the two from one to the 171 bubble points of the archive
+gives 0.973 and 0.918, against the published 0.967 and 0.909), while `beta_v` and `gamma_v` need
+densities.
+
+### A new fluid in a multifluid model
+
+A [`MultifluidSpec`](@ref) describes a multifluid model as this package keeps it: a published
+model (`base = :EOS_CG`, `:GERG2008`, `:EOS_LNG` or `:none`), the equations of the pure fluids that
+it adds or replaces ([`MultifluidPure`](@ref), in the JSON format of CoolProp) and the reducing
+functions of the pairs that it sets ([`MultifluidPair`](@ref)), each with its origin. A pair that
+neither the base nor the description has gets ``\beta = \gamma = 1`` (origin `:default`), written
+explicitly: the `estimate_mixing = :lb` of Clapeyron 0.6.29 sets ``\gamma_T`` where ``\gamma_v``
+is missing and leaves ``\gamma_v`` without a value. The description is the state of the model:
+`ClapeyronModel(spec)` writes the files that Clapeyron reads from it each time, so a model that is
+fitted, saved and rebuilt does not depend on the format of those files, and
+[`multifluid_pairs`](@ref) lists every pair with its values and where they come from.
+
+```julia
+using Clapeyron, CoolProp    # CoolProp gives the reference equation of propane
+json = Clapeyron.coolprop_json_string("propane")[2]
+propane = MultifluidPure("propane", json; source = "Lemmon et al. (2009), from CoolProp")
+spec = MultifluidSpec(["propane", "carbon dioxide"]; base = :EOS_CG, pures = [propane])
+m = ClapeyronModel(spec)            # propane + carbon dioxide at beta = gamma = 1
+problem = FitProblem(fit_data(v, m), m, default_parameters(m; pairs = (:beta_T, :gamma_T)).parameters;
+                     loss = HuberLoss(1.0), penalty = 10.0)
+result = fit_pairs(problem; optimizer = NLopt.LN_BOBYQA())
+spec = with_fitted_pairs(spec, result)   # the pair is now :fitted, with a note on its data
+```
+
+A pair given in the description replaces the one of the base. Clapeyron fills the other order of
+an asymmetric parameter only when it is missing, and its reducing functions read the entry below
+the diagonal, so the pair is written in both orders (``\beta`` and ``1/\beta``).
+
+A fluid that has no equation gets one from the data: [`helmholtz_template`](@ref) (its critical point,
+molar mass, acentric factor, ideal gas and the terms of a published structure) is the start of
+[`fit_helmholtz`](@ref), and `MultifluidPure(name, result.fit)` the component. The ancillary equations
+of the saturation line are those of the fitted equation. [`save_multifluid`](@ref) and
+[`load_multifluid`](@ref) keep a description in a JSON file. The end of the tutorial [Adding a fluid
+to a multifluid model](@ref tutorial_multifluid_fit) goes through it.
+
+### Departure functions and a model fitted from the data
+
+A pair can also have a departure function ([`MultifluidDeparture`](@ref)), the part of the residual
+Helmholtz energy that the reducing functions do not give: ``x_i x_j F \sum_k n_k \delta^{d_k} \tau^{t_k}``.
+A departure function given in the description replaces the one of the base model. The one with the
+exponents of the generalized departure function of GERG-2008 (`:gerg2008_generalized`, ten terms)
+is fitted to the data by [`fit_departure`](@ref), after the reducing functions. The energy is linear
+in the coefficients, so the fit is a Levenberg-Marquardt search with the exact Jacobian: the
+derivative of each property at the solved state, by the implicit function theorem (the volume at the
+measured pressure, the bubble and dew points from the equal chemical potentials and pressures of the
+two phases), with no finite differences and no new solve for each coefficient. It is the backend
+`:least_squares` of [`fit_parameters`](@ref) on the problem of [`departure_problem`](@ref), so it takes the
+options of the other fits (`balance = :auto`, `keep_best`, `patience`, `stagnation`, `restarts`), and
+`group_report`, `balance_report` and `plot_history` take its result. For propane +
+methane of EOS-CG-2021 with propane added (the pair of the tutorial, after its reducing functions
+are fitted), the fit of the ten coefficients to 351 training points takes 20 s and lowers the loss
+from 3.44 to 0.156; the mean deviation of the dew points goes from 4.5 % to 0.28 %.
+
+[`fit_multifluid`](@ref) builds a whole model from the data of a database: each pair with enough
+points is fitted alone (its reducing functions if the base model has none for it, or with
+`reducing = optimizer`, then its departure function), the pairs without data get an estimate from their pure fluids
+([`with_estimated_pairs`](@ref): the reducing temperature and volume linear in the composition), and
+the departure functions are fitted again together to the data of the binaries and of the mixtures
+of three or more of the components.
+
+```julia
+spec = MultifluidSpec(["methane", "carbon dioxide", "nitrogen"]; base = :GERG2008)
+fit = fit_multifluid(
+    db, spec;
+    split = (0.5, 0.25, 0.25),
+    data_options = (; weights = :uncertainty),                  # of fit_data
+    fit_options = (; balance = :auto, keep_best = :validation), # of every stage of the fit
+)
+fit.pairs, fit.joint.losses     # the stages of each pair, and the joint fit
+m = ClapeyronModel(fit.spec)
+```
+
+For methane, carbon dioxide and nitrogen (952 training points in the joint fit, all of the three
+binaries), the departure functions fitted this way replace those of GERG-2008 and take the loss of
+the test points from 10.2 to 9.1 (Huber loss, ``\delta = 1\,\%``), in 7 minutes: GERG-2008 already
+describes these mixtures well, and the gain is in the densities of the liquid and of the fluid, not
+in the dew points. The ternary points of the archive for this system are equilibria with solid
+carbon dioxide, which the fit leaves out. For methane, ethane and propane, with 436 points of the
+ternary, the loss of the test points goes from 6.6 to 2.5. There methane + ethane has only bubble
+points, so its fit alone misses the densities of the ternary near the critical point by 5 to 7 %:
+a departure function is an extrapolation where its data does not reach, and the validation loss
+(20.1, against 10.2 of GERG-2008, with one bubble point of 2 kPa at 93 K) has to be looked at too.
+
+!!! note "Frost points"
+    The archive gives the pressure at which a gas mixture is in equilibrium with a solid (the frost
+    point of carbon dioxide) as a vapor pressure, like a dew point. `fit_data` leaves out of the
+    bubble and dew points every system with a solid phase; the phases that coexist in the system of
+    each point are in the column `phases` of `table(...; mixture = true)`.
+
+### Fitting the pairs of a new fluid
+
+The tutorial [Adding a fluid to a multifluid model](@ref tutorial_multifluid_fit) goes through the
+whole path with propane in EOS-CG-2021: four pairs fitted to the phase equilibria and densities of
+the archive, and compared with GERG-2008.
+
+A fit of the pairs of a new component (propane added to EOS-CG-2021, a pair without published
+parameters) has no good start, and from a poor one it is slow and can end in a wrong minimum: at
+parameters far from the right ones most bubble points of the data have no solution, each solved
+point that fails runs every method before giving up (seconds per evaluation of the loss), and a
+loss where a failed point costs `penalty` can prefer losing the points to fitting them (for propane and
+carbon dioxide from β = γ = 1, 157 of 171 points without a bubble point and a loss lower than
+at the published values). [`fit_pairs`](@ref) fits in two stages: a search in which the bubble and
+dew points come from the fugacities at the measured state ([`with_vle`](@ref) `:measured`, a few
+milliseconds for all the points, where a point without a value is a phase that does not exist and
+counts as at least 100 %), started from the best of a grid of the bounds, and a short polish with
+the points solved.
+
+```julia
+using OptimizationNLopt
+problem = FitProblem(data, m, default_parameters(m; pairs = (:beta_T, :gamma_T)).parameters;
+                     loss = HuberLoss(1.0), penalty = 10.0)
+result = fit_pairs(problem; optimizer = NLopt.LN_BOBYQA())
+```
+
+For propane + carbon dioxide (GERG-2008 with its four parameters set to one, and EOS-CG-2021 with
+the reference equation of propane), `fit_pairs` gives β_T = 0.973 and γ_T = 0.918 in 2 s to 3 s,
+where `fit_parameters` from the same start took 15 minutes for 60 evaluations and ended at
+γ_T = 0.548. With the estimates of the points outside the phase envelope (below), the same
+`fit_parameters` now ends at the minimum of `fit_pairs` too, in about 3 minutes.
+
+Another name is a pair parameter of the equation or of one of its submodels, set to its value:
+`lambda_r12` for SAFT-VR Mie, or the parameters of the activity model of a mixing rule of the
+excess Gibbs energy; `a12` and `a21` are then two parameters, one for each order, of an
+asymmetric parameter. The `l` is set before the `k`, since the combining rule of the energy of
+SAFT-VR Mie uses the cross size. Clapeyron 0.6.29 does not read a `k` for SAFT-VR Mie, so its
+`k` here is the usual (1 - k) factor of that rule.
+
+The parameters of the pure components are those of the model: fit each pure substance first.
+A fit of pairs of a model that carries dual numbers (PC-SAFT, SAFT-VR Mie, the cubics and their
+activity models, CPA, the reducing functions and the departure factors of a multifluid model) has
+derivatives: the bubble and dew points of Clapeyron give them by the implicit function theorem,
+and the default chain uses Gauss-Newton by automatic differentiation, and Newton and Chebyshev
+when a solver without derivatives does not confirm its result.
+Clapeyron 0.6.31 fixes the parameters of the cubics, of the activity models and of CPA to
+`Float64`; the extension swaps those parts, in a model of dual numbers, for twins with the same
+equations and parametric fields (and the mixing rule and departure of a multifluid model for
+generic types), a bridge until Clapeyron has parametric types for them. A model with a part that
+has neither (`differentiation_hint` is `:finite`) has no derivatives: the package computes no
+finite differences, and the default chain goes without derivatives (a Gauss-Newton on
+interpolated residuals, BOBYQA of NLopt, then NOMAD and CMA-ES as fallbacks). A solver that asks
+for a gradient throws an `ArgumentError` for it. In a fit the
+solver of a bubble or a dew point starts from the measured value of the point
+([`evaluate_near!`](@ref)), which finds points that the initial guess of Clapeyron misses; the
+value is still the root of the model. Then the default method of Clapeyron from its own start is
+tried, and its fugacity method.
+
+A point that none of them finds is, almost always, a point outside the phase envelope of the model
+at those parameters: no start finds a root that does not exist, and a continuation from a solved
+neighbour of the same series loses the branch at its first step (propane + oxygen at
+β = γ = 1, where whole isotherms of bubble points have no solution). The loss of a fit then takes
+the estimate of the measured state, the pressure (or temperature) that the fugacities of the
+measured phase give ([`with_vle`](@ref) `:measured`, keeping its last finite step when the next one
+finds no root of the other phase). The estimate is finite, and it moves toward the measurement as
+the parameters bring the envelope to the point, so the loss changes smoothly where a constant
+penalty would have steps. [`group_report`](@ref) counts those points in `estimated` and leaves them
+out of its statistics, and [`fit_residuals`](@ref) gives `NaN` for them: the deviations that are
+reported are always those of solved points. A point without an estimate either (the two phases of
+the measured state with the same volume) counts as the `penalty` of the [`FitProblem`](@ref): lower
+it (`penalty = 10.0`) so that such points do not decide the fit.
+The `:clapeyron` backend does not fit pairs. The tutorial
+[Fitting the interaction parameter of a binary mixture](@ref tutorial_mixture_fit) fits the `k12`
+of methane + ethane.
 
 ## A fit as a ThermoML equation
 

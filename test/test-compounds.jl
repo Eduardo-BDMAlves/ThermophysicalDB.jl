@@ -613,6 +613,17 @@ end
         # what the dataset alone finds is still found
         @test find_compounds(ds, cdb, "methane").id[1] == other
         @test isempty(find_compounds(ds, cdb, "unobtainium"))
+        # the compound database calls water "aqua": a compound that the dataset itself calls so is the one meant
+        aqua = T.add_compound!(
+            ds.compounds;
+            inchikey = "OKKJLVBELUTLKV-UHFFFAOYSA-N",
+            names = ["aqua"],
+        )
+        found = find_compounds(ds, cdb, "aqua")
+        @test found.id[found.match .== :exact] == [aqua]
+        @test found.match[findfirst(==(water), found.id)] === :contains
+        # an identifier is not a name: it still leads to its compound
+        @test find_compounds(ds, cdb, "7732-18-5").match[1] === :exact
         @test_throws ArgumentError find_compounds(ds, cdb, "water"; limit = 0)
     end
 end
@@ -880,6 +891,28 @@ end
               occursin("no compound", sprint(showerror, err))
         # unknown everywhere
         @test_throws ArgumentError points(linked; component = "unobtainium")
+    end
+end
+
+@testitem "a component of a fit is the compound with that main name" tags = [:unit] setup =
+    [CompoundFixture] begin
+    mktempdir() do dir
+        db = CompoundFixture.database(dir)
+        add(names, inchikey, molar_mass) =
+            register_compound!(db; names, inchikey, molar_mass)
+        # the same name is a synonym of one and the main name of the other
+        add(["long name", "short"], "AAAAAAAAAAAAAA-UHFFFAOYSA-N", 90.0)
+        add(["short"], "BBBBBBBBBBBBBB-UHFFFAOYSA-N", 100.0)
+        find(name) = component_inchikey(name; database = db, online = false)
+        mass(name) = component_molar_mass(name; database = db, online = false)
+        @test find("short") == "BBBBBBBBBBBBBB-UHFFFAOYSA-N"
+        @test find("long name") == "AAAAAAAAAAAAAA-UHFFFAOYSA-N"
+        @test mass("short") == 0.1 && mass("long name") == 0.09
+        # a synonym of two compounds, and the main name of none, is still a question
+        add(["first", "both"], "CCCCCCCCCCCCCC-UHFFFAOYSA-N", 100.0)
+        add(["second", "both"], "DDDDDDDDDDDDDD-UHFFFAOYSA-N", 90.0)
+        @test_throws "is more than one compound" find("both")
+        @test_throws "different molar masses" mass("both")
     end
 end
 
