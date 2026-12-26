@@ -222,7 +222,7 @@ end
 
 @testitem "The pairs start from the activity coefficients at infinite dilution" setup =
     [ActivityFixture] tags = [:unit] begin
-    using ThermophysicalDB, Clapeyron, Optimization, OptimizationNLopt
+    using ThermophysicalDB, Clapeyron
     using .ActivityFixture: KEYS, NAMES, TRUTH, nrtl, source
     dilute(k, T) = Clapeyron.activity_coefficient(
         TRUTH,
