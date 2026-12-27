@@ -535,7 +535,7 @@ function fit_data(
         property_components(d, keys_),
         fitted_tie_lines(d, model, keys_)
     else
-        nothing, nothing, nothing, nothing
+        nothing, sublimation_targets(d, model), nothing, nothing
     end
     density_column =
         states === false ? nothing : state_density(d, Float64(state_molar_mass(model)))
@@ -600,10 +600,11 @@ function fit_data(
         )
         # A model of a mixture can see several properties in one of the data (the bubble and
         # the dew pressure in a vapor pressure); a point that it cannot place is left out.
-        targets = mixture ? unique(fitted[in_property]) : [String(name)]
+        targets = fitted !== nothing ? unique(fitted[in_property]) : [String(name)]
         for target in targets
             in_target =
-                mixture ? filter(i -> fitted[i] == target, in_property) : in_property
+                fitted !== nothing ? filter(i -> fitted[i] == target, in_property) :
+                in_property
             if isempty(target)
                 skipped += length(in_target)
                 continue
@@ -1172,6 +1173,33 @@ is_solid_phase(phase::AbstractString) =
 
 has_solid_phase(phases::AbstractString) =
     any(p -> is_solid_phase(strip(p)), eachsplit(phases, ';'))
+
+# The properties of the saturation line that the archive has for a liquid and for a solid alike.
+const SOLID_OR_LIQUID = (
+    "Vapor or sublimation pressure",
+    "Boiling temperature at pressure P",
+    "Molar enthalpy of vaporization or sublimation",
+    "Molar entropy of vaporization or sublimation",
+)
+
+# The property of the model that each point of a pure fluid measures, when some of them are of
+# sublimation (`sublimation_property`); `nothing` when every point measures the property of its name.
+function sublimation_targets(d::PlotData, model)
+    property, phase = column(d, :property), column(d, :phase)
+    solid = findall(
+        i -> property[i] in SOLID_OR_LIQUID && is_solid_phase(phase[i]),
+        eachindex(property),
+    )
+    isempty(solid) && return nothing
+    targets = String.(property)
+    for i in solid
+        targets[i] = sublimation_property(model, property[i])
+    end
+    out = count(i -> isempty(targets[i]), solid)
+    out == 0 ||
+        @info "$out points of sublimation stay out of the fit: the model has no solid whose equilibrium with the vapor it calculates"
+    return targets
+end
 
 # A bubble or a dew point, or the phases of a flash: an equilibrium of a liquid and a vapor only.
 is_fluid_saturation(property::AbstractString) =

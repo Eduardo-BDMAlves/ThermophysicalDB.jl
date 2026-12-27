@@ -201,7 +201,8 @@ end
 # method started from it, which found every such point of methane + ethane with Peng-Robinson and
 # PC-SAFT; then from the estimate that the fugacities at the measured state give (`estimate`), which
 # is closer to the point of the model when the parameters are far from the data; then the default
-# method from its own start; then the fugacity method. The result is the whole state of the point
+# method from its own start; then the fugacity method; and last the default method from the volume of the
+# liquid (`state_from_liquid`). The result is the whole state of the point
 # (the pressure or the temperature, the volumes of the two phases and the composition of the other
 # phase), or `nothing`. A root very far from the `guess` is not the measured point (`near_guess`).
 function saturation_state(
@@ -229,13 +230,15 @@ function saturation_state(
         end
         state = near(state_or_nothing(solve, model, x, z, method()))
         state === nothing || return state
-        state = solve(model, x, z, fallback)
-        return isfinite(first(state)) ? near(state) : nothing
+        state = near(state_or_nothing(solve, model, x, z, fallback))
+        state === nothing || return state
+        return near(state_from_liquid(solve, method, key, model, x, z, guess))
     end
     state = state_or_nothing(solve, model, x, z)
     state === nothing || return state
-    state = solve(model, x, z, fallback)
-    return isfinite(first(state)) ? state : nothing
+    state = state_or_nothing(solve, model, x, z, fallback)
+    state === nothing || return state
+    return state_from_liquid(solve, method, key, model, x, z, guess)
 end
 
 # How far from the measured value a root may be, as a ratio. Equal chemical potentials have other
@@ -258,9 +261,9 @@ state_value(state) = state === nothing ? NaN : first(state)
 # Peng-Robinson 20 of them already find every point that 1000 find.
 const FIT_ITERATIONS = 100
 
-function state_or_nothing(solve::F, model, x, z, method...) where {F}
+function state_or_nothing(solve::F, model, conditions...) where {F}
     return try
-        state = solve(model, x, z, method...)
+        state = solve(model, conditions...)
         isfinite(first(state)) ? state : nothing
     catch err
         numerical_failure(err) || rethrow()
@@ -588,7 +591,7 @@ end
 # of the equation (the energy for `k`, the size for `l`), the value that `recombine!` gives to a
 # cross term that is missing. Any other kind is the name of a pair parameter of the equation (or
 # of a submodel, such as the activity model of a mixing rule), set to its value.
-const COMBINING_FIELDS = Dict(:k => (:epsilon, :a), :l => (:sigma, :b))
+const COMBINING_FIELDS = Dict(:k => (:epsilon, :T_tilde, :a), :l => (:sigma, :b))
 
 pair_getter(alias::Symbol) = alias === :k ? Clapeyron.get_k : Clapeyron.get_l
 pair_setter(alias::Symbol) = alias === :k ? Clapeyron.set_k! : Clapeyron.set_l!

@@ -105,6 +105,15 @@ mixture_property(
 ) = mixture_property(model, property, composition_phase)
 
 """
+    sublimation_property(model, property) -> String
+
+The property of `model` that a point of the saturation line measures when its phase is a solid:
+the archive has the pressures of vaporization and of sublimation under one name. `""` leaves the point
+out, for a model that has no solid. The default is `property`: a correlation can be of either line.
+"""
+sublimation_property(::AbstractModel, property::AbstractString) = String(property)
+
+"""
     group_rank(model, property) -> Int
 
 The order in which a fit evaluates the groups of `property`: those of a lower rank first. A model

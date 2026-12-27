@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning].
 
 ## [Unreleased]
 
+- More equations of Clapeyron can be fitted:
+  - `LJSAFT`, `SanchezLacombe`, `ADPCSAFT`, `DAPT` and `BACKSAFT` have default parameters, with the names that each equation gives them (`b` and `T_tilde`, `vol`, `theta_c`, ...).
+  - A saturation, bubble or dew point that Clapeyron does not find from its own start is tried again from the volume of the liquid and the vapor in equilibrium with it, with the same solvers of Clapeyron. `softSAFT`, `CKSAFT` and `LKP` gave no value at ordinary conditions.
+  - An equation that is predictive, or that the installed version of Clapeyron cannot calculate, stops with a message before the fit.
+- `fit_plan` and `fit_model` take `ReidIdeal` for an equation without an `idealmodel` when the data have heat capacities or speeds of sound. The default of Clapeyron, `BasicIdeal`, is that of a monatomic gas; `idealmodel = BasicIdeal` keeps it.
+- Fits leave the points of sublimation of a pure fluid out, which were compared with the vapor pressure of the liquid. A `CompositeModel` with a solid that has an equation of its own (`IAPWS06`, `JagerSpanSolidCO2`) takes them, with the new properties `"Sublimation pressure"` and `"Sublimation temperature"`.
 - Fits of mixtures use the activity coefficients, the activities and the excess heat capacities of the archive:
   - The activity coefficients at infinite dilution are a property of their own, `"Activity coefficient at infinite dilution"`, with its own weight in `group_weights`. A pair without published parameters starts from them (`measured infinite dilution` in the plan).
   - A molality becomes mole fractions with the molar masses of the compound database, and a point without a pressure takes 101.325 kPa. Values relative to infinite dilution are left out.

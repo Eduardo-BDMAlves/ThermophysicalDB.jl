@@ -155,6 +155,11 @@ fit_plan(db, SAFTVRMie, ["2,2,4-trimethylpentane"])        # no parameters in Cl
 
 The plan shows these values as "group contribution" and "UNIFAC".
 
+An equation without an `idealmodel` of yours takes `ReidIdeal` when its data have heat capacities or speeds of
+sound, because the default of Clapeyron (`BasicIdeal`) has the heat capacity of a monatomic gas, and the
+fit would put that error in the parameters of the equation. It stays with `BasicIdeal`, with a warning, when
+a component has no values for `ReidIdeal`. `idealmodel = BasicIdeal` keeps it on purpose.
+
 The ideal gas of a pure fluid is fitted too, when its model has coefficients of each substance
 (`ReidIdeal`, `ShomateIdeal`, `AlyLeeIdeal` or `PPDSIdeal`, chosen with `idealmodel`):
 
@@ -257,6 +262,7 @@ function fit_plan(
     deviation = PropertyDeviations(),
     penalty = :auto,
     ideal::Symbol = :auto,
+    default_ideal = nothing,
     filters...,
 )
     ideal in (:auto, :fit, :fixed) ||
@@ -289,6 +295,12 @@ function fit_plan(
     end
     ideal_specs = (;)
     if parameters === :auto
+        # the ideal gas of the model when the user chose none and the data depend on its heat capacity
+        if default_ideal !== nothing && needs_ideal(data)
+            other = default_ideal()
+            build === model && other !== nothing && (build = other)
+            other === nothing || (model = other)
+        end
         gas =
             ideal_choice(model, data, ideal, free, fixed, get(filters, :property, nothing))
         build === model && (build = gas.model)
@@ -572,9 +584,12 @@ end
 function uses_ideal(data::FitData, ideal::Symbol, free)
     ideal === :fit && return true
     free === nothing || return false
-    return any(data.groups) do g
-        g.property in CALORIC_PROPERTIES && !isempty(subset_range(g, :train))
-    end
+    return needs_ideal(data)
+end
+
+# Whether a training point depends on the heat capacity of the ideal gas.
+needs_ideal(data::FitData) = any(data.groups) do g
+    g.property in CALORIC_PROPERTIES && !isempty(subset_range(g, :train))
 end
 
 is_measured_ideal(g::FitGroup) =

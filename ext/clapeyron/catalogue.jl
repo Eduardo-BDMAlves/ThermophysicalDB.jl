@@ -54,6 +54,10 @@ function own_parameter(model, name::Symbol)
        !hasproperty(model.params, name)
         own = place_in(model, [:cubicmodel], name, 1)
     end
+    # the estimation of Clapeyron recombines the model after it sets them, which fails for these
+    own === nothing &&
+        needs_own_recombine(model) &&
+        (own = place_in(model, Symbol[], name, 1))
     own === nothing && haskey(OWN_PARAMETERS, name) || return own
     throw(
         ArgumentError(

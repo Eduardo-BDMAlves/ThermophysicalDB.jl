@@ -50,6 +50,7 @@ include("clapeyron/helmholtz.jl")
 include("clapeyron/helmholtz_fit.jl")
 include("clapeyron/helmholtz_refine.jl")
 include("clapeyron/helmholtz_saturation.jl")
+include("clapeyron/starts.jl")
 include("clapeyron/mixtures.jl")
 include("clapeyron/multifluid_duals.jl")
 include("clapeyron/twins.jl")
@@ -61,6 +62,7 @@ include("clapeyron/ideal.jl")
 include("clapeyron/groups.jl")
 include("clapeyron/activity.jl")
 include("clapeyron/catalogue.jl")
+include("clapeyron/fittable.jl")
 include("clapeyron/plan.jl")
 include("clapeyron/electrolytes.jl")
 include("clapeyron/multifluid.jl")
@@ -444,6 +446,11 @@ around(x, spread; lower = nothing, upper = nothing) = (
     upper === nothing ? Float64(x) * (1 + spread) : Float64(upper),
 )
 
+# The names of the number, the size and the energy of the segments: the equations call them `sigma` and
+# `epsilon`, except LJSAFT (`b`, `T_tilde`) and that of Sanchez and Lacombe (`vol`, `epsilon`). `b` and
+# `vol` are volumes in m3/mol.
+const SEGMENT_PARAMETERS = (:segment, :sigma, :vol, :b, :epsilon, :T_tilde)
+
 has_association(params) =
     hasproperty(params, :epsilon_assoc) &&
     !isempty(Clapeyron.raw_values(params.epsilon_assoc))
@@ -453,7 +460,8 @@ has_family(model) =
     (:segment in propertynames(model.params) || :Tc in propertynames(model.params))
 
 function family_of(model)
-    names = propertynames(model.params)
+    # a composite model has its parameters in its parts
+    names = hasproperty(model, :params) ? propertynames(model.params) : ()
     :segment in names && return :saft
     (:c1 in names && :epsilon_assoc in names) && return :cpa
     (:Tc in names && :Pc in names) && return :cubic
@@ -472,6 +480,7 @@ function ThermophysicalDB.default_parameters(
     free = (),
     pairs = nothing,
 )
+    check_fittable(m)
     is_mixture(m) && return mixture_default_parameters(m; pairs)
     spread > 0 || throw(ArgumentError("spread must be positive"))
     model = m.model
@@ -481,9 +490,17 @@ function ThermophysicalDB.default_parameters(
     family = family_of(model)
     free = Symbol.(free isa Symbol ? (free,) : free)
     if family === :saft
-        push!(parameters, :segment => around(params.segment[1], spread))
-        push!(parameters, :sigma => around(params.sigma[1] / 1.0e-10, spread / 2))
-        push!(parameters, :epsilon => around(params.epsilon[1], spread))
+        for name in SEGMENT_PARAMETERS
+            own = place_in(model, Symbol[], name, 1)
+            own === nothing && continue
+            # (`segment` is in the parameters of the equations for water only, which do not use it)
+            name === :segment && !own_acts(model, own) && continue
+            push!(
+                parameters,
+                name =>
+                    around(own_value(model, own), name === :sigma ? spread / 2 : spread),
+            )
+        end
         if hasproperty(params, :lambda_r)
             push!(
                 parameters,
@@ -527,13 +544,18 @@ function ThermophysicalDB.default_parameters(
         push!(parameters, :epsilon_assoc => around(params.epsilon_assoc.values[1], spread))
         # The association volume is dimensionless in PC-SAFT and CPA (between 0 and 1) and in
         # m3 in SAFT-VR Mie, whose values are tiny: the absolute bounds are for the first.
-        κ = params.bondvol.values[1]
-        push!(
-            parameters,
-            :bondvol =>
-                1.0e-4 < κ < 0.5 ? around(κ, spread; lower = 1.0e-4, upper = 0.5) :
-                around(κ, spread),
-        )
+        # The equations of double association have the angle of the bond (`theta_c`, in degrees) instead.
+        if hasproperty(params, :bondvol)
+            κ = params.bondvol.values[1]
+            push!(
+                parameters,
+                :bondvol =>
+                    1.0e-4 < κ < 0.5 ? around(κ, spread; lower = 1.0e-4, upper = 0.5) :
+                    around(κ, spread),
+            )
+        elseif hasproperty(params, :theta_c)
+            push!(parameters, :theta_c => around(params.theta_c.values[1], spread / 2))
+        end
     end
     return (; parameters = NamedTuple(parameters), fixed = Tuple(fixed))
 end
@@ -772,9 +794,55 @@ function ThermophysicalDB.fit_backend(
 end
 
 # ---- the primitives -----------------------------------------------------------------------
-saturation_pressure(model, T) = first(Clapeyron.saturation_pressure(model, T))
-saturation_temperature(model, p) = first(Clapeyron.saturation_temperature(model, p))
-entropy_vap(model, T) = Clapeyron.enthalpy_vap(model, T) / T
+saturation_pressure(model, T) =
+    first(pure_saturation(Clapeyron.saturation_pressure, model, T))
+saturation_temperature(model, p) =
+    first(pure_saturation(Clapeyron.saturation_temperature, model, p))
+function enthalpy_vap(model, T)
+    value = try
+        Clapeyron.enthalpy_vap(model, T)
+    catch err
+        numerical_failure(err) || rethrow()
+        NaN
+    end
+    (isfinite(value) || !Clapeyron.has_a_res(model)) && return value
+    _, vl, vv = pure_saturation(Clapeyron.saturation_pressure, model, T)
+    return Clapeyron.VT_enthalpy_res(model, vv, T) - Clapeyron.VT_enthalpy_res(model, vl, T)
+end
+entropy_vap(model, T) = enthalpy_vap(model, T) / T
+sublimation_pressure(model, T) = first(Clapeyron.sublimation_pressure(model, T))
+# The start of this pressure for the ice of IAPWS-06 fails in Clapeyron 0.6.32 (a name that is not defined); the
+# solver takes the start as an argument, the ancillary equation of the ice.
+sublimation_pressure(
+    model::Clapeyron.CompositeModel{<:Clapeyron.EoSModel,Clapeyron.IAPWS06},
+    T,
+) = first(
+    Clapeyron.sublimation_pressure(
+        model,
+        T,
+        Clapeyron.IsoGibbsSublimationPressure(; p0 = Clapeyron.x0_iapws06_sub(T)),
+    ),
+)
+sublimation_temperature(model, p) = first(Clapeyron.sublimation_temperature(model, p))
+
+# Whether Clapeyron calculates the sublimation of `model`: a `CompositeModel` with a fluid and a solid that
+# has an equation of its own. A solid of the enthalpy of fusion or of a solubility product gives solubilities
+# only, relative to the liquid.
+has_sublimation(model) = false
+has_sublimation(model::Clapeyron.CompositeModel) =
+    model.fluid !== nothing &&
+    model.solid !== nothing &&
+    !(model.solid isa Union{Clapeyron.SolidHfusModel,Clapeyron.SolidKsModel})
+
+const SUBLIMATION_PROPERTIES = Dict(
+    "Vapor or sublimation pressure" => "Sublimation pressure",
+    "Boiling temperature at pressure P" => "Sublimation temperature",
+)
+
+# The points of sublimation enter a fit only with a solid in the model. Clapeyron has no enthalpy of
+# sublimation, so its points stay out.
+ThermophysicalDB.sublimation_property(m::ClapeyronModel, property::AbstractString) =
+    has_sublimation(m.model) ? get(SUBLIMATION_PROPERTIES, property, "") : ""
 molar_mass(model) = Clapeyron.molecular_weight(model)
 critical_temperature(model) = Clapeyron.crit_pure(model)[1]
 critical_pressure(model) = Clapeyron.crit_pure(model)[2]
@@ -822,6 +890,20 @@ function __init__()
     )
     register_property!(
         FAMILY,
+        "Sublimation pressure",
+        sublimation_pressure;
+        args = (:temperature,),
+        unit = "Pa",
+    )
+    register_property!(
+        FAMILY,
+        "Sublimation temperature",
+        sublimation_temperature;
+        args = (:pressure,),
+        unit = "K",
+    )
+    register_property!(
+        FAMILY,
         "Boiling temperature at pressure P",
         saturation_temperature;
         args = (:pressure,),
@@ -830,7 +912,7 @@ function __init__()
     register_property!(
         FAMILY,
         "Molar enthalpy of vaporization or sublimation",
-        Clapeyron.enthalpy_vap;
+        enthalpy_vap;
         args = (:temperature,),
         unit = "J/mol",
     )

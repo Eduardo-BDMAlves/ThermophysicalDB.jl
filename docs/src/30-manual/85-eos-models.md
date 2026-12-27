@@ -57,6 +57,7 @@ The model works in SI: it takes the pressure in pascal and the temperature in ke
 | Molar enthalpy, Gibbs energy, Helmholtz energy, internal energy | p, T | J/mol |
 | Molar entropy | p, T | J/(mol K) |
 | Vapor or sublimation pressure | T | Pa |
+| Sublimation pressure, Sublimation temperature (a `CompositeModel` with a solid) | T, p | Pa, K |
 | Molar enthalpy (entropy) of vaporization or sublimation | T | J/mol (J/(mol K)) |
 | Boiling temperature at pressure P | p | K |
 | Normal boiling temperature, Critical temperature, pressure, molar volume, specific volume, density, compressibility factor | none | K, Pa, m³/mol, m³/kg, kg/m³, 1 |
@@ -78,6 +79,15 @@ register_derived!(
 ## Phases
 
 An equation of state has up to three volumes at one temperature and pressure, and the phase of the point chooses one. The phase comes from the file: `Liquid` (also saturated, `Liquid mixture n`, `Solution`) takes the root of the liquid, `Gas` and `Vapor` the one of the vapour, and `Fluid (supercritical or subcritical phases)`, `Liquid + Vapor` or no phase at all take the stable one, the root of the smallest Gibbs energy. Crystals, glass and liquid crystals are not states of these equations: the value is `NaN`, and the fits treat `NaN` as a penalty. The properties of the saturation line (`Vapor or sublimation pressure`, enthalpy of vaporization) have no phase.
+
+The archive has the pressures of vaporization and of sublimation under one name, and the phase of the point (`Crystal`) tells them apart. A fit leaves the points of sublimation out, and says how many they are, unless the model has a solid with an equation of its own, which Clapeyron puts in equilibrium with the vapor:
+
+```julia
+ice = CompositeModel("water"; solid = IAPWS06(), fluid = IAPWS95())
+data = fit_data(points(db; component = "water", pure = true, exact = true), ClapeyronModel(ice))
+```
+
+The sublimation pressures are then a group of their own, `Sublimation pressure`. Clapeyron has no enthalpy of sublimation, so its points always stay out.
 
 ## In a figure or a fit
 
@@ -124,6 +134,10 @@ plan = fit_plan(db, PR, ["ethanol", "water"]; mixing = MHV1Rule, activity = NRTL
 plan = edit_plan(plan; drop = "Bubble pressure" => "Gas", fix = :b21)
 result = fit_model(plan)
 ```
+
+An equation without an `idealmodel` of yours takes `ReidIdeal` when the data have heat capacities or speeds of sound: the default of Clapeyron, `BasicIdeal`, has the heat capacity of a monatomic gas. Its coefficients are fitted to the heat capacities of the ideal gas alone when the data have them, and with the equation otherwise. `idealmodel = BasicIdeal` keeps the default of Clapeyron.
+
+Some equations stop the fit before it starts, with a message that says why: those of group contributions (`HeterogcPCPSAFT`, `SAFTgammaMie`) and `SPUNG`, which are predictive, and those that the installed version of Clapeyron cannot calculate for the components (`YFR` for mixtures, `TVTPR` and `pharmaPCSAFT` in 0.6.32).
 
 The submodels are those of Clapeyron, by the keywords of its constructors (`alpha`, `translation`, `mixing`, `activity`, `idealmodel`, `cubicmodel`, ...); a model that Clapeyron does not have is written for Clapeyron first. Every parameter of the equation and of its submodels can be fitted. `free` says which ones the fit changes, with a start or `(initial, lower, upper)` when wanted, and `fixed` gives values to others:
 

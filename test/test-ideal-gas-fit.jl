@@ -132,8 +132,99 @@ end
         split = nothing,
         kwargs...,
     )
-    @test isempty(ideal_free(basic()))
-    @test_throws ArgumentError basic(; ideal = :fit)
+    @test isempty(ideal_free(basic(; idealmodel = BasicIdeal)))
+    @test_throws ArgumentError basic(; idealmodel = BasicIdeal, ideal = :fit)
+end
+
+@testitem "The ideal gas of an equation when the user chooses none" tags = [:clapeyron] setup =
+    [IdealGasData] begin
+    ideal(p) = p.model.model.idealmodel
+    choose(db; kwargs...) = fit_plan(
+        db,
+        PCSAFT,
+        ["ethanol"];
+        component_keys = [ETHANOL],
+        split = nothing,
+        kwargs...,
+    )
+    db, liquid = ideal_database(; gas = true), ideal_database(; gas = false)
+    # fitted to the data of the ideal gas alone, or with the equation without them
+    p = choose(db)
+    @test ideal(p) isa ReidIdeal && isempty(ideal_free(p))
+    @test cp0(ideal(p), 500.0) ≈ cp0(truth().idealmodel, 500.0) rtol = 1.0e-3
+    p = choose(liquid)
+    @test ideal(p) isa ReidIdeal && ideal_free(p) == [:ideal_a, :ideal_b, :ideal_c]
+    # the model that the fit builds has it too
+    @test only(unique(typeof(ideal(p)) for p in (p, choose(liquid; free = :epsilon)))) <:
+          ReidIdeal
+    # nothing in these data depends on it, or the user chose another
+    @test ideal(choose(db; property = "Mass density")) isa BasicIdeal
+    @test ideal(choose(db; idealmodel = BasicIdeal)) isa BasicIdeal
+    # the pure fluids give theirs to the mixture, also when only one has such data
+    names = ["ethanol", "water"]
+    build(pures; kwargs...) =
+        X.plan_model_and_ideal(PCSAFT, names, (; kwargs...); pures, source = nothing)
+    pures = (choose(liquid).model, PCSAFT(["water"]))
+    m, later = build(pures)
+    @test m.model.idealmodel isa ReidIdeal && isempty(later)
+    @test_throws ArgumentError build(pures; idealmodel = ReidIdeal)
+    m, later = build(())
+    @test m.model.idealmodel isa BasicIdeal
+    @test later.default_ideal().model.idealmodel isa ReidIdeal
+end
+
+@testitem "The points of sublimation of a pure fluid" tags = [:clapeyron] begin
+    using Clapeyron
+    const WATER = "XLYOFNOQVPJJNP-UHFFFAOYSA-N"
+    solid = CompositeModel("water"; solid = IAPWS06(), fluid = IAPWS95())
+    # the measured pressure of ice at 250 K is 76.0 Pa (IAPWS)
+    X = Base.get_extension(ThermophysicalDB, :ThermophysicalDBClapeyronExt)
+    ice(T) = X.sublimation_pressure(solid, T)
+    @test ice(250.0) ≈ 76.0 rtol = 2.0e-3
+    steam(T) = first(Clapeyron.saturation_pressure(solid.fluid, T))
+    db = ThermophysicalDB.Database(ThermophysicalDB.Member[])
+    add_database!(db, "lit"; kind = :literature, dir = mktempdir())
+    r = add_reference!(
+        db;
+        database = "lit",
+        doi = "10.1/s",
+        authors = ["S, S."],
+        year = 2001,
+        title = "s",
+    )
+    e = add_experiment!(r; components = [WATER])
+    for (phase, p, temperatures) in
+        (("Crystal", ice, 240.0:10.0:270.0), ("Liquid", steam, 290.0:10.0:350.0))
+        for T in temperatures
+            add_measurement!(
+                e;
+                property = "Vapor or sublimation pressure",
+                unit = "kPa",
+                value = p(T) / 1000,
+                temperature = T,
+                phase,
+            )
+        end
+    end
+    sizes(d) = Dict(g.property => length(g) for g in d.groups)
+    # a fluid alone leaves them out, and says so
+    fluid = ClapeyronModel(IAPWS95(); molar_mass = :clapeyron)
+    d = @test_logs (:info, r"4 points of sublimation") match_mode = :any fit_data(
+        points(db),
+        fluid;
+        split = nothing,
+    )
+    @test sizes(d) == Dict("Vapor or sublimation pressure" => 7) && d.skipped == 4
+    # a solid with an equation takes them, with its own equilibrium
+    composite = ClapeyronModel(solid; molar_mass = :clapeyron)
+    d = fit_data(points(db), composite; split = nothing)
+    @test sizes(d) ==
+          Dict("Vapor or sublimation pressure" => 7, "Sublimation pressure" => 4)
+    @test fit_loss(d, composite) < 1.0e-10
+    @test evaluate(composite, "Sublimation temperature", ice(260.0)) ≈ 260.0 rtol = 1.0e-6
+    # a correlation is of the line that the user has in mind
+    struct Line <: ThermophysicalDB.AbstractModel end
+    @test ThermophysicalDB.sublimation_property(Line(), "x") == "x"
 end
 
 @testitem "The coefficients of the ideal gas: from their data, or fitted with the equation" tags =

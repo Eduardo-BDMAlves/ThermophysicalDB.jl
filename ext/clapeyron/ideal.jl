@@ -256,6 +256,33 @@ end
 
 # `Clapeyron.recombine!` of a model, also with the `CPLNGEstIdeal`: that one is recombined as a
 # `ReidIdeal`, whose `a`, ..., `e` it does not have (0.6.32), and it has nothing to calculate again.
+#
+# Clapeyron 0.6.32 has more equations that `recombine!` does not calculate again. BACKSAFT, ADPCSAFT and DAPT
+# stop it, because it asks for the association volume of the sites, which none of them has. It leaves the
+# cross terms of LJSAFT as they were. Their combining rules are those of their constructors in Clapeyron.
+const OwnRecombine =
+    Union{Clapeyron.BACKSAFTModel,Clapeyron.ADPCSAFTModel,Clapeyron.DAPTModel}
+needs_own_recombine(model) = model isa OwnRecombine
+
+function recombine_model!(model::OwnRecombine)
+    Clapeyron.recombine!(model.idealmodel)
+    Clapeyron.sigma_LorentzBerthelot!(model.params.sigma)
+    Clapeyron.epsilon_LorentzBerthelot!(model.params.epsilon)
+    return model
+end
+
+function recombine_model!(model::Clapeyron.LJSAFTModel)
+    Clapeyron.recombine!(model)
+    Clapeyron.epsilon_LorentzBerthelot!(model.params.T_tilde)
+    # the size of a segment is the cube root of `b`
+    b = model.params.b
+    for j in axes(b.values, 2), i in axes(b.values, 1)
+        i != j && b.ismissingvalues[i, j] || continue
+        b.values[i, j] = ((cbrt(b.values[i, i]) + cbrt(b.values[j, j])) / 2)^3
+    end
+    return model
+end
+
 function recombine_model!(model)
     hasproperty(model, :idealmodel) && model.idealmodel isa Clapeyron.CPLNGEstIdeal ||
         return Clapeyron.recombine!(model)

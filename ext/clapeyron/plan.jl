@@ -59,11 +59,18 @@ function plan_model(
     sites = (),
     groups = :auto,
     source = nothing,
+    check_ideal::Bool = true,
 )
+    # (`SPUNG` has no list of its components, so no model of the package can be made from it)
+    eos === Clapeyron.SPUNG && throw(
+        ArgumentError(
+            predictive_message(:SPUNG, "it is predictive, from a reference fluid"),
+        ),
+    )
     chosen = (; (k => v for (k, v) in pairs(submodels) if v !== nothing)...)
     chosen, started = with_groups(eos, components, chosen, pures, groups, source)
     if !isempty(pures) || !isempty(sites)
-        chosen = with_pures(eos, components, chosen, pures, sites)
+        chosen = with_pures(eos, components, chosen, pures, sites, check_ideal)
     end
     extra, names = package_values(chosen, length(components))
     m = ClapeyronModel(
@@ -87,8 +94,45 @@ function plan_model(
             merge(m.options, (; known...)),
         )
     end
-    return with_unifac(m, groups, source)
+    return check_fittable(with_unifac(m, groups, source))
 end
+
+# The model of a plan and, when the user chose no ideal gas, the keyword of `fit_plan` that builds the same
+# model with `ReidIdeal`, for data that depend on the heat capacity of the ideal gas.
+function plan_model_and_ideal(eos, components, submodels; pures = (), kwargs...)
+    get(submodels, :idealmodel, nothing) === nothing ||
+        return plan_model(eos, components, submodels; pures, kwargs...), (;)
+    with_ideal(ideal) =
+        try
+            plan_model(
+                eos,
+                components,
+                (; submodels..., idealmodel = ideal);
+                pures,
+                kwargs...,
+                check_ideal = false,
+            )
+        catch err
+            err isa MissingException || rethrow()
+            @warn "a component has no values for $(nameof(ideal)), so the ideal gas stays the default of the equation: its heat capacities and speeds of sound are not accurate; give `idealmodel` or `ideal_userlocations`"
+            nothing
+        end
+    # the ideal gas of the fits of the pure fluids is that of the mixture
+    ideals = [ideal_type(pure_model(r)) for r in pures]
+    found = findfirst(i -> i !== nothing && i !== Clapeyron.BasicIdeal, ideals)
+    model = found === nothing ? nothing : with_ideal(ideals[found])
+    model === nothing || return model, (;)
+    model = plan_model(eos, components, submodels; pures, kwargs..., check_ideal = false)
+    ideal_type(model.model) === Clapeyron.BasicIdeal && found === nothing ||
+        return model, (;)
+    return model, (; default_ideal = () -> with_ideal(Clapeyron.ReidIdeal))
+end
+
+# The constructor of the ideal gas of an equation; `nothing` for a model without one (that of an activity
+# model is in its pure fluids).
+ideal_type(model) =
+    hasproperty(model, :idealmodel) && model.idealmodel !== nothing ?
+    Base.typename(typeof(model.idealmodel)).wrapper : nothing
 
 function split_submodels(kwargs)
     submodels = (; (k => v for (k, v) in pairs(kwargs) if k in PLAN_SUBMODELS)...)
@@ -115,11 +159,9 @@ function ThermophysicalDB.fit_plan(
     submodels, rest, pure = split_submodels(kwargs)
     keys_ = get(rest, :component_keys, nothing)
     structures = ThermophysicalDB.keyed_source(source, components, keys_)
-    return ThermophysicalDB.fit_plan(
-        source,
-        plan_model(eos, components, submodels; pure..., source = structures);
-        rest...,
-    )
+    model, ideal =
+        plan_model_and_ideal(eos, components, submodels; pure..., source = structures)
+    return ThermophysicalDB.fit_plan(source, model; ideal..., rest...)
 end
 
 function ThermophysicalDB.fit_model(
@@ -163,11 +205,9 @@ function ThermophysicalDB.fit_model(
     )
     keys_ = get(rest, :component_keys, nothing)
     structures = ThermophysicalDB.keyed_source(source, components, keys_)
-    return ThermophysicalDB.fit_model(
-        source,
-        plan_model(eos, components, submodels; pure..., source = structures);
-        rest...,
-    )
+    model, ideal =
+        plan_model_and_ideal(eos, components, submodels; pure..., source = structures)
+    return ThermophysicalDB.fit_model(source, model; ideal..., rest...)
 end
 
 # ---- a mixture in stages ----------------------------------------------------------------------
@@ -318,8 +358,11 @@ function part_names(model)
     return names
 end
 
-function check_same_parts(pure, mixture, name)
+# They may have another ideal gas when the user chose none (`check_ideal = false`): each pure fluid has the
+# one that its own data ask for.
+function check_same_parts(pure, mixture, name, check_ideal::Bool)
     for ((part, a), (_, b)) in zip(part_names(pure), part_names(mixture))
+        part === :idealmodel && !check_ideal && continue
         a === b || throw(
             ArgumentError(
                 "the fit of $(name) has $(part) = $(a) and the mixture $(b): give the mixture the submodels of the fits of its pure fluids",
@@ -343,7 +386,7 @@ function add_locations(chosen, files::Dict{Symbol,Vector{String}})
     return (; out...)
 end
 
-function with_pures(eos, components, chosen, pures, sites)
+function with_pures(eos, components, chosen, pures, sites, check_ideal)
     dir = mktempdir()
     files = Dict{Symbol,Vector{String}}()
     fitted = Dict{String,Any}()
@@ -366,6 +409,7 @@ function with_pures(eos, components, chosen, pures, sites)
         for file in readdir(location; join = true)
             has_rows(file) || continue
             keyword = get(keywords, file_part(file), :userlocations)
+            keyword === :ideal_userlocations && drop_calculated!(file)
             push!(get!(files, keyword, String[]), file)
         end
     end
@@ -379,13 +423,24 @@ function with_pures(eos, components, chosen, pures, sites)
     chosen = add_locations(chosen, files)
     mixture = eos(collect(String, components); chosen...)
     for (name, model) in fitted
-        check_same_parts(model, mixture, name)
+        check_same_parts(model, mixture, name, check_ideal)
     end
     isempty(sites) && return chosen
     cross = solvation_table(mixture, components, sites, chosen)
     cross === nothing && return chosen
     file = Clapeyron.ParamTable(:assoc, cross; name = "solvation", location = dir)
     return add_locations(chosen, Dict(:userlocations => [file]))
+end
+
+# Clapeyron writes the coefficients of Reid and Shomate twice, one by one and together (`coeffs`), and reads the
+# second as a parameter that every component needs: a component whose values come from the files of Clapeyron
+# has only the first.
+function drop_calculated!(file)
+    text = read(file, String)
+    occursin("species,a,b,c,d,e,coeffs", text) || return file
+    # the values together are the only ones between quotes: "(a, b, c, d, e)"
+    write(file, replace(text, ",coeffs" => "", r",\"\([^\"]*\)\"" => ""))
+    return file
 end
 
 # The sites of `sites` as the columns `n_<site>` of a table of single parameters.
