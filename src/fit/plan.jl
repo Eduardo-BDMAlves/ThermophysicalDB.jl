@@ -107,7 +107,8 @@ model, with `parameters` given) to the points of `source` (a database or a selec
 With an equation of state of Clapeyron the model is built from its constructor and the names of
 the components, with the submodels that are given (`mixing = MHV1Rule`, `activity = NRTL`,
 `alpha = TwuAlpha`, `translation = PenelouxTranslation`, `idealmodel = ReidIdeal`, `cubicmodel` and
-`assoc_options` where the equation takes them). The molar masses are those of the compound database
+`assoc_options` where the equation takes them). `solid = SolidHfus` adds the crystals of a mixture, for
+its solid-liquid equilibrium temperatures. The molar masses are those of the compound database
 attached to `source`; Clapeyron gives them for a component that is not there, and for a multifluid
 equation, whose molar masses are part of it. A model that Clapeyron does not have needs its methods of Clapeyron first; then it goes here like any other.
 `ConstantTranslation` has no values in Clapeyron: its shift starts at zero.
@@ -142,7 +143,9 @@ the structure of the compound in the compound database; `groups` gives them by h
   - the `k` of a pair, or the parameters of its activity model (NRTL, Wilson, UNIQUAC, ...), start from
     the values whose activity coefficients are closest to those of UNIFAC between 298 K and 348 K. A
     pair keeps its published parameters, and starts as usual when UNIFAC does not have its groups.
-    Activity coefficients measured at infinite dilution in the training points take the place of UNIFAC.
+    Activity coefficients measured at infinite dilution in the training points take the place of UNIFAC, and
+    without them the equal activities of the two liquids measured at one temperature do. The latter also
+    replace published parameters that leave more of those points without two liquids.
   - `groups = :none` turns both off, and `groups = ("hexane" => ["CH3" => 2, "CH2" => 4],)` gives the
     groups of a component in the list of the method of its equation, also in place of the parameters
     that Clapeyron has. A `NamedTuple` gives those of each method:

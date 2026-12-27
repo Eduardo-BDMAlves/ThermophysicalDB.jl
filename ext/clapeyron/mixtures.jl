@@ -25,12 +25,25 @@ mixture_supports(property::AbstractString) =
     haskey(SATURATION_TARGETS, property) ||
     property == "Mole fraction"
 
+# The properties that depend on the kind of the model: an activity model has no temperature of two liquids
+# (the composition takes its place) and no fugacity of a solute, and a crystal needs a solid.
+function mixture_supports(m::ClapeyronModel, property::AbstractString)
+    mixture_supports(property) || return false
+    property == SOLID_LIQUID && return solid_of(m) !== nothing
+    return !(property in ThermophysicalDB.HENRY_CONSTANTS) ||
+           !(m.model isa Clapeyron.ActivityModel)
+end
+
 function ThermophysicalDB.mixture_property(
     m::ClapeyronModel,
     property::AbstractString,
     composition_phase::AbstractString,
 )
     is_mixture(m) || return String(property)
+    mixture_supports(m, property) || return nothing
+    property == LIQUID_LIQUID &&
+        m.model isa Clapeyron.ActivityModel &&
+        return LIQUID_FRACTION
     targets = get(SATURATION_TARGETS, property, nothing)
     targets === nothing && return mixture_supports(property) ? String(property) : nothing
     phase = clapeyron_phase(composition_phase)
@@ -82,7 +95,7 @@ function mixture_evaluate(
     )
     ph = spec.phased ? clapeyron_phase(phase) : :stable
     ph === nothing && return NaN
-    return mixture_point(spec.f, m.model, spec.phased, ph, args, n)
+    return mixture_point(spec.f, model_of(m, spec.f), spec.phased, ph, args, n)
 end
 
 function mixture_evaluate!(
@@ -124,8 +137,9 @@ function mixture_evaluate!(
         is_saturation(spec.f) &&
         vle_mode(m) === :solve &&
         return saturation_loop!(out, spec.f, m.model, args, nc, guess, states)
+    model = model_of(m, spec.f)
     (guess === nothing || !takes_guess(spec.f)) &&
-        return mixture_loop!(out, spec.f, m.model, spec.phased, ph, args, nc)
+        return mixture_loop!(out, spec.f, model, spec.phased, ph, args, nc)
     # the bubble and dew points of a fit, from the fugacities at the measured state
     vle_mode(m) === :measured &&
         is_saturation(spec.f) &&
@@ -140,8 +154,13 @@ function mixture_evaluate!(
             guess,
         )
     # a solver started from the measured value of each point
-    return mixture_loop!(out, spec.f, m.model, spec.phased, ph, args, nc, guess)
+    return mixture_loop!(out, spec.f, model, spec.phased, ph, args, nc, guess)
 end
+
+# The model that a property is calculated with: the fluid, with the solid when the property is of a crystal.
+model_of(m::ClapeyronModel, f) =
+    f === solid_liquid_temperature && solid_of(m) !== nothing ?
+    with_solid(m.model, m.components, solid_of(m)) : m.model
 
 # The stability test of Clapeyron (`phase = :stable`) has no value for a multifluid model when a
 # component is absent (the second derivatives in its amount are infinite), so an edge of the
@@ -372,7 +391,9 @@ mixture_molar_density(model, p, T, z; phase = :unknown, guess::Real = NaN) =
 
 # The functions of the registry that start from the measured value of a point.
 takes_guess(f) =
-    is_saturation(f) || f in (mixture_volume, mixture_mass_density, mixture_molar_density)
+    is_saturation(f) ||
+    f in (mixture_volume, mixture_mass_density, mixture_molar_density) ||
+    f in (liquid_liquid_temperature, solid_liquid_temperature)
 is_saturation(f) = f in (bubble_pressure, dew_pressure, bubble_temperature, dew_temperature)
 
 # ---- bubble and dew points at the measured state --------------------------------------------
@@ -549,6 +570,8 @@ function register_mixture_properties!()
         register_property!(MIXTURE, name, f; args = MIXTURE_ARGS, phased = true, unit)
     end
     register_activities!()
+    register_condensed!()
+    register_henry!()
     for (name, f, args, unit) in (
         ("Bubble pressure", bubble_pressure, (:temperature, :composition), "Pa"),
         ("Dew pressure", dew_pressure, (:temperature, :composition), "Pa"),

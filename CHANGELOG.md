@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning].
 
 ## [Unreleased]
 
+- Fits of mixtures use three more kinds of points:
+  - The liquid-liquid equilibrium temperatures. An activity model compares the composition of the liquid at the measured temperature.
+  - The solid-liquid equilibrium temperatures, for a model with a solid: `solid = SolidHfus` in `fit_plan` and `fit_model`, or a `CompositeModel` of the mixture. `CompositeModel(result.model)` is the fitted fluid with its solid.
+  - The Henry's law constants in the three scales of the archive, for an equation of state.
+  - The pairs start from the two liquids measured at one temperature, when no activity coefficient at infinite dilution was measured.
+- The flash of a fit and of the phase diagrams runs again from its result until the compositions stay. The second-order flash of Clapeyron can stop before the equilibrium, by up to 0.09 in a mole fraction.
 - Continuous integration: Linux runs the tests in four parallel jobs. A draft pull request runs only the tests of what changed, on Linux (`THERMOPHYSICALDB_TEST_FILES`); the whole suite runs when it is ready for review.
 - More equations of Clapeyron can be fitted:
   - `LJSAFT`, `SanchezLacombe`, `ADPCSAFT`, `DAPT` and `BACKSAFT` have default parameters, with the names that each equation gives them (`b` and `T_tilde`, `vol`, `theta_c`, ...).

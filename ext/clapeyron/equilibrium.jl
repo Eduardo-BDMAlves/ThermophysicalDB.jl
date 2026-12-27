@@ -242,12 +242,14 @@ function flash_state(model, T, p, k, guess)
 end
 
 # The first feed from `z` on that has two phases, with its flash.
-function search_two_phases(model, T, p, z, substitutions)
-    method = Clapeyron.MichelsenTPFlash(; second_order = true, substitutions...)
+function search_two_phases(model, T, p, z, substitutions; equilibrium = :unknown)
+    method =
+        Clapeyron.MichelsenTPFlash(; equilibrium, second_order = true, substitutions...)
     for _ = 1:FLASH_FEEDS
         result = clapeyron_flash(model, T, p, z, method)
         result === nothing && return nothing
-        two_phases(result) === nothing || return z, result
+        two_phases(result) === nothing ||
+            return z, settled_flash(model, T, p, z, result, equilibrium)
         a, b = result.compositions
         all(isfinite, a) && all(isfinite, b) || return nothing
         # no other phase would appear
@@ -255,6 +257,29 @@ function search_two_phases(model, T, p, z, substitutions)
         z = (a .+ b) ./ 2
     end
     return nothing
+end
+
+# The flash of second order can stop before the phases are in equilibrium (in 26 of 144 states of two liquids
+# with PC-SAFT, by up to 0.09 in the mole fractions), so it runs again from its result until the compositions stay.
+const FLASH_REPEATS = 5
+const SETTLED_PHASES = 1.0e-9
+
+function settled_flash(model, T, p, z, result, equilibrium)
+    for _ = 1:FLASH_REPEATS
+        method = Clapeyron.MichelsenTPFlash(;
+            equilibrium,
+            flash_result = result,
+            second_order = true,
+        )
+        next = clapeyron_flash(model, T, p, z, method)
+        two_phases(next) === nothing && return result
+        moved = maximum(
+            maximum(abs, a .- b) for (a, b) in zip(next.compositions, result.compositions)
+        )
+        result = next
+        moved < SETTLED_PHASES && break
+    end
+    return result
 end
 
 function measured_feed(k, guess)

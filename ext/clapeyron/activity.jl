@@ -109,13 +109,111 @@ function log_dilution(model, points)
     end
 end
 
+# Two measured liquids closer than this in mole fraction say little about the pair.
+const LIQUIDS_APART = 0.05
+
+# The two liquids of the pair (i, j) alone in the training points, `(p, T, x, y)` with the mole fractions of `i`.
+# The archive has the temperature of each liquid by itself, so the other one is interpolated at that
+# temperature in the points of the other side.
+function liquid_points(data::FitData, i::Int, j::Int)
+    points = NTuple{3,Float64}[]
+    for g in data.groups
+        g.property in (LIQUID_LIQUID, LIQUID_FRACTION) || continue
+        turned = g.property == LIQUID_FRACTION
+        z = g.conditions[(turned ? 4 : 2):end]
+        for q in ThermophysicalDB.subset_range(g, :train)
+            z[i][q] + z[j][q] > 1 - 1.0e-8 || continue
+            p, T =
+                turned ? (g.conditions[2][q], g.conditions[1][q]) :
+                (g.conditions[1][q], g.y[q])
+            push!(points, (p, T, z[i][q]))
+        end
+    end
+    found = NTuple{4,Float64}[]
+    length(points) < 2 && return found
+    sort!(points; by = last)
+    split = between_liquids(points)
+    sides = (filter(q -> q[3] < split, points), filter(q -> q[3] >= split, points))
+    for (own, other) in (sides, reverse(sides))
+        sort!(other; by = q -> q[2])
+        for (p, T, x) in own
+            y = other_liquid(other, T)
+            abs(y - x) > LIQUIDS_APART && push!(found, (p, T, x, y))
+        end
+    end
+    length(found) <= DILUTION_POINTS && return found
+    return found[round.(Int, range(1, length(found); length = DILUTION_POINTS))]
+end
+
+# The composition between the two liquids: the middle of a wide gap without points, otherwise that of the
+# consolute point, the highest temperature when both ends of the curve are colder than its middle and the
+# lowest one when not. `points` are in the order of their composition.
+function between_liquids(points)
+    x = last.(points)
+    gap, at = findmax(diff(x))
+    gap > 0.3 && return (x[at] + x[at+1]) / 2
+    T = getindex.(points, 2)
+    upper = (first(T) + last(T)) / 2 < sort(T)[(end+1)÷2]
+    return x[upper ? argmax(T) : argmin(T)]
+end
+
+# The composition of the liquid of `side` (in the order of the temperature) at `T`, `NaN` out of its range.
+function other_liquid(side, T)
+    k = searchsortedfirst(side, T; by = q -> q isa Tuple ? q[2] : q)
+    k <= length(side) || return NaN
+    side[k][2] == T && return side[k][3]
+    k == 1 && return NaN
+    (_, Ta, xa), (_, Tb, xb) = side[k-1], side[k]
+    return xa + (xb - xa) * (T - Ta) / (Tb - Ta)
+end
+
+# The equal activities of each component in the two liquids of `points`, `ln(γ x) - ln(γ' x')`, as a function of
+# a binary model (the start of the correlations of liquid-liquid equilibria, Sorensen et al. 1979).
+function equal_activities(points)
+    return binary -> begin
+        out = Float64[]
+        for (p, T, x, y) in points, k = 1:2
+            a, b = map((x, y)) do w
+                try
+                    Float64(component_activity(binary, p, T, k, [w, 1 - w]))
+                catch err
+                    err isa InterruptException && rethrow()
+                    NaN
+                end
+            end
+            push!(out, a > 0 && b > 0 ? log(a / b) : NaN)
+        end
+        return out
+    end
+end
+
+# The number of measured points where the model has one liquid.
+function one_liquid_points(model, points, i::Int, j::Int)
+    n = length(Clapeyron.component_list(model))
+    return count(points) do (p, T, x, y)
+        # between the two measured liquids
+        w = (x + y) / 2
+        z = [k == i ? w : k == j ? 1 - w : 0.0 for k = 1:n]
+        search_two_phases(
+            model,
+            T,
+            p,
+            z,
+            first(FLASH_SUBSTITUTIONS);
+            equilibrium = :lle,
+        ) === nothing
+    end
+end
+
 # The pairs without published parameters start from the ones that agree best with the coefficients measured
-# at infinite dilution, searched from their value so far (that of UNIFAC, when it has one). A published
-# parameter and one that the user gave stay.
+# at infinite dilution, or with the two liquids measured at about the same temperature, searched from their value
+# so far (that of UNIFAC, when it has one). A published parameter and one that the user gave stay, unless they
+# leave more of the measured points with one liquid than the new start does: a fit has no derivative there.
 function ThermophysicalDB.measured_start(m::ClapeyronModel, data::FitData)
     n = length(m.components)
     n > 1 && !is_multifluid(m.model) || return m
-    any(g -> g.property == INFINITE_DILUTION, data.groups) || return m
+    measured = (INFINITE_DILUTION, LIQUID_LIQUID, LIQUID_FRACTION)
+    any(g -> g.property in measured, data.groups) || return m
     activity = activity_of(m.model)
     activity !== nothing && activity_parameters(activity) === nothing && return m
     kinds = activity === nothing ? (:k,) : activity_parameters(activity).fitted
@@ -123,19 +221,44 @@ function ThermophysicalDB.measured_start(m::ClapeyronModel, data::FitData)
     origins = Dict{Symbol,Symbol}()
     model = m.model
     for i = 1:n, j = (i+1):n
-        points = dilution_points(data, i, j)
-        isempty(points) && continue
         settings = pair_settings(model, activity, kinds, i, j)
         isempty(settings) && continue
-        all(settings) do s
+        open = all(settings) do s
             get(before, s.name, :none) === :unifac || iszero_pair(pair_value(model, s))
-        end || continue
-        found = pair_start(model, activity, settings, i, j, last.(points)) do binary
-            log_dilution(binary, points)
+        end
+        points = open ? dilution_points(data, i, j) : NTuple{4,Float64}[]
+        origin = :dilution
+        if isempty(points)
+            points = liquid_points(data, i, j)
+            isempty(points) && continue
+            lost = open ? typemax(Int) : one_liquid_points(m.model, points, i, j)
+            lost == 0 && continue
+            origin = :two_liquids
+            found = pair_start(
+                equal_activities(points),
+                model,
+                activity,
+                settings,
+                i,
+                j,
+                zeros(2 * length(points)),
+            )
+        else
+            found = pair_start(model, activity, settings, i, j, last.(points)) do binary
+                log_dilution(binary, points)
+            end
         end
         found === nothing && continue
-        model === m.model && (model = deepcopy(m.model))
-        write_start!(model, activity, settings, found, i, j, origins, :dilution)
+        changed = deepcopy(model)
+        write_start!(changed, activity, settings, found, i, j, origins, origin)
+        if origin === :two_liquids && !open
+            recombine_model!(changed)
+            if one_liquid_points(changed, points, i, j) >= lost
+                foreach(s -> delete!(origins, s.name), settings)
+                continue
+            end
+        end
+        model = changed
     end
     isempty(origins) && return m
     recombine_model!(model)

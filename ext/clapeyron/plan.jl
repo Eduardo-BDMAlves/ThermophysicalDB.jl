@@ -3,6 +3,7 @@
 
 # The keywords of a constructor of Clapeyron that the plan takes: the submodels and the values of
 # the parameters (`userlocations`).
+const SOLID_KEYWORDS = (:solid, :solid_userlocations)
 const PLAN_SUBMODELS = (
     :mixing,
     :activity,
@@ -22,6 +23,7 @@ const PLAN_SUBMODELS = (
     :ideal_userlocations,
     :pure_userlocations,
     :verbose,
+    SOLID_KEYWORDS...,
 )
 
 # The parameters that Clapeyron has no values for, with the value that the package gives.
@@ -67,7 +69,13 @@ function plan_model(
             predictive_message(:SPUNG, "it is predictive, from a reference fluid"),
         ),
     )
-    chosen = (; (k => v for (k, v) in pairs(submodels) if v !== nothing)...)
+    solid = plan_solid(components, submodels)
+    chosen = (;
+        (
+            k => v for
+            (k, v) in pairs(submodels) if v !== nothing && !(k in SOLID_KEYWORDS)
+        )...
+    )
     chosen, started = with_groups(eos, components, chosen, pures, groups, source)
     if !isempty(pures) || !isempty(sites)
         chosen = with_pures(eos, components, chosen, pures, sites, check_ideal)
@@ -80,6 +88,7 @@ function plan_model(
     set_compound_masses!(m.model, m.components, source)
     # what the catalogue needs to tell the origin of each value
     known = Dict{Symbol,Any}()
+    solid === nothing || (known[:solid] = solid)
     isempty(names) || (known[:package_values] = names)
     isempty(started) || (known[:group_components] = Tuple(started))
     isempty(pures) || (
@@ -95,6 +104,28 @@ function plan_model(
         )
     end
     return check_fittable(with_unifac(m, groups, source))
+end
+
+# The solid of a mixture (`solid = SolidHfus`), built by Clapeyron for the same components, as the options of the
+# model keep it (`split_solid`).
+function plan_solid(components, submodels)
+    solid = get(submodels, :solid, nothing)
+    solid === nothing && return nothing
+    length(components) > 1 || throw(
+        ArgumentError(
+            "`solid` is for the crystals of a mixture; for the sublimation of a pure fluid give the model, `ClapeyronModel(CompositeModel(...; fluid, solid))`",
+        ),
+    )
+    model = Clapeyron.CompositeModel(
+        collect(String, components);
+        fluid = Clapeyron.BasicIdeal,
+        solid,
+        solid_userlocations = something(
+            get(submodels, :solid_userlocations, nothing),
+            String[],
+        ),
+    )
+    return last(split_solid(model))
 end
 
 # The model of a plan and, when the user chose no ideal gas, the keyword of `fit_plan` that builds the same
@@ -243,7 +274,7 @@ function staged_fit(source, eos, components, submodels, rest, pure, pure_options
             source,
             eos,
             [name];
-            submodels...,
+            Base.structdiff(submodels, NamedTuple{SOLID_KEYWORDS})...,
             solver...,
             groups = groups_of(get(pure, :groups, :auto), name),
             options_of(pure_options, name)...,

@@ -412,6 +412,32 @@ a pair at one temperature [SchreiberEckert1971](@cite), so a pair without publis
 that agree best with the measured ones. The plan shows them as "measured infinite dilution". Only the training points
 are used, and a published parameter or one given by the user stays as the start.
 
+### [Two liquids, crystals and constants of Henry](@id condensed_fit)
+
+Three more kinds of points of the archive enter a fit of a mixture:
+
+| Property of the archive | What the model calculates |
+| --- | --- |
+| Liquid-liquid equilibrium temperature | the temperature at which a liquid of this composition begins to separate (`LLE_temperature` of Clapeyron) |
+| Solid-liquid equilibrium temperature | the temperature at which the first crystal forms in this liquid (`sle_solubility_T` of Clapeyron) |
+| Henry's Law constant (three scales) | the fugacity of the solute at infinite dilution in the saturated solvent |
+
+**Two liquids.** The solver of Clapeyron starts from the two liquids that its flash finds near the measured temperature. A model of activity coefficients alone gives the composition of two liquids at a temperature, and not the temperature. Its points are turned around: the measured temperature is a condition, and the value is the mole fraction of the scarcer component (the property `"Liquid mole fraction at the liquid-liquid equilibrium"`), for two components only. Near a consolute point the composition changes much faster than the temperature, so those points weigh more there. A model whose parameters give one liquid at every temperature near the measured one has no value, and the point counts as the `penalty`.
+
+A pair without published parameters starts from the equal activities of the two liquids measured at one temperature ("measured two liquids" in the plan), as in the correlations of [Sorensen1979](@cite). Published parameters are often from vapor-liquid data. Where they leave more of the measured points without two liquids than the new start, the plan replaces them. `free` sets another one.
+
+**Crystals.** They need a solid in the model. `solid = SolidHfus`, with the enthalpies of fusion and the melting temperatures of Clapeyron or those of `solid_userlocations`, is a submodel of the plan like any other:
+
+```julia
+plan = fit_plan(db, NRTL, ["water", "ibuprofen"]; puremodel = PR, solid = SolidHfus)
+result = fit_model(plan)
+CompositeModel(result.model)       # the fitted fluid and the solid, for the functions of Clapeyron
+```
+
+`ClapeyronModel(CompositeModel(names; fluid = PCSAFT, solid = SolidHfus))` is the same for a model that already exists. The fit changes the fluid and never the solid. Without a solid these points stay out, and so do the crystals of a compound of the components (a hydrate or a cocrystal) in every case. The numbers of the crystals of the archive (`Crystal 1`, `Crystal 2`) are not compared with the solid of the model.
+
+**Constants of Henry.** ``H_x = \lim_{x \to 0} f / x = \varphi^\infty p``, with the coefficient of fugacity of the solute at infinite dilution in the liquid solvent at its saturation pressure ``p``. The other scales are ``H_x M`` (molality) and ``H_x V`` (concentration), with the molar mass and the molar volume of the solvent. They need an equation of state. The solvent of a ternary has to have its composition in mole fractions.
+
 ### [A deviation for each property](@id property_deviations)
 
 Two choices say what a fit minimizes: the `deviation` is how the difference between a measured and a calculated value is

@@ -61,6 +61,8 @@ include("clapeyron/equilibrium.jl")
 include("clapeyron/ideal.jl")
 include("clapeyron/groups.jl")
 include("clapeyron/activity.jl")
+include("clapeyron/condensed.jl")
+include("clapeyron/henry.jl")
 include("clapeyron/catalogue.jl")
 include("clapeyron/fittable.jl")
 include("clapeyron/plan.jl")
@@ -121,6 +123,12 @@ function ThermophysicalDB.ClapeyronModel(
     database = nothing,
 )
     names = String.(model.components)
+    if has_mixture_solid(model)
+        # the solid of a mixture goes to the options, and the model is the fluid
+        fluid, solid = split_solid(model)
+        set_molar_mass!(fluid, names, molar_mass, database)
+        return wrap(fluid, typeof(fluid).name.wrapper, names, (; solid))
+    end
     set_molar_mass!(model, names, molar_mass, database)
     return wrap(model, typeof(model).name.wrapper, names, (;))
 end
@@ -182,7 +190,7 @@ ThermophysicalDB.model_args(m::ClapeyronModel, property::AbstractString) =
     is_mixture(m) ? mixture_args(m, property) : property_spec(FAMILY, property).args
 
 ThermophysicalDB.supports_property(m::ClapeyronModel, property::AbstractString) =
-    is_mixture(m) ? mixture_supports(property) :
+    is_mixture(m) ? mixture_supports(m, property) :
     haskey(get(ThermophysicalDB.PROPERTY_REGISTRY, FAMILY, ()), property)
 
 # A point that states its density is placed at the pressure of the equation there, p(V, T) explicit.

@@ -540,7 +540,6 @@ function fit_data(
     density_column =
         states === false ? nothing : state_density(d, Float64(state_molar_mass(model)))
     weighted = weights === :uncertainty
-    uncertainty_column = column(d, :unc_k2)
     names = if property === nothing
         known = filter(n -> supports_property(model, n), properties(d))
         isempty(known) && throw(
@@ -560,8 +559,6 @@ function fit_data(
     mean, multipliers = group_multipliers(group_weights)
     property_column = column(d, :property)
     phase_column = column(d, :phase)
-    value_column = column(d, :value)
-    unit_column = column(d, :unit)
     # The reference of every row, by a number.
     source_column, doi_column, year_column =
         column(d, :source), column(d, :doi), column(d, :year)
@@ -578,6 +575,10 @@ function fit_data(
     conditions = Dict{Symbol,Vector{Float64}}()
     mixture && place_activities!(fitted, amounts, component_column, d, model, keys_, source)
     mixture && place_tie_lines!(fitted, conditions, d, model, amounts, ties)
+    mixture && place_henry!(fitted, amounts, component_column, d, keys_)
+    value_column, unit_column, uncertainty_column =
+        mixture ? place_liquids!(fitted, component_column, conditions, d, amounts) :
+        (column(d, :value), column(d, :unit), column(d, :unc_k2))
     condition(name) = get!(conditions, name) do
         mixture && name === :component && return component_column
         amounts !== nothing && is_composition_arg(name) ?
@@ -1230,6 +1231,10 @@ function mixture_properties(d::PlotData, model)
             )
         end
         solid = system_phases !== nothing && has_solid_phase(system_phases[i])
+        target == SOLID_LIQUID_TEMPERATURE &&
+            system_phases !== nothing &&
+            is_compound_crystal(system_phases[i]) &&
+            return ""
         return solid && is_fluid_saturation(target) ? "" : target
     end
 end
