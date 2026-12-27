@@ -131,6 +131,9 @@ composition_options(::AbstractModel) = (;)
 # point out of a fit (a pure solvent, in a model of its solutions).
 takes_composition(::AbstractModel, x) = true
 
+# Whether the solubility of a crystal in a fluid of this phase is one of the model.
+takes_solubility(::AbstractModel, phase) = true
+
 # The values `column` of the condition `name` of the points for `property` of `model`, which may fill the
 # ones that the data do not state (the pressure of an activity coefficient) or take out points that it
 # cannot calculate (`NaN`). `temperature()` gives the temperatures of the points.

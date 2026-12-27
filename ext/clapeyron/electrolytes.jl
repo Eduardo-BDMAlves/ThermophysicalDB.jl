@@ -5,6 +5,7 @@ const ElectrolyteModel = ThermophysicalDB.ElectrolyteModel
 const ElectrolyteRecipe = ThermophysicalDB.ElectrolyteRecipe
 const ElectrolyteSystem = ThermophysicalDB.ElectrolyteSystem
 const IonParameter = ThermophysicalDB.IonParameter
+const SaltCrystals = ThermophysicalDB.SaltCrystals
 
 # The names of the ions in the parameter files of Clapeyron 0.6.32, with their charges.
 const CLAPEYRON_IONS = (
@@ -70,7 +71,17 @@ function user_files_last(eos, kwargs)
     return merge(rest, (; neutralmodel))
 end
 
-function ElectrolyteModel(eos, system::ElectrolyteSystem, compounds, molar_mass, kwargs)
+const CRYSTAL_KEYWORDS = (:solid, :solid_userlocations, :hydrates)
+
+function ElectrolyteModel(eos, system::ElectrolyteSystem, compounds, molar_mass, options)
+    crystals = salt_crystals(
+        system;
+        (k => v for (k, v) in pairs(options) if k in CRYSTAL_KEYWORDS)...,
+    )
+    kwargs = (; (k => v for (k, v) in pairs(options) if !(k in CRYSTAL_KEYWORDS))...)
+    haskey(kwargs, :idealmodel) ||
+        haskey(kwargs, :ideal_userlocations) ||
+        (kwargs = merge(kwargs, (; idealmodel = solution_ideal(system))))
     charge = [zeros(Int, length(system.solvents)); system.charges]
     model = eos(
         copy(system.solvents),
@@ -91,8 +102,176 @@ function ElectrolyteModel(eos, system::ElectrolyteSystem, compounds, molar_mass,
         ),
     )
     molar_mass === :pubchem && set_ion_masses!(model, system, compounds)
-    return ElectrolyteModel(model, eos, system, NamedTuple(kwargs))
+    return ElectrolyteModel(model, eos, system, NamedTuple(options), crystals)
 end
+
+# The heat capacity of an ideal gas of the ion: 5R/2 of an atom and 4R of a rigid molecule.
+function ion_heat_capacity(inchi)
+    formula = first(eachsplit(inchi, '/'))
+    atom =
+        match(r"^[A-Z][a-z]?$", formula) !== nothing ||
+        (formula in ("ClH", "BrH", "HI", "FH") && occursin("/p-1", inchi))
+    return (atom ? 5 / 2 : 4) * Clapeyron.R̄
+end
+
+# `ReidIdeal` with the coefficients of Clapeyron for the solvents, which has none of the ions; `BasicIdeal` when it does
+# not have those of a solvent.
+function solution_ideal(s::ElectrolyteSystem)
+    solvents = try
+        Clapeyron.ReidIdeal(s.solvents).params
+    catch err
+        err isa InterruptException && rethrow()
+        return Clapeyron.BasicIdeal
+    end
+    ions = ion_heat_capacity.(s.inchis)
+    of(name) = [getproperty(solvents, name).values; zeros(length(ions))]
+    a = [solvents.a.values; ions]
+    table = (; a, b = of(:b), c = of(:c), d = of(:d), e = of(:e))
+    return Clapeyron.ReidIdeal([s.solvents; s.ions]; userlocations = table)
+end
+
+# The position of water among the solvents, `nothing` without it.
+const WATER_KEY = "XLYOFNOQVPJJNP-UHFFFAOYSA-N"
+water_position(s::ElectrolyteSystem) =
+    findfirst(==(WATER_KEY), @view s.keys[1:length(s.solvents)])
+
+function salt_crystals(
+    s::ElectrolyteSystem;
+    solid = nothing,
+    solid_userlocations = nothing,
+    hydrates = (),
+)
+    if solid === nothing
+        solid_userlocations === nothing && isempty(hydrates) || throw(
+            ArgumentError("`solid_userlocations` and `hydrates` go with `solid = SolidKs`"),
+        )
+        return nothing
+    end
+    solid === Clapeyron.SolidKs || throw(
+        ArgumentError(
+            "the crystals of salts are `solid = SolidKs`, got $(repr(solid)); `solid_userlocations` gives their values",
+        ),
+    )
+    water_position(s) === nothing && throw(
+        ArgumentError(
+            "the reference of the crystals of salts is water, which is not among the solvents $(join(s.solvents, ", "))",
+        ),
+    )
+    n = length(s.salts)
+    water = zeros(Int, n)
+    for (name, molecules) in hydrates
+        k = findfirst(==(name), s.salts)
+        k === nothing && throw(
+            ArgumentError("$(repr(name)) is not one of the salts: $(join(s.salts, ", "))"),
+        )
+        water[k] = molecules
+    end
+    any(>(0), water) &&
+        length(s.solvents) > 1 &&
+        throw(ArgumentError("`hydrates` is for solutions in water alone"))
+    if solid_userlocations !== nothing
+        given = solid_userlocations
+        given isa NamedTuple && all(k -> haskey(given, k), (:Gform, :Hform)) || throw(
+            ArgumentError(
+                "`solid_userlocations` is a table `(; Gform, Hform, Tref)` with a value for each salt",
+            ),
+        )
+        Tref = get(given, :Tref, fill(CRYSTAL_TEMPERATURE, n))
+        length(given.Gform) == length(given.Hform) == length(Tref) == n || throw(
+            DimensionMismatch("`solid_userlocations` needs $n values of each parameter"),
+        )
+        return SaltCrystals(
+            Vector{Float64}(given.Gform),
+            Vector{Float64}(given.Hform),
+            Vector{Float64}(Tref),
+            water,
+        )
+    end
+    known = [w == 0 ? file_crystal(name) : nothing for (name, w) in zip(s.salts, water)]
+    of(k, default) = [c === nothing ? default : c[k] for c in known]
+    return SaltCrystals(of(1, NaN), of(2, NaN), of(3, CRYSTAL_TEMPERATURE), water)
+end
+
+const CRYSTAL_TEMPERATURE = 298.15
+
+# The values of Clapeyron for the crystal of a salt, which its file calls `sodium.chloride`; `nothing` without them.
+function file_crystal(name)
+    names = ["Gform", "Hform", "Tref"]
+    params = Clapeyron.getparams(
+        [replace(name, ' ' => '.')],
+        ["solids/formation.csv"];
+        ignore_missing_singleparams = ["Mw"; names],
+    )
+    all(k -> haskey(params, k) && !params[k].ismissingvalues[1], names) || return nothing
+    return map(k -> Float64(params[k].values[1]), Tuple(names))
+end
+
+# `SolidKs` with a reference that Clapeyron can calculate: with its trace of 1e-30 of a second solvent that associates,
+# the equation has no volume (Clapeyron 0.6.32).
+struct SolutionCrystals <: Clapeyron.SolidKsModel
+    components::Vector{String}
+    params::Clapeyron.SolidKsParam
+    references::Vector{String}
+end
+SolutionCrystals(solid::Clapeyron.SolidKs) =
+    SolutionCrystals(solid.components, solid.params, solid.references)
+
+const SOLVENT_TRACE = 1.0e-12
+
+# Water with a trace of the other solvents and of the ions.
+function dilute_water(water::Int, solvents::Int, ions::Int)
+    x = [fill(SOLVENT_TRACE, solvents); fill(ION_TRACE, ions)]
+    x[water] = 1.0
+    return x
+end
+
+function Clapeyron.sle_μ_ref(::SolutionCrystals, fluid::Clapeyron.ESElectrolyteModel, p, T)
+    solvents = count(iszero, fluid.charge)
+    x = dilute_water(Clapeyron.find_water_indx(fluid), solvents, length(fluid) - solvents)
+    x ./= sum(x)
+    return Clapeyron.chemical_potential(fluid, p, T, x; phase = :liquid) .-
+           Clapeyron.Rgas(fluid) * T .* log.(x)
+end
+
+"""
+    CompositeModel(m::ElectrolyteModel)
+
+The equation of a solution with the crystals of its salts (those with values), for `sle_solubility` and the other
+functions of Clapeyron.
+"""
+function Clapeyron.CompositeModel(m::ElectrolyteModel)
+    crystals = m.crystals
+    crystals === nothing &&
+        throw(ArgumentError("the model has no crystals: give `solid = SolidKs`"))
+    s = m.system
+    fluid = primal_solution(m)
+    known = findall(k -> ThermophysicalDB.has_crystal(crystals, k), eachindex(s.salts))
+    primal(values) = Float64[Clapeyron.primalval(values[k]) for k in known]
+    solid = Clapeyron.SolidKs(
+        s.salts[known];
+        userlocations = (;
+            Gform = primal(crystals.Gform),
+            Hform = primal(crystals.Hform),
+            Tref = crystals.Tref[known],
+        ),
+    )
+    names = Clapeyron.component_list(fluid)
+    n = length(s.solvents)
+    mapping = map(known) do k
+        parts = [
+            (names[n+i], s.stoichiometry[i, k]) for
+            i in eachindex(s.ions) if s.stoichiometry[i, k] > 0
+        ]
+        crystals.water[k] > 0 &&
+            pushfirst!(parts, (names[water_position(s)::Int], crystals.water[k]))
+        Tuple(parts) => (s.salts[k], 1)
+    end
+    return Clapeyron.CompositeModel(names; mapping, fluid, solid = SolutionCrystals(solid))
+end
+
+# The equation in plain numbers.
+primal_solution(m::ElectrolyteModel) =
+    eltype(m.model) === Float64 ? m.model : Clapeyron.Solvers.primalval(m.model)
 
 # The molar masses of the solvents and of the ions from the compound database. The files of Clapeyron
 # have wrong ones: that of bromide in ePC-SAFT is the one of potassium bromide.
@@ -254,6 +433,287 @@ function solution_pressure(states, m, T, z; guess = NaN)
     return oftype(p, NaN)
 end
 
+# With several solvents Clapeyron solves the bubble point, with the ions only in the liquid. The derivatives in the
+# parameters come from one step of Newton in ln p on the equality of the chemical potentials weighted by the vapour: by
+# Gibbs and Duhem, the change of the composition of the vapour does not count.
+function solution_bubble(states, m, T, z; guess = NaN)
+    length(m.system.solvents) == 1 && return solution_pressure(states, m, T, z; guess)
+    n = ion_amounts(m.system, z)
+    x = n ./ sum(n)
+    solvents = length(m.system.solvents)
+    primal = get!(() -> primal_solution(m), states, [1.0])
+    ions = primal.components[(solvents+1):end]
+    nan = convert(eltype(m.model), NaN)
+    p, _, _, y = solved_bubble(primal, T, x, ions, guess)
+    isfinite(p) && p > 0 || return nan
+    vapour = get!(states, [2.0]) do
+        only(Clapeyron.split_model(m.model.neutralmodel, [collect(1:solvents)]))
+    end
+    w = y[1:solvents]
+    RT = Clapeyron.Rgas(m.model) * T
+    VL = liquid_volume(m.model, p, T, x)
+    VV = Clapeyron.volume(vapour, p, T, w; phase = :vapour)
+    muL = Clapeyron.VT_chemical_potential_res(m.model, VL, T, x)
+    muV = Clapeyron.VT_chemical_potential_res(vapour, VV, T, w)
+    F = sum(eachindex(w)) do i
+        iszero(w[i]) && return zero(VL)
+        w[i] * ((muL[i] - muV[i]) / RT + log(x[i] * VV / (w[i] * VL)))
+    end
+    # the vapour of a wrong solution is the liquid again
+    abs(Clapeyron.primalval(F)) < BUBBLE_TOLERANCE && VV > 2VL || return nan
+    return p * exp(F * RT / (p * (VV - VL)))
+end
+
+const BUBBLE_TOLERANCE = 1.0e-4
+
+# The bubble point from the start of Clapeyron, and from the measured value when that fails.
+function solved_bubble(model, T, x, ions, guess)
+    fail = (NaN, NaN, NaN, x)
+    starts = isfinite(guess) && guess > 0 ? (nothing, guess) : (nothing,)
+    for p0 in starts
+        options =
+            p0 === nothing ? (;) : (; p0, y0 = ideal_vapour(model, T, x, length(ions)))
+        found = try
+            method = Clapeyron.FugBubblePressure(; nonvolatiles = ions, options...)
+            Clapeyron.bubble_pressure(model, T, x, method)
+        catch err
+            numerical_failure(err) || rethrow()
+            fail
+        end
+        isfinite(first(found)) && return found
+    end
+    return fail
+end
+
+# The vapour of Raoult's law.
+function ideal_vapour(model, T, x, ions)
+    solvents = length(x) - ions
+    pures = Clapeyron.split_model(model.neutralmodel, [[i] for i = 1:solvents])
+    partial = [x[i] * first(Clapeyron.saturation_pressure(pures[i], T)) for i = 1:solvents]
+    return [partial ./ sum(partial); zeros(ions)]
+end
+
+# ---- heat capacities and speed of sound ----------------------------------------------------------
+
+solution_sound(states, m, p, T, z) =
+    Clapeyron.speed_of_sound(m.model, p, T, ion_amounts(m.system, z); phase = :liquid)
+
+total_heat_capacity(m, p, T, n) =
+    Clapeyron.isobaric_heat_capacity(m.model, p, T, n; phase = :liquid)
+
+# per mole of the solvents and the formulas of the salts, as the data
+solution_heat_capacity(states, m, p, T, z) =
+    total_heat_capacity(m, p, T, ion_amounts(m.system, z)) / sum(z)
+
+function solution_specific_heat(states, m, p, T, z)
+    n = ion_amounts(m.system, z)
+    return total_heat_capacity(m, p, T, n) /
+           Clapeyron.molecular_weight(m.model.neutralmodel, n)
+end
+
+const CALORIC_PROPERTIES = (
+    "Speed of sound",
+    "Molar heat capacity at constant pressure",
+    "Specific heat capacity at constant pressure",
+)
+has_caloric(m::ElectrolyteModel) = !(m.model.idealmodel isa Clapeyron.BasicIdealModel)
+
+# ---- the solubility of the salts -----------------------------------------------------------------
+
+# The composition of the solution with the mole fraction `x` of the salt `k`, whose other components are `solvent`.
+function saturated_solution(solvent, position::Int, x)
+    z = similar(solvent, promote_type(eltype(solvent), typeof(x)))
+    z .= (1 - x) .* solvent
+    z[position] = x
+    return z
+end
+
+# The product of the activities of the ions, and of the water of a hydrate, of a solution, against the reference of
+# `SolidKs`: the ions at infinite dilution in water. In logarithm.
+function log_ion_product(states, m, p, T, z, k::Int)
+    s = m.system
+    solvents = length(s.solvents)
+    water = water_position(s)::Int
+    n = ion_amounts(s, z)
+    mu, v = liquid_state(m.model, p, T, n)
+    mu0, v0 = get!(states, [p, T]) do
+        liquid_state(m.model, p, T, dilute_water(water, solvents, length(s.ions)))
+    end
+    total = sum(n)
+    activity(i) = log(n[i] / total) + mu[i] - mu0[i] + v0 - v
+    product = sum(eachindex(s.ions)) do i
+        nu = s.stoichiometry[i, k]
+        nu == 0 ? zero(v) : nu * activity(solvents + i)
+    end
+    hydration = m.crystals.water[k]
+    return hydration == 0 ? product : product + hydration * activity(water)
+end
+
+function log_solubility_product(m, T, k::Int)
+    c = m.crystals
+    return -(c.Gform[k] / c.Tref[k] + c.Hform[k] * (1 / T - 1 / c.Tref[k])) /
+           Clapeyron.Rgas(m.model)
+end
+
+# The mole fraction of a salt (its formula) in the solution saturated with its crystal. Clapeyron solves it, and the
+# derivatives in the parameters come from one step of Newton on the condition of equilibrium.
+function salt_solubility(states, m, p, T, z, component)
+    s = m.system
+    position = Int(component)
+    k = position - length(s.solvents)
+    nan = convert(solution_eltype(m), NaN)
+    k in eachindex(s.salts) && ThermophysicalDB.has_crystal(m.crystals, k) || return nan
+    solvent = [q == position ? 0.0 : Float64(x) for (q, x) in enumerate(z)]
+    # another salt in the solvent is not known to Clapeyron's function, which moves the ions of the solute
+    all(iszero, @view solvent[(length(s.solvents)+1):end]) && sum(solvent) > 0 || return nan
+    solvent ./= sum(solvent)
+    # Clapeyron finds no solution with a component of zero amount
+    for q in eachindex(solvent)
+        (q == position || !iszero(solvent[q])) && continue
+        solvent[q] = q <= length(s.solvents) ? SOLVENT_TRACE : ION_TRACE
+    end
+    composite = get!(() -> Clapeyron.CompositeModel(m), states, [3.0])
+    plain, plain_states = get!(states, [4.0]) do
+        (primal_electrolyte(m), Dict{Vector{Float64},Any}())
+    end
+    lnK = log_solubility_product(plain, T, k)
+    distance(x) =
+        log_ion_product(
+            plain_states,
+            plain,
+            p,
+            T,
+            saturated_solution(solvent, position, x),
+            k,
+        ) - lnK
+    start = solubility_start(distance)
+    isfinite(start) || return nan
+    x = try
+        solution = Clapeyron.sle_solubility(
+            composite,
+            p,
+            T,
+            ion_amounts(s, solvent);
+            solute = [s.salts[k]],
+            x0 = [log10(start / (1 - start))],
+        )
+        formula_fraction(s, solution, k)
+    catch err
+        numerical_failure(err) || rethrow()
+        NaN
+    end
+    0 < x < 1 && abs(distance(x)) < SOLID_TOLERANCE || return nan
+    F =
+        log_ion_product(states, m, p, T, saturated_solution(solvent, position, x), k) -
+        log_solubility_product(m, T, k)
+    h = SOLUBILITY_STEP * x
+    slope = (distance(x + h) - distance(x - h)) / 2h
+    # a product that decreases is on the wrong side of the limit of stability of the solution
+    isfinite(slope) && slope > 0 || return nan
+    return x - F / slope
+end
+const SOLUBILITY_STEP = 1.0e-4
+
+# Where the solver of Clapeyron starts: between the last unsaturated solution of a grid and the first saturated one, by
+# interpolation in ln x. `NaN` when the grid has no such pair: the solver of Clapeyron may then never return.
+const SOLUBILITY_GRID = exp10.(range(-7, log10(0.5); length = 16))
+function solubility_start(distance::F) where {F}
+    low, below = NaN, NaN
+    for x in SOLUBILITY_GRID
+        value = distance(x)
+        isfinite(value) || return NaN
+        value < 0 || return low * (x / low)^(below / (below - value))
+        low, below = x, value
+    end
+    return NaN
+end
+
+# The mole fraction of the formula of the salt `k` in a solution of solvents and ions.
+function formula_fraction(s::ElectrolyteSystem, x, k::Int)
+    i = findfirst(>(0), @view s.stoichiometry[:, k])::Int
+    salt = x[length(s.solvents)+i] / s.stoichiometry[i, k]
+    return salt / (salt + sum(@view x[1:length(s.solvents)]))
+end
+
+solution_eltype(m::ElectrolyteModel) =
+    m.crystals === nothing ? eltype(m.model) :
+    promote_type(eltype(m.model), eltype(m.crystals.Gform))
+
+function primal_electrolyte(m::ElectrolyteModel)
+    c = m.crystals
+    plain =
+        c === nothing ? nothing :
+        SaltCrystals(
+            Float64.(Clapeyron.primalval.(c.Gform)),
+            Float64.(Clapeyron.primalval.(c.Hform)),
+            c.Tref,
+            c.water,
+        )
+    return ElectrolyteModel(primal_solution(m), m.constructor, m.system, m.options, plain)
+end
+
+# The starts of the crystals without values, from the measured solubilities: the logarithm of the product of the
+# activities is linear in 1/T.
+const CRYSTAL_RANGE = 5.0        # K, the least range of temperature that gives an enthalpy
+function with_measured_crystals(m::ElectrolyteModel, source)
+    c = m.crystals
+    c === nothing && return m
+    unknown = findall(k -> !ThermophysicalDB.has_crystal(c, k), eachindex(m.system.salts))
+    isempty(unknown) && return m
+    view = ThermophysicalDB.solution_points(
+        source,
+        m.system,
+        collect(String, ThermophysicalDB.SOLUBILITY_SCALES),
+    )
+    isempty(view) && return m
+    data = try
+        ThermophysicalDB.fit_data(view, m; split = nothing)
+    catch err
+        err isa ArgumentError || rethrow()
+        return m
+    end
+    solvents = length(m.system.solvents)
+    states = Dict{Vector{Float64},Any}()
+    Gform, Hform = copy(c.Gform), copy(c.Hform)
+    for k in unknown
+        inverse, product = Float64[], Float64[]
+        for g in data.groups
+            g.property == SOLUBILITY || continue
+            p, T = g.conditions[1], g.conditions[2]
+            component = last(g.conditions)
+            z = g.conditions[3:(2+length(m.system.keys))]
+            for i in eachindex(g.y)
+                component[i] == solvents + k || continue
+                solvent = Float64[column[i] for column in z]
+                value = log_ion_product(
+                    states,
+                    m,
+                    p[i],
+                    T[i],
+                    saturated_solution(solvent, solvents + k, g.y[i]),
+                    k,
+                )
+                isfinite(value) || continue
+                push!(inverse, 1 / T[i])
+                push!(product, value)
+            end
+        end
+        isempty(product) && continue
+        R, T0 = Clapeyron.Rgas(m.model), c.Tref[k]
+        T_low, T_high = 1 / maximum(inverse), 1 / minimum(inverse)
+        if T_high - T_low >= CRYSTAL_RANGE
+            A, B = linear_regression(product, ones(length(inverse)), inverse .- 1 / T0)
+            Gform[k], Hform[k] = -A * R * T0, -B * R
+        else
+            Gform[k], Hform[k] = -sum(product) / length(product) * R * T0, 0.0
+        end
+    end
+    crystals = SaltCrystals(Gform, Hform, c.Tref, c.water)
+    started = Tuple(k for k in unknown if ThermophysicalDB.has_crystal(crystals, k))
+    options = merge(m.options, (; started_crystals = started))
+    return ElectrolyteModel(m.model, m.constructor, m.system, options, crystals)
+end
+
 # What each property takes: the function, its conditions before the composition, whether it is of one
 # component, whether it needs a single solvent, and its unit.
 const SOLUTION_REGISTRY = Dict(
@@ -263,7 +723,13 @@ const SOLUTION_REGISTRY = Dict(
         (mean_activity_coefficient, (:pressure, :temperature), true, false),
     "Osmotic coefficient" => (osmotic, (:pressure, :temperature), false, true),
     "(Relative) activity" => (solvent_activity, (:pressure, :temperature), true, true),
-    "Bubble pressure" => (solution_pressure, (:temperature,), false, true),
+    "Bubble pressure" => (solution_bubble, (:temperature,), false, false),
+    "Speed of sound" => (solution_sound, (:pressure, :temperature), false, false),
+    "Molar heat capacity at constant pressure" =>
+        (solution_heat_capacity, (:pressure, :temperature), false, false),
+    "Specific heat capacity at constant pressure" =>
+        (solution_specific_heat, (:pressure, :temperature), false, false),
+    SOLUBILITY => (salt_solubility, (:pressure, :temperature), true, false),
 )
 const SOLUTION_VAPOUR = "Vapor or sublimation pressure"
 
@@ -277,11 +743,26 @@ function solution_spec(m::ElectrolyteModel, property::AbstractString)
     spec[4] &&
         length(m.system.solvents) > 1 &&
         throw(ArgumentError("$(repr(property)) of a solution is for one solvent"))
+    property == SOLUBILITY &&
+        m.crystals === nothing &&
+        throw(
+            ArgumentError("the solubility of a salt needs its crystal: `solid = SolidKs`"),
+        )
+    property in CALORIC_PROPERTIES &&
+        !has_caloric(m) &&
+        throw(
+            ArgumentError(
+                "$(repr(property)) needs the ideal gas term of the solvents: give `idealmodel`",
+            ),
+        )
     return spec
 end
 
 function ThermophysicalDB.supports_property(m::ElectrolyteModel, property::AbstractString)
     property == SOLUTION_VAPOUR && (property = "Bubble pressure")
+    property == SOLUBILITY && return m.crystals !== nothing
+    property in ThermophysicalDB.SOLUBILITY_SCALES && return m.crystals !== nothing
+    property in CALORIC_PROPERTIES && !has_caloric(m) && return false
     spec = get(SOLUTION_REGISTRY, property, nothing)
     return spec !== nothing && !(spec[4] && length(m.system.solvents) > 1)
 end
@@ -298,6 +779,7 @@ function ThermophysicalDB.mixture_property(
     property::AbstractString,
     composition_phase::AbstractString,
 )
+    property in ThermophysicalDB.SOLUBILITY_SCALES && return nothing
     ThermophysicalDB.supports_property(m, property) || return nothing
     clapeyron_phase(composition_phase) in (:liquid, :stable) || return nothing
     return property == SOLUTION_VAPOUR ? "Bubble pressure" : String(property)
@@ -331,7 +813,7 @@ function ThermophysicalDB.adapt_condition(
     column,
     temperature,
 )
-    property in ACTIVITY_PROPERTIES || return column
+    property in ACTIVITY_PROPERTIES || property == SOLUBILITY || return column
     solvents = length(m.system.solvents)
     if name === :component
         wanted =
@@ -378,7 +860,7 @@ function solution_values!(out, m::ElectrolyteModel, property, args, guess, phase
     k = length(conditions)
     z = args[(k+1):(k+length(m.system.keys))]
     component = of_component ? last(args) : nothing
-    guess = f === solution_pressure ? guess : nothing
+    guess = f === solution_bubble ? guess : nothing
     return solution_loop!(out, f, m, args[1:k], z, component, guess)
 end
 
@@ -481,18 +963,53 @@ function diameter_parameters(m::ElectrolyteModel)
     ]
 end
 
-all_ion_parameters(m::ElectrolyteModel) =
-    [salt_parameters(m); solvent_ion_parameters(m); diameter_parameters(m)]
+# The pairs of the solvents, for the vapor pressures of a mixture of them.
+function solvent_parameters(m::ElectrolyteModel)
+    names, kind = m.system.solvents, pair_kind(m)
+    n = length(names)
+    return [
+        IonParameter(pair_symbol(kind, names[i], names[j]), kind, i, j) for i = 1:n for
+        j = (i+1):n
+    ]
+end
+
+# The values of the crystals of `salts` (positions among the salts), of those that have them.
+function crystal_parameters(m::ElectrolyteModel, salts = eachindex(m.system.salts))
+    m.crystals === nothing && return IonParameter[]
+    return [
+        IonParameter(Symbol(kind, '_', name_text(m.system.salts[k])), kind, k, k) for
+        k in salts if ThermophysicalDB.has_crystal(m.crystals, k) for
+        kind in (:Gform, :Hform)
+    ]
+end
+
+all_ion_parameters(m::ElectrolyteModel) = [
+    salt_parameters(m)
+    solvent_ion_parameters(m)
+    solvent_parameters(m)
+    diameter_parameters(m)
+    crystal_parameters(m)
+]
+default_ion_parameters(m::ElectrolyteModel) = [salt_parameters(m); crystal_parameters(m)]
+
+is_crystal(p::IonParameter) = p.kind in (:Gform, :Hform)
 
 function ion_value(m::ElectrolyteModel, p::IonParameter)
+    is_crystal(p) && return Float64(getproperty(m.crystals, p.kind)[p.i])
     x = Float64(getproperty(neutral_params(m), p.kind).values[p.i, p.j])
     return p.kind === :sigma ? x / DEFAULT_FACTORS.sigma : x
 end
 
 # (initial, lower, upper). An energy is free from zero, which is no dispersion between the two.
+# J/mol, on each side of the start of a crystal: a factor of about 400 in the solubility product at 298 K, and the
+# enthalpy, which moves more, since it follows the other parameters.
+const GIBBS_SPAN = 1.5e4
+const ENTHALPY_SPAN = 5.0e4
 const ENERGY_SCALE = 500.0        # K, the least upper bound of an energy
 function ion_spec(m::ElectrolyteModel, p::IonParameter)
     x = ion_value(m, p)
+    p.kind === :Gform && return (x, x - GIBBS_SPAN, x + GIBBS_SPAN)
+    p.kind === :Hform && return (x, x - ENTHALPY_SPAN, x + ENTHALPY_SPAN)
     p.kind === :k && return (x, x - 1, x + 1)
     p.kind === :sigma && return around(x, 0.25)
     return (x, 0.0, max(4x, ENERGY_SCALE))
@@ -523,13 +1040,25 @@ function with_ions(m::ElectrolyteModel, parameters, θ::AbstractVector)
     T = eltype(θ)
     neutral = m.model.neutralmodel
     neutral = T === Float64 ? deepcopy(neutral) : Clapeyron.promote_model(T, neutral)
-    foreach((p, x) -> set_ion!(neutral.params, p, x), parameters, θ)
+    crystals = m.crystals
+    if any(is_crystal, parameters)
+        crystals = SaltCrystals(
+            T.(crystals.Gform),
+            T.(crystals.Hform),
+            crystals.Tref,
+            crystals.water,
+        )
+    end
+    for (p, x) in zip(parameters, θ)
+        is_crystal(p) ? (getproperty(crystals, p.kind)[p.i] = x) :
+        set_ion!(neutral.params, p, x)
+    end
     model = m.model
     W = wrapper_of(typeof(model))
     fields = map(fieldnames(typeof(model))) do f
         f === :neutralmodel ? neutral : getfield(model, f)
     end
-    return ElectrolyteModel(W(fields...), m.constructor, m.system, m.options)
+    return ElectrolyteModel(W(fields...), m.constructor, m.system, m.options, crystals)
 end
 
 (r::ElectrolyteRecipe)(p::NamedTuple) =
@@ -567,16 +1096,20 @@ ThermophysicalDB.plan_problem(
 ) = FitProblem(data, m, specs; kwargs...)
 
 ThermophysicalDB.default_parameters(m::ElectrolyteModel; kwargs...) = (;
-    parameters = (; (p.name => ion_spec(m, p) for p in salt_parameters(m))...),
+    parameters = (; (p.name => ion_spec(m, p) for p in default_ion_parameters(m))...),
     fixed = (),
 )
 
 function ThermophysicalDB.parameter_catalogue(m::ElectrolyteModel)
-    defaults = Set(p.name for p in salt_parameters(m))
+    defaults = Set(p.name for p in default_ion_parameters(m))
     fitted = get(m.options, :fitted_ions, ())
+    started = get(m.options, :started_crystals, ())
     entries = map(all_ion_parameters(m)) do p
         origin =
-            p.name in fitted ? :ions : origin_of(getproperty(neutral_params(m), p.kind))
+            p.name in fitted ? :ions :
+            !is_crystal(p) ? origin_of(getproperty(neutral_params(m), p.kind)) :
+            p.i in started ? :regression :
+            haskey(m.options, :solid_userlocations) ? :given : :clapeyron
         catalogue_entry(p.name, :residual, ion_spec(m, p), p.name in defaults, origin)
     end
     return ThermophysicalDB.ParameterCatalogue(
@@ -600,6 +1133,7 @@ function ThermophysicalDB.plan_submodels(m::ElectrolyteModel)
     ]
     hasproperty(ion, :RSPmodel) &&
         push!(found, :RSPmodel => string(nameof(typeof(ion.RSPmodel))))
+    m.crystals === nothing || push!(found, :solid => "SolidKs")
     return found
 end
 
@@ -617,6 +1151,7 @@ const ELECTROLYTE_KEYWORDS = (
     :assoc_options,
     :reference_state,
     :verbose,
+    CRYSTAL_KEYWORDS...,
 )
 
 # The model of the salts that have data in `source`, its points and the positions of those salts. With the
@@ -636,7 +1171,9 @@ function electrolyte_start(source, eos, components, ions, submodels)
     n = length(system.solvents)
     measured = collect(eachindex(system.salts))
     if source isa ThermophysicalDB.Database
-        source = ThermophysicalDB.solution_points(source, system)
+        properties = collect(String, ThermophysicalDB.SOLUTION_PROPERTIES)
+        haskey(submodels, :solid) && append!(properties, ThermophysicalDB.SOLUBILITY_SCALES)
+        source = ThermophysicalDB.solution_points(source, system, properties)
         found = ThermophysicalDB.measured_salts(source, system)
         isempty(found) && throw(
             ArgumentError(
@@ -646,7 +1183,8 @@ function electrolyte_start(source, eos, components, ions, submodels)
         ions === nothing || (system = ThermophysicalDB.with_salts(system, found))
         measured = findall(in(found), system.keys[(n+1):end])
     end
-    return ElectrolyteModel(eos, system, compounds, :pubchem, submodels), source, measured
+    model = ElectrolyteModel(eos, system, compounds, :pubchem, submodels)
+    return with_measured_crystals(model, source), source, measured
 end
 
 # The InChIKeys of the compounds of a database, `nothing` for another source.
@@ -662,14 +1200,17 @@ end
 # The parameters of a stage: the ions that the salts tell apart, or the pairs of the salts.
 function stage_parameters(m::ElectrolyteModel, stage::Symbol, measured)
     s = m.system
-    stage === :salts && return salt_parameters(m, measured)
+    crystals = crystal_parameters(m, measured)
+    stage === :salts && return [salt_parameters(m, measured); crystals]
     stage === :ions || throw(
         ArgumentError(
             "`stage` is :ions (the pairs of the solvent and an ion) or :salts (the pairs of a cation and an anion), got $(repr(stage))",
         ),
     )
     ions = ThermophysicalDB.separable_ions(s.stoichiometry[:, measured], s.charges)
-    return solvent_ion_parameters(m, ions)
+    pairs_ = solvent_ion_parameters(m, ions)
+    # the crystals follow the activities of either stage
+    return isempty(pairs_) ? pairs_ : [pairs_; crystals]
 end
 
 function split_electrolyte(kwargs)
@@ -739,7 +1280,7 @@ function electrolyte_fit(
     of_salts = run(model, second)
     together = nothing
     if joint && of_ions !== nothing
-        together = run(of_salts.model, [first_stage; second])
+        together = run(of_salts.model, unique(p -> p.name, [first_stage; second]))
     end
     return (; ions = of_ions, salts = of_salts, joint = together)
 end
@@ -750,6 +1291,7 @@ with_fitted(m::ElectrolyteModel, parameters) = ElectrolyteModel(
     m.constructor,
     m.system,
     merge(m.options, (; fitted_ions = Tuple(p.name for p in parameters))),
+    m.crystals,
 )
 
 ThermophysicalDB.fit_plan(

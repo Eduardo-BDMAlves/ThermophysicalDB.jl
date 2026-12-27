@@ -510,7 +510,7 @@ function fit_data(
     table_options =
         mixture ?
         (; mixture = true, composition = :mole_fraction, composition_options(model)...) :
-        (;)
+        needs_phases(model) ? (; mixture = true) : (;)
     d = if outliers === nothing
         plotdata(source; filters..., states, state_units = nothing, table_options)
     else
@@ -535,7 +535,7 @@ function fit_data(
         property_components(d, keys_),
         fitted_tie_lines(d, model, keys_)
     else
-        nothing, sublimation_targets(d, model), nothing, nothing
+        nothing, pure_targets(model, d, haskey(filters, :pressure)), nothing, nothing
     end
     density_column =
         states === false ? nothing : state_density(d, Float64(state_molar_mass(model)))
@@ -576,9 +576,20 @@ function fit_data(
     mixture && place_activities!(fitted, amounts, component_column, d, model, keys_, source)
     mixture && place_tie_lines!(fitted, conditions, d, model, amounts, ties)
     mixture && place_henry!(fitted, amounts, component_column, d, keys_)
-    value_column, unit_column, uncertainty_column =
-        mixture ? place_liquids!(fitted, component_column, conditions, d, amounts) :
-        (column(d, :value), column(d, :unit), column(d, :unc_k2))
+    values_ = (column(d, :value), column(d, :unit), column(d, :unc_k2))
+    if mixture
+        values_ = place_liquids!(fitted, component_column, conditions, d, amounts, values_)
+        values_ = place_solubilities!(
+            fitted,
+            amounts,
+            component_column,
+            d,
+            keys_,
+            () -> known_masses(model, keys_, source),
+            values_,
+        )
+    end
+    value_column, unit_column, uncertainty_column = values_
     condition(name) = get!(conditions, name) do
         mixture && name === :component && return component_column
         amounts !== nothing && is_composition_arg(name) ?
@@ -639,6 +650,7 @@ function fit_data(
         end
     end
     isempty(entries) && throw(ArgumentError("there are no points to fit"))
+    join_entries!(entries, SOLUBILITY)
     # the groups whose values come from the states that other groups solve go after them
     sort!(entries; by = e -> group_rank(model, e[1]), alg = Base.Sort.MergeSort)
     link =
@@ -1202,6 +1214,13 @@ function sublimation_targets(d::PlotData, model)
     return targets
 end
 
+# The property of a model of a pure fluid that each point measures, `""` for a point that it does not describe and
+# `nothing` when each one measures the property of its name; `all_pressures` when the user chose the pressures.
+pure_targets(model, d, all_pressures::Bool) = sublimation_targets(d, model)
+
+# Whether a model of a pure fluid needs the phases that coexist in each point (`phases` of the table).
+needs_phases(model) = false
+
 # A bubble or a dew point, or the phases of a flash: an equilibrium of a liquid and a vapor only.
 is_fluid_saturation(property::AbstractString) =
     startswith(property, "Bubble ") ||
@@ -1220,6 +1239,7 @@ function mixture_properties(d::PlotData, model)
     xphase = (t.xphase1, t.xphase2, t.xphase3)
     system_phases = :phases in keys(t) ? t.phases : nothing
     memo = Dict{Tuple{String,String,String,Bool,Bool},String}()
+    solubilities = supports_property(model, SOLUBILITY)
     return map(eachindex(property)) do i
         j = findfirst(c -> !isempty(c[i]), xphase)
         where_ = j === nothing ? phase[i] : xphase[j][i]
@@ -1231,6 +1251,11 @@ function mixture_properties(d::PlotData, model)
             )
         end
         solid = system_phases !== nothing && has_solid_phase(system_phases[i])
+        solid &&
+            solubilities &&
+            is_solubility(property[i], phase[i], system_phases[i]) &&
+            takes_solubility(model, phase[i]) &&
+            return SOLUBILITY
         target == SOLID_LIQUID_TEMPERATURE &&
             system_phases !== nothing &&
             is_compound_crystal(system_phases[i]) &&

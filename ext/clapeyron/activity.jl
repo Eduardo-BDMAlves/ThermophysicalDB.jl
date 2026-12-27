@@ -55,7 +55,9 @@ function ThermophysicalDB.adapt_condition(
     column,
     temperature,
 )
-    is_mixture(m) && name === :pressure && property in ACTIVITY_DATA || return column
+    is_mixture(m) &&
+    name === :pressure &&
+    (property in ACTIVITY_DATA || property == SOLUBILITY) || return column
     return [isfinite(p) ? p : ATMOSPHERE for p in column]
 end
 
@@ -210,6 +212,7 @@ end
 # so far (that of UNIFAC, when it has one). A published parameter and one that the user gave stay, unless they
 # leave more of the measured points with one liquid than the new start does: a fit has no derivative there.
 function ThermophysicalDB.measured_start(m::ClapeyronModel, data::FitData)
+    is_correlation(m) && return correlation_start(m, data)
     n = length(m.components)
     n > 1 && !is_multifluid(m.model) || return m
     measured = (INFINITE_DILUTION, LIQUID_LIQUID, LIQUID_FRACTION)

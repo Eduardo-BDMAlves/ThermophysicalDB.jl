@@ -414,12 +414,13 @@ are used, and a published parameter or one given by the user stays as the start.
 
 ### [Two liquids, crystals and constants of Henry](@id condensed_fit)
 
-Three more kinds of points of the archive enter a fit of a mixture:
+Four more kinds of points of the archive enter a fit of a mixture:
 
 | Property of the archive | What the model calculates |
 | --- | --- |
 | Liquid-liquid equilibrium temperature | the temperature at which a liquid of this composition begins to separate (`LLE_temperature` of Clapeyron) |
 | Solid-liquid equilibrium temperature | the temperature at which the first crystal forms in this liquid (`sle_solubility_T` of Clapeyron) |
+| Amount of a solute in a liquid with its crystal (mole fraction, mass fraction, molality, mass ratio of solute to solvent) | the solubility of the crystal at this temperature, as a mole fraction (`sle_solubility` of Clapeyron) |
 | Henry's Law constant (three scales) | the fugacity of the solute at infinite dilution in the saturated solvent |
 
 **Two liquids.** The solver of Clapeyron starts from the two liquids that its flash finds near the measured temperature. A model of activity coefficients alone gives the composition of two liquids at a temperature, and not the temperature. Its points are turned around: the measured temperature is a condition, and the value is the mole fraction of the scarcer component (the property `"Liquid mole fraction at the liquid-liquid equilibrium"`), for two components only. Near a consolute point the composition changes much faster than the temperature, so those points weigh more there. A model whose parameters give one liquid at every temperature near the measured one has no value, and the point counts as the `penalty`.
@@ -436,7 +437,79 @@ CompositeModel(result.model)       # the fitted fluid and the solid, for the fun
 
 `ClapeyronModel(CompositeModel(names; fluid = PCSAFT, solid = SolidHfus))` is the same for a model that already exists. The fit changes the fluid and never the solid. Without a solid these points stay out, and so do the crystals of a compound of the components (a hydrate or a cocrystal) in every case. The numbers of the crystals of the archive (`Crystal 1`, `Crystal 2`) are not compared with the solid of the model.
 
+A solvent whose crystal never forms does not need a solid. When Clapeyron has none for a component, the plan says so and goes on with the others.
+
+**Solubilities.** They are one property, `"Solubility of a crystal (mole fraction)"`, whatever the scale of the source. The component of the measured amount is the solute, and the model gives its mole fraction in the liquid saturated with its crystal at the temperature and the pressure of the point (101.325 kPa when the source gives none). The composition of a solvent of two components comes from the source, and `table(...; mixture = true)` shows it in `solvent1..3` and `solvent_kind`. A point stays out when that composition is not known or is a volume fraction or a concentration, which need densities. The other scales of the solute (molar and mass concentrations) stay out for the same reason.
+
+```julia
+fit_model(db, NRTL, ["ethanol", "hexane", "benzoic acid"];
+    puremodel = BasicIdeal, solid = SolidHfus, property = ["Mole fraction"])
+```
+
+Solubilities in a mixed solvent say little about the pair of the two solvents. Add data of that pair, or fix its parameters, when a parameter ends at a bound. The model has no solubility above the melting temperature of its solid, and such a point counts as the `penalty`.
+
 **Constants of Henry.** ``H_x = \lim_{x \to 0} f / x = \varphi^\infty p``, with the coefficient of fugacity of the solute at infinite dilution in the liquid solvent at its saturation pressure ``p``. The other scales are ``H_x M`` (molality) and ``H_x V`` (concentration), with the molar mass and the molar volume of the solvent. They need an equation of state. The solvent of a ternary has to have its composition in mole fractions.
+
+### [Correlations of a pure fluid](@id correlation_fit)
+
+The correlations of Clapeyron are models of a fit like the equations of state. Each one gives one kind of property:
+
+| Correlation | Data | Fitted by default |
+| --- | --- | --- |
+| `AntoineEqSat` | vapor pressures, boiling temperatures | `A`, `B`, `C` |
+| `DIPPR101Sat` | the same | `A`, `B`, `C`, `D` (`E` stays) |
+| `LeeKeslerSat` | the same | `acentricfactor` |
+| `RackettLiquid`, `YamadaGunnLiquid` | densities and volumes of the liquid | `Zc` |
+| `COSTALD` | the same | `Vc`, `acentricfactor` |
+| `DIPPR105Liquid` | the same | `A`, `B`, `D` (`C`, the critical temperature, stays) |
+| `SolidHfus` | normal melting temperatures, enthalpies of fusion | `Tm`, `Hfus` |
+
+```julia
+antoine = fit_model(db, AntoineEqSat, ["toluene"])
+whole = fit_model(db, CompositeModel, ["toluene"]; saturation = DIPPR101Sat, liquid = RackettLiquid)
+saturation_pressure(whole.model.model, 350.0)      # the `CompositeModel`, for the functions of Clapeyron
+```
+
+A `CompositeModel` is fitted in one call. Its parameters carry the name of their part (`saturation_A`, `liquid_Zc`, `solid_Tm`), no equation joins the parts, and its gas is `BasicIdeal` unless `gas` gives another.
+
+- The coefficients start at those of Clapeyron. For a substance without coefficients there, `AntoineEqSat`, `DIPPR101Sat`, `DIPPR105Liquid` and `SolidHfus` start from the data ("linear regression of the data" in the plan). The critical constants still have to be known.
+- Clapeyron gives no value outside the range of temperature of an Antoine or DIPPR 101 equation. After a fit, that range is the one of the data.
+- The volumes do not depend on the pressure, so points above 1 MPa stay out, with a message that counts them. `pressure = (0, Inf)` keeps them, and any other range is respected.
+- Points at the critical temperature or above it stay out, and so do the enthalpies of a transition between two crystals.
+
+The solid of one component goes into a mixture, for its solubilities (see [Two liquids, crystals and constants of Henry](@ref condensed_fit)):
+
+```julia
+solid = fit_model(db, SolidHfus, ["benzoic acid"]).model.model
+fit_model(db, NRTL, ["water", "benzoic acid"]; puremodel = BasicIdeal, solid)
+```
+
+### [Electrolyte solutions](@id electrolyte_fit)
+
+The components of an [`ElectrolyteModel`](@ref) are the solvents and the salts, as in the data, and the equation of Clapeyron has the ions:
+
+```julia
+fit_model(db, ePCSAFT, ["water", "sodium chloride"])
+fit_model(db, ePCSAFT, ["water"], ["sodium", "potassium", "chloride"])      # every salt of those ions with data
+```
+
+Besides the densities, the activity and osmotic coefficients and the vapor pressures, a fit uses:
+
+- **Heat capacities and speeds of sound.** The ideal gas term is `ReidIdeal`, with the coefficients of Clapeyron for the solvents. An ion has the heat capacity of an atom (5R/2) or of a rigid molecule (4R). `idealmodel` or `ideal_userlocations` gives another term. The parameters of the ions change these properties little: the deviation is mostly that of the equation for the pure solvent.
+- **Vapor pressures of several solvents.** Clapeyron solves the bubble point with the ions in the liquid only. The pair of two solvents (`k_water_ethanol`) is in the catalogue and stays at its value, unless `free` or `edit_plan` frees it.
+- **Solubilities of the salts**, with `solid = SolidKs`:
+
+```julia
+fit_model(db, ePCSAFT, ["water", "potassium chloride"]; solid = SolidKs)
+```
+
+The crystal of a salt has two parameters, `Gform_potassium_chloride` and `Hform_potassium_chloride`: its Gibbs energy and its enthalpy against the ions at infinite dilution in water, at 298.15 K. Clapeyron has them for sodium chloride and calcium carbonate. For the other salts they start from the measured solubilities, and they are fitted together with the pairs of the ions.
+
+- `solid_userlocations = (; Gform, Hform, Tref)` gives the values, one for each salt.
+- `hydrates = ("calcium chloride" => 6,)` is for a salt that crystallizes with water. The data do not always say which crystal was in equilibrium, and one salt can have several in different ranges of temperature: `temperature = (lowest, highest)` keeps the range of one of them.
+- The archive can have a source of another regime. For sodium chloride, the sources up to 373 K agree within about 1 %, and one gives solubilities thirty times lower near 580 K. `temperature = (270, 380)` keeps the first ones.
+- `CompositeModel(result.model)` is the fitted equation with its crystals, for `sle_solubility` and the other functions of Clapeyron.
+- The solubility of a salt in a solution of another salt stays out, and so do the temperatures at which a solution starts to freeze.
 
 ### [A deviation for each property](@id property_deviations)
 

@@ -353,15 +353,27 @@ the liquid:
 | `"Mass density"`, `"Specific volume"` | |
 | `"Mean ionic activity coefficient"` | of each salt, on the scale of molality |
 | `"Osmotic coefficient"`, `"(Relative) activity"` of the solvent | one solvent |
-| `"Bubble pressure"` | the vapor pressure of the solution: one solvent, and the ions stay in the liquid |
+| `"Bubble pressure"` | the vapor pressure of the solution; the ions stay in the liquid |
+| `"Speed of sound"`, `"Molar heat capacity at constant pressure"`, `"Specific heat capacity at constant pressure"` | they need an ideal gas term, see below |
+| `"Solubility of a crystal (mole fraction)"` | of each salt, with `solid`, in water or a solvent with water |
 
 `molar_mass = :pubchem` takes the molar masses of the solvents and of the ions from the compound
 database, and `:clapeyron` keeps those of the files of Clapeyron. `kwargs` go to the constructor of
 Clapeyron (`neutralmodel_userlocations`, `ionmodel`, `RSPmodel`, ...).
 
+The ideal gas term is `ReidIdeal`, with the coefficients of Clapeyron for the solvents. The heat capacity of an ion is
+that of an atom (5R/2) or of a rigid molecule (4R), without its vibrations. `idealmodel` and `ideal_userlocations` give
+another. When Clapeyron has no coefficients of a solvent the term is `BasicIdeal`, and the model does not give the heat
+capacities and the speed of sound.
+
+`solid = SolidKs` adds the crystals of the salts. Clapeyron has the values of few of them; `solid_userlocations = (; Gform,
+Hform, Tref)` gives others, in the order of the salts, and a fit starts the rest from the data. `hydrates = ("calcium
+chloride" => 6,)` is the water of the formula of a crystal, for one solvent.
+
 The parameters that a fit changes ([`parameter_catalogue`](@ref)) are those of the pairs of a solvent
 and an ion and of a cation and an anion, `k_water_sodium` and `k_sodium_chloride` (`epsilon_...` where
-the equation has no `k`), and the diameter of each ion, `sigma_sodium` (in angstrom).
+the equation has no `k`), and the diameter of each ion, `sigma_sodium` (in angstrom). With several solvents there are
+their pairs (`k_water_ethanol`), and with `solid` the `Gform_sodium_chloride` and `Hform_sodium_chloride` of each crystal.
 [`fit_model`](@ref) fits them in stages.
 
 ```julia
@@ -370,12 +382,30 @@ x = 0.0177    # 1 mol/kg
 evaluate(m, "Mass density", 1.0e5, 298.15, 1 - x, x; phase = "Liquid")
 ```
 """
-struct ElectrolyteModel{M,C,O<:NamedTuple} <: AbstractModel
+struct ElectrolyteModel{M,C,O<:NamedTuple,K} <: AbstractModel
     model::M
     constructor::C
     system::ElectrolyteSystem
     options::O
+    crystals::K
 end
+ElectrolyteModel(model, constructor, system::ElectrolyteSystem, options::NamedTuple) =
+    ElectrolyteModel(model, constructor, system, options, nothing)
+
+"""
+    SaltCrystals
+
+The crystals of the salts of an [`ElectrolyteModel`](@ref), in their order: the Gibbs energy `Gform` and the enthalpy
+`Hform` of each one against its ions at infinite dilution in water (J/mol) at the temperature `Tref` (K), as in the
+`SolidKs` of Clapeyron, and the `water` molecules of its formula. A salt without values has `NaN`.
+"""
+struct SaltCrystals{T<:Real}
+    Gform::Vector{T}
+    Hform::Vector{T}
+    Tref::Vector{Float64}
+    water::Vector{Int}
+end
+has_crystal(c::SaltCrystals, k::Int) = isfinite(c.Gform[k]) && isfinite(c.Hform[k])
 
 model_components(m::ElectrolyteModel) = [m.system.solvents; m.system.salts]
 component_keys_of(m::ElectrolyteModel) = m.system.keys
@@ -389,6 +419,9 @@ function takes_composition(m::ElectrolyteModel, x)
     return any(>(0), @view x[1:n]) && any(>(0), @view x[(n+1):end])
 end
 
+# the solubility of a salt in steam is not of a solution of ions
+takes_solubility(::ElectrolyteModel, phase) = startswith(phase, "Liquid")
+
 # The properties of the data that the model calculates.
 const SOLUTION_PROPERTIES = (
     "Mass density",
@@ -397,18 +430,24 @@ const SOLUTION_PROPERTIES = (
     "Osmotic coefficient",
     "(Relative) activity",
     "Vapor or sublimation pressure",
+    "Speed of sound",
+    "Molar heat capacity at constant pressure",
+    "Specific heat capacity at constant pressure",
 )
+solution_properties(m::ElectrolyteModel) =
+    m.crystals === nothing ? collect(String, SOLUTION_PROPERTIES) :
+    String[SOLUTION_PROPERTIES..., SOLUBILITY_SCALES...]
 
 # The points of the solutions of the salts: those with a salt, a solvent and nothing else.
-plan_points(source, m::ElectrolyteModel, components) = solution_points(source, m.system)
-function solution_points(source, s::ElectrolyteSystem)
+plan_points(source, m::ElectrolyteModel, components) =
+    solution_points(source, m.system, solution_properties(m))
+function solution_points(
+    source,
+    s::ElectrolyteSystem,
+    property = collect(String, SOLUTION_PROPERTIES),
+)
     n = length(s.solvents)
-    found = points(
-        source;
-        component = s.keys[(n+1):end],
-        match = :any,
-        property = collect(String, SOLUTION_PROPERTIES),
-    )
+    found = points(source; component = s.keys[(n+1):end], match = :any, property)
     solvents = Set(s.keys[1:n])
     known = Set(s.keys)
     parts = map(found.parts) do part
@@ -469,8 +508,8 @@ end
     IonParameter
 
 One parameter of an [`ElectrolyteModel`](@ref) that a fit changes: its `name`, its `kind` (`:k`,
-`:epsilon` or `:sigma`), and the positions `i` and `j` of the solvent or the ions in the equation
-(equal for a parameter of one ion).
+`:epsilon`, `:sigma`, `:Gform` or `:Hform`), and the positions `i` and `j` of the solvent or the ions in the equation
+(equal for a parameter of one ion), or the position of the salt of a crystal.
 """
 struct IonParameter
     name::Symbol

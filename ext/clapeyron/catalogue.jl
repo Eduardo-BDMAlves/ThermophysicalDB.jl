@@ -446,7 +446,9 @@ end
 
 function ThermophysicalDB.parameter_catalogue(m::ClapeyronModel)
     m = with_calculated_ab(m)
-    entries = is_mixture(m) ? mixture_catalogue(m) : pure_catalogue(m)
+    entries =
+        is_correlation(m) ? correlation_catalogue(m) :
+        is_mixture(m) ? mixture_catalogue(m) : pure_catalogue(m)
     return ThermophysicalDB.ParameterCatalogue(
         string(ThermophysicalDB.model_label(m), " of ", join(m.components, " + ")),
         entries,
@@ -553,6 +555,10 @@ ThermophysicalDB.plan_catalogue(m::ClapeyronModel) =
 # The submodels of the equation, by the keywords of the constructors of Clapeyron.
 function ThermophysicalDB.plan_submodels(m::ClapeyronModel)
     found = Pair{Symbol,String}[]
+    for (prefix, path) in correlation_parts(m.model)
+        prefix === Symbol("") ||
+            push!(found, prefix => string(nameof(typeof(getpath(m.model, path)))))
+    end
     hasproperty(m.model, :cubicmodel) &&
         push!(found, :cubicmodel => string(nameof(typeof(m.model.cubicmodel))))
     for sub in (:alpha, :translation, :mixing, :idealmodel)

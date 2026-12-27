@@ -23,6 +23,11 @@ const PLAN_SUBMODELS = (
     :ideal_userlocations,
     :pure_userlocations,
     :verbose,
+    :saturation,
+    :liquid,
+    :gas,
+    :saturation_userlocations,
+    :liquid_userlocations,
     SOLID_KEYWORDS...,
 )
 
@@ -106,8 +111,8 @@ function plan_model(
     return check_fittable(with_unifac(m, groups, source))
 end
 
-# The solid of a mixture (`solid = SolidHfus`), built by Clapeyron for the same components, as the options of the
-# model keep it (`split_solid`).
+# The solid of a mixture (`solid = SolidHfus`), built by Clapeyron for the components that have parameters of it, as
+# the options of the model keep it (`split_solid`). A solvent whose crystal never forms often has none.
 function plan_solid(components, submodels)
     solid = get(submodels, :solid, nothing)
     solid === nothing && return nothing
@@ -116,21 +121,52 @@ function plan_solid(components, submodels)
             "`solid` is for the crystals of a mixture; for the sublimation of a pure fluid give the model, `ClapeyronModel(CompositeModel(...; fluid, solid))`",
         ),
     )
-    model = Clapeyron.CompositeModel(
-        collect(String, components);
-        fluid = Clapeyron.BasicIdeal,
-        solid,
-        solid_userlocations = something(
-            get(submodels, :solid_userlocations, nothing),
-            String[],
+    names = collect(String, components)
+    locations = something(get(submodels, :solid_userlocations, nothing), String[])
+    build(; options...) = last(
+        split_solid(
+            Clapeyron.CompositeModel(names; fluid = Clapeyron.BasicIdeal, options...),
         ),
     )
-    return last(split_solid(model))
+    if solid isa Clapeyron.EoSModel
+        # the solid of a fit of one component, for example
+        own = Clapeyron.component_list(solid)
+        issubset(own, names) || throw(
+            ArgumentError(
+                "the solid is of $(join(own, ", ")), and the mixture has $(join(names, ", "))",
+            ),
+        )
+        own == names || return build(; solid, mapping = [[(n, 1)] => (n, 1) for n in own])
+    end
+    # a model already built, or a table of values, which is of all the components
+    (solid isa Clapeyron.EoSModel || !(locations isa AbstractVector)) &&
+        return build(; solid, solid_userlocations = locations)
+    known = filter(name -> has_solid_parameters(solid, name, locations), names)
+    length(known) in (0, length(names)) &&
+        return build(; solid, solid_userlocations = locations)
+    @info "no crystal of $(join(setdiff(names, known), ", ")): Clapeyron has no parameters of its solid (`solid_userlocations` gives them)"
+    return build(;
+        solid = solid(known; userlocations = locations),
+        mapping = [[(name, 1)] => (name, 1) for name in known],
+    )
+end
+
+function has_solid_parameters(solid, name, locations)
+    try
+        solid([name]; userlocations = locations)
+        return true
+    catch err
+        nameof(typeof(err)) === :MissingException || rethrow()
+        return false
+    end
 end
 
 # The model of a plan and, when the user chose no ideal gas, the keyword of `fit_plan` that builds the same
 # model with `ReidIdeal`, for data that depend on the heat capacity of the ideal gas.
 function plan_model_and_ideal(eos, components, submodels; pures = (), kwargs...)
+    correlation =
+        plan_correlation(eos, components, submodels, get(kwargs, :source, nothing))
+    correlation === nothing || return correlation, (;)
     get(submodels, :idealmodel, nothing) === nothing ||
         return plan_model(eos, components, submodels; pures, kwargs...), (;)
     with_ideal(ideal) =

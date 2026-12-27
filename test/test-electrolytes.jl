@@ -13,6 +13,12 @@
         # an ion has its element's name, so each record without a key takes one of its own
         rows = (
             (["water"], "H2O/h1H2", 18.01528, WATER),
+            (
+                ["ethanol"],
+                "C2H6O/c1-2-3/h3H,2H2,1H3",
+                46.06844,
+                "LFQSCWFLJHTTHZ-UHFFFAOYSA-N",
+            ),
             (["sodium chloride"], "ClH.Na/h1H;/q;+1/p-1", 58.44277, NACL),
             (["disodium dichloride"], "2ClH.2Na/h2*1H;;/q;;2*+1/p-2", 116.88554, ""),
             (["potassium chloride"], "ClH.K/h1H;/q;+1/p-1", 74.5513, KCL),
@@ -297,4 +303,141 @@ end
     # a compound that the database does not have keeps the value of Clapeyron
     @test mass(X.plan_model(PCSAFT, ["ethane"], (;); source = db)) ==
           PCSAFT(["ethane"]).params.Mw.values
+end
+
+@testitem "Heat capacity, speed of sound, solubility and vapour of mixed solvents" tags =
+    [:clapeyron] setup = [SaltData] begin
+    using ThermophysicalDB: ForwardDiff
+    p, t, x = 1.0e5, 298.15, 0.03
+    m = electrolyte(ePCSAFT, ["water", "sodium chloride"]; solid = SolidKs)
+    n = [1 - x, x, x]
+    value(m, property, conditions...) =
+        evaluate(m, property, conditions...; phase = "Liquid")
+    cp = isobaric_heat_capacity(m.model, p, t, n; phase = :liquid)
+    @test value(m, "Molar heat capacity at constant pressure", p, t, 1 - x, x) ≈ cp
+    mass = (1 - x) * 18.01528e-3 + x * 58.44277e-3
+    @test value(m, "Specific heat capacity at constant pressure", p, t, 1 - x, x) ≈
+          cp / mass rtol = 1e-4
+    @test value(m, "Speed of sound", p, t, 1 - x, x) ≈
+          speed_of_sound(m.model, p, t, n; phase = :liquid)
+    # the ideal gas of the solvent is that of Clapeyron, and an ion is an atom
+    ideal = m.model.idealmodel.params.a.values
+    @test ideal[1] ≈ ReidIdeal(["water"]).params.a.values[1]
+    @test ideal[2] ≈ ideal[3] ≈ 2.5 * Clapeyron.R̄
+    @test X.ion_heat_capacity("H2O4S/c1-5(2,3)4/h(H2,1,2,3,4)/p-2") ≈ 4 * Clapeyron.R̄
+    basic = electrolyte(ePCSAFT, ["water", "sodium chloride"]; idealmodel = BasicIdeal)
+    @test !T.supports_property(basic, "Speed of sound")
+    @test_throws ArgumentError value(basic, "Speed of sound", p, t, 1 - x, x)
+
+    # the solubility is that of Clapeyron
+    solubility = value(m, T.SOLUBILITY, p, t, 1.0, 0.0, 2)
+    composite = CompositeModel(m)
+    s = sle_solubility(
+        composite,
+        p,
+        t,
+        [1.0, 0, 0];
+        solute = ["sodium chloride"],
+        x0 = [-1.0],
+    )
+    @test solubility ≈ s[2] / (s[1] + s[2]) rtol = 1e-6
+    @test !T.supports_property(basic, T.SOLUBILITY)
+    @test_throws ArgumentError electrolyte(
+        ePCSAFT,
+        ["water", "sodium chloride"];
+        solid = SolidHfus,
+    )
+    @test_throws ArgumentError electrolyte(
+        ePCSAFT,
+        ["water", "sodium chloride"];
+        hydrates = ("sodium chloride" => 2,),
+    )
+    # a hydrate dissolves more salt when its water is scarce
+    hydrate(water) = electrolyte(
+        ePCSAFT,
+        ["water", "sodium chloride"];
+        solid = SolidKs,
+        solid_userlocations = (; Gform = [9000.0], Hform = [-3900.0]),
+        hydrates = ("sodium chloride" => water,),
+    )
+    @test value(hydrate(0), T.SOLUBILITY, p, t, 1.0, 0.0, 2) ≈ solubility rtol = 1e-6
+    @test value(hydrate(2), T.SOLUBILITY, p, t, 1.0, 0.0, 2) > solubility
+
+    # a component without amount, another solvent or another salt, changes nothing
+    two = electrolyte(
+        ePCSAFT,
+        ["water", "sodium chloride", "potassium chloride"];
+        solid = SolidKs,
+    )
+    @test value(two, T.SOLUBILITY, p, t, 1.0, 0.0, 0.0, 2) ≈ solubility rtol = 1e-5
+    # Clapeyron has no crystal of this salt
+    @test isnan(value(two, T.SOLUBILITY, p, t, 1.0, 0.0, 0.0, 3))
+    # the solubility of a salt in steam is not of the solution
+    @test T.takes_solubility(m, "Liquid")
+    @test !T.takes_solubility(m, "Fluid (supercritical or subcritical phases)")
+
+    # the derivatives in the parameters, those of the crystal among them
+    parameters = X.all_ion_parameters(m)
+    x0 = [X.ion_value(m, q) for q in parameters]
+    for (property, conditions) in (
+        "Speed of sound" => (p, t, 1 - x, x),
+        "Specific heat capacity at constant pressure" => (p, t, 1 - x, x),
+        T.SOLUBILITY => (p, t, 1.0, 0.0, 2),
+    )
+        f(θ) = begin
+            out = Vector{eltype(θ)}(undef, 1)
+            T.evaluate!(
+                out,
+                X.with_ions(m, parameters, θ),
+                property,
+                map(c -> [c], conditions);
+                phase = "Liquid",
+            )
+            only(out)
+        end
+        exact = ForwardDiff.gradient(f, x0)
+        for k in eachindex(x0)
+            h = X.is_crystal(parameters[k]) ? 1.0 : 1.0e-5
+            step = [j == k ? h : 0.0 for j in eachindex(x0)]
+            @test exact[k] ≈ (f(x0 + step) - f(x0 - step)) / 2h rtol = 1e-3 atol = 1e-8
+        end
+    end
+end
+
+@testitem "The vapour pressure of two solvents with a salt" tags = [:clapeyron] setup =
+    [SaltData] begin
+    using ThermophysicalDB: ForwardDiff
+    m = electrolyte(ePCSAFT, ["water", "ethanol", "sodium chloride"]; solid = SolidKs)
+    t, z = 330.0, [0.6, 0.35, 0.05]
+    n = X.ion_amounts(m.system, z)
+    p = evaluate(m, "Bubble pressure", t, z...)
+    @test p ≈ first(bubble_pressure(m.model, t, n ./ sum(n))) rtol = 1e-6
+    # the pair of the solvents is a parameter that the user frees
+    pair = only(X.solvent_parameters(m))
+    @test pair.name === :k_water_ethanol
+    @test !haskey(T.default_parameters(m).parameters, pair.name)
+    k = X.ion_value(m, pair)
+    pressure(k) = evaluate(X.with_ions(m, [pair], [k]), "Bubble pressure", t, z...)
+    function dual_pressure(k)
+        out = Vector{typeof(k)}(undef, 1)
+        T.evaluate!(
+            out,
+            X.with_ions(m, [pair], [k]),
+            "Bubble pressure",
+            ([t], [z[1]], [z[2]], [z[3]]),
+        )
+        return only(out)
+    end
+    @test ForwardDiff.derivative(dual_pressure, k) ≈
+          (pressure(k + 1e-4) - pressure(k - 1e-4)) / 2e-4 rtol = 1e-3
+    # and the solubility in the two solvents
+    solubility =
+        evaluate(m, T.SOLUBILITY, 1.0e5, 298.15, 0.8, 0.2, 0.0, 3; phase = "Liquid")
+    @test 0 < solubility < 1
+    @test_throws ArgumentError electrolyte(
+        ePCSAFT,
+        ["water", "ethanol", "sodium chloride"];
+        solid = SolidKs,
+        hydrates = ("sodium chloride" => 2,),
+    )
 end

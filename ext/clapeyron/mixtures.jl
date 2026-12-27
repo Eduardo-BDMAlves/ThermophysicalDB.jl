@@ -28,8 +28,10 @@ mixture_supports(property::AbstractString) =
 # The properties that depend on the kind of the model: an activity model has no temperature of two liquids
 # (the composition takes its place) and no fugacity of a solute, and a crystal needs a solid.
 function mixture_supports(m::ClapeyronModel, property::AbstractString)
+    # a solubility, in any of its scales
+    property in ThermophysicalDB.SOLUBILITY_SCALES && solid_of(m) !== nothing && return true
     mixture_supports(property) || return false
-    property == SOLID_LIQUID && return solid_of(m) !== nothing
+    property in (SOLID_LIQUID, SOLUBILITY) && return solid_of(m) !== nothing
     return !(property in ThermophysicalDB.HENRY_CONSTANTS) ||
            !(m.model isa Clapeyron.ActivityModel)
 end
@@ -83,7 +85,7 @@ function mixture_evaluate(
             m,
             spec.f,
             map(a -> [a], args);
-            phase = spec.phased ? something(clapeyron_phase(phase), :unknown) : :stable,
+            phase = spec.phased ? something(composition_phase(phase), :unknown) : :stable,
         )
         return out[1]
     end
@@ -109,7 +111,7 @@ function mixture_evaluate!(
     spec = property_spec(MIXTURE, property)
     n = length(out)
     if is_composition(spec.f)
-        ph = spec.phased ? clapeyron_phase(phase) : :stable
+        ph = spec.phased ? composition_phase(phase) : :stable
         ph === nothing && return fill!(out, NaN)
         return composition_evaluate!(out, m, spec.f, args; guess, phase = ph)
     end
@@ -159,7 +161,7 @@ end
 
 # The model that a property is calculated with: the fluid, with the solid when the property is of a crystal.
 model_of(m::ClapeyronModel, f) =
-    f === solid_liquid_temperature && solid_of(m) !== nothing ?
+    f in (solid_liquid_temperature, crystal_solubility) && solid_of(m) !== nothing ?
     with_solid(m.model, m.components, solid_of(m)) : m.model
 
 # The stability test of Clapeyron (`phase = :stable`) has no value for a multifluid model when a
@@ -393,7 +395,7 @@ mixture_molar_density(model, p, T, z; phase = :unknown, guess::Real = NaN) =
 takes_guess(f) =
     is_saturation(f) ||
     f in (mixture_volume, mixture_mass_density, mixture_molar_density) ||
-    f in (liquid_liquid_temperature, solid_liquid_temperature)
+    f in (liquid_liquid_temperature, solid_liquid_temperature, crystal_solubility)
 is_saturation(f) = f in (bubble_pressure, dew_pressure, bubble_temperature, dew_temperature)
 
 # ---- bubble and dew points at the measured state --------------------------------------------

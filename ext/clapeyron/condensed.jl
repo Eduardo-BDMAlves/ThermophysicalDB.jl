@@ -6,6 +6,7 @@
 const LIQUID_LIQUID = "Liquid-liquid equilibrium temperature"
 const SOLID_LIQUID = "Solid-liquid equilibrium temperature"
 const LIQUID_FRACTION = ThermophysicalDB.LIQUID_FRACTION
+const SOLUBILITY = ThermophysicalDB.SOLUBILITY
 
 # ---- two liquids ------------------------------------------------------------------------------
 
@@ -191,15 +192,7 @@ the condition of equilibrium `F(T, θ) = 0`: `dT/dθ = -(∂F/∂θ) / (∂F/∂
 """
 function solid_liquid_temperature(model, p, z; guess::Real = NaN)
     model isa Clapeyron.CompositeModel || return NaN
-    primal = with_solid(
-        Clapeyron.Solvers.primalval(model.fluid),
-        model.components,
-        (;
-            model = model.solid,
-            mapping = model.mapping,
-            reference = model.solid_reference_state,
-        ),
-    )
+    primal = primal_composite(model)
     names = Clapeyron.component_list(model.solid)
     absent = iszero.(z)
     # the condition of Clapeyron has no value without one of the components, so the liquid has a trace of it
@@ -234,6 +227,77 @@ function crystal_temperature(primal, p, z, j::Int, name, guess)
     return NaN
 end
 
+# The composite model with a fluid of plain numbers.
+primal_composite(model::Clapeyron.CompositeModel) = with_solid(
+    Clapeyron.Solvers.primalval(model.fluid),
+    model.components,
+    (;
+        model = model.solid,
+        mapping = model.mapping,
+        reference = model.solid_reference_state,
+    ),
+)
+
+"""
+    crystal_solubility(model, p, T, k, z; guess)
+
+The mole fraction of the component `k` in the liquid saturated with its crystal at the pressure `p` and the temperature
+`T`; `z` is the composition of the solvent, and the amount of `k` in it does not count. `NaN` without a crystal of `k`
+alone, and above its melting temperature. Clapeyron solves it (`sle_solubility`), and the derivatives in the
+parameters of a fit come from the condition of equilibrium at the solution, as in [`solid_liquid_temperature`](@ref).
+"""
+function crystal_solubility(model, p, T, k, z; guess::Real = NaN)
+    model isa Clapeyron.CompositeModel || return NaN
+    solute = Int(k)
+    1 <= solute <= length(z) || return NaN
+    primal = primal_composite(model)
+    names = Clapeyron.component_list(model.solid)
+    j = findfirst(eachindex(names)) do j
+        first(Clapeyron.sle_mapping(primal, j)) == [solute]
+    end
+    j === nothing && return NaN
+    solvent = [
+        q == solute ? zero(x) : iszero(x) ? x + DILUTE_TRACE : x for (q, x) in enumerate(z)
+    ]
+    total = sum(solvent)
+    total > 2 * length(z) * DILUTE_TRACE || return NaN
+    solvent ./= total
+    saturated(x) = [q == solute ? x : (1 - x) * w for (q, w) in enumerate(solvent)]
+    x = solubility_solution(primal, p, T, solvent, solute, j, names[j], guess) do x
+        solid_condition(primal, p, T, saturated(x), j)
+    end
+    isfinite(x) || return NaN
+    F = solid_condition(model, p, T, saturated(x), j)
+    slope = ForwardDiff.derivative(x -> solid_condition(primal, p, T, saturated(x), j), x)
+    isfinite(slope) && !iszero(slope) || return NaN
+    return x - F / slope
+end
+
+# The solution of Clapeyron from the measured value and from its own start: the first that meets the condition.
+function solubility_solution(
+    condition::F,
+    primal,
+    p,
+    T,
+    solvent,
+    solute::Int,
+    j::Int,
+    name,
+    guess,
+) where {F}
+    starts = 0 < guess < 1 ? ([log10(guess / (1 - guess))], nothing) : (nothing,)
+    for x0 in starts
+        x = try
+            Clapeyron.sle_solubility(primal, p, T, solvent; solute = [name], x0)[solute]
+        catch err
+            numerical_failure(err) || rethrow()
+            NaN
+        end
+        0 < x < 1 && abs(condition(x)) < SOLID_TOLERANCE && return x
+    end
+    return NaN
+end
+
 function register_condensed!()
     for (name, f) in (
         LIQUID_LIQUID => liquid_liquid_temperature,
@@ -253,6 +317,14 @@ function register_condensed!()
         LIQUID_FRACTION,
         liquid_fraction;
         args = (:temperature, :pressure, :component, :composition),
+        phased = false,
+        unit = "1",
+    )
+    register_property!(
+        MIXTURE,
+        SOLUBILITY,
+        crystal_solubility;
+        args = (:pressure, :temperature, :component, :composition),
         phased = false,
         unit = "1",
     )

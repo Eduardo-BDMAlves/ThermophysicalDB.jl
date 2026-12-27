@@ -73,7 +73,10 @@ coexist in the system of the point, as the source lists them, joined by `"; "`, 
 number that the points of one experiment of a database share) and `given1`, `given2`, `given3` with
 `given_kind` (the amounts and their scale as the source gives them, also when `composition` converts
 `x1..x3`) and `standard_state` (what an activity or an activity coefficient is relative to, such as
-`"Pure compound"` or `"Infinite dilution solute"`; `""` when the source does not say).
+`"Pure compound"` or `"Infinite dilution solute"`; `""` when the source does not say), and `solvent1`,
+`solvent2`, `solvent3` with `solvent_kind`, the composition of the solvent without the solute (in a solubility in
+two solvents, for example): the amount of each component of the system and the scale of the source, such as
+`"Mass fraction"`, `NaN` and `""` when it does not give one.
 
 With `quantities = Unitful` (or the module of another units package that has an extension,
 such as DynamicQuantities) the columns `temperature`, `pressure`, `value`, `unc` and
@@ -430,7 +433,49 @@ function mixture_columns(ds::Dataset, rows::AbstractVector{<:Integer})
         given3 = given[3],
         given_kind,
         standard_state,
+        solvent_columns(ds, rows)...,
     )
+end
+
+const SOLVENT_LABEL = "Solvent: "
+
+# The composition of the solvent of each point (see `mixture_columns`), which the source gives as a condition
+# of the experiment or of the point. A point with more than one scale keeps the first.
+function solvent_columns(ds::Dataset, rows::AbstractVector{<:Integer})
+    cd, ex, m = ds.conditions, ds.experiments, ds.measurements
+    n = length(rows)
+    amount = ntuple(_ -> fill(NaN, n), MAX_COMPONENTS)
+    kind = fill("", n)
+    columns = (;
+        solvent1 = amount[1],
+        solvent2 = amount[2],
+        solvent3 = amount[3],
+        solvent_kind = kind,
+    )
+    labels = [
+        startswith(l, SOLVENT_LABEL) for
+        l in (pool_string(ds.condition_labels, k) for k = 1:length(ds.condition_labels))
+    ]
+    any(labels) || return columns
+    of_experiment, of_point = Dict{Int32,Vector{Int}}(), Dict{Int32,Vector{Int}}()
+    for i in eachindex(cd.label)
+        cd.label[i] != NO_ID && labels[cd.label[i]] || continue
+        owner = CONDITION_SCOPES[cd.scope[i]] === :experiment ? of_experiment : of_point
+        push!(get!(() -> Int[], owner, cd.row[i]), i)
+    end
+    for (q, r) in enumerate(rows)
+        e = m.experiment[r]
+        for owner in ((of_point, r), (of_experiment, e)),
+            i in get(first(owner), Int32(last(owner)), ())
+
+            scale = chopprefix(pool_string(ds.condition_labels, cd.label[i]), SOLVENT_LABEL)
+            isempty(kind[q]) && (kind[q] = scale)
+            kind[q] == scale || continue
+            j = findfirst(j -> ex.components[j][e] == cd.component[i], 1:Int(ex.ncomp[e]))
+            j === nothing || (amount[j][q] = cd.value[i])
+        end
+    end
+    return columns
 end
 
 # The identity of the compound of the system of experiment `e` that `name` (a name of the source,

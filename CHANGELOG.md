@@ -7,11 +7,17 @@ and this project adheres to [Semantic Versioning].
 
 ## [Unreleased]
 
-- Fits of mixtures use three more kinds of points:
+- `fit_plan` and `fit_model` take the correlations of Clapeyron for a pure fluid: `AntoineEqSat`, `DIPPR101Sat`, `LeeKeslerSat`, `RackettLiquid`, `YamadaGunnLiquid`, `COSTALD`, `DIPPR105Liquid` and `SolidHfus`, alone or together in a `CompositeModel` (`saturation`, `liquid`, `gas` and `solid`). A substance without coefficients in Clapeyron starts from a linear regression of the data. The fitted solid of one component can be the `solid` of a mixture.
+- Electrolyte solutions are also fitted to heat capacities, speeds of sound, vapor pressures of several solvents and, with `solid = SolidKs`, solubilities of salts. The model has the ideal gas term `ReidIdeal` by default. The Gibbs energy and the enthalpy of a crystal are parameters of the fit, and start from the data when Clapeyron does not have them. `CompositeModel(result.model)` is the fitted equation with its crystals.
+- Fits of mixtures use four more kinds of points:
+  - The solubilities of crystals, in one solvent or in two: `"Solubility of a crystal (mole fraction)"`. Mole fractions, mass fractions, molalities and mass ratios become the same property.
   - The liquid-liquid equilibrium temperatures. An activity model compares the composition of the liquid at the measured temperature.
   - The solid-liquid equilibrium temperatures, for a model with a solid: `solid = SolidHfus` in `fit_plan` and `fit_model`, or a `CompositeModel` of the mixture. `CompositeModel(result.model)` is the fitted fluid with its solid.
   - The Henry's law constants in the three scales of the archive, for an equation of state.
   - The pairs start from the two liquids measured at one temperature, when no activity coefficient at infinite dilution was measured.
+- `table(...; mixture = true)` has the columns `solvent1`, `solvent2`, `solvent3` and `solvent_kind`: the composition of the solvent without the solute.
+- The composition of one of two liquids of a binary (`Liquid mixture 1`, `Liquid mixture 2`) is compared with the closer liquid of the model. It was always the liquid of the smaller volume, so the points of the other liquid had large errors.
+- `solid = SolidHfus` works when Clapeyron has no parameters of the solid of some components. They have no crystal.
 - The flash of a fit and of the phase diagrams runs again from its result until the compositions stay. The second-order flash of Clapeyron can stop before the equilibrium, by up to 0.09 in a mole fraction.
 - Continuous integration: Linux runs the tests in four parallel jobs. A draft pull request runs only the tests of what changed, on Linux (`THERMOPHYSICALDB_TEST_FILES`); the whole suite runs when it is ready for review.
 - More equations of Clapeyron can be fitted:

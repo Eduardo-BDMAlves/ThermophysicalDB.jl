@@ -13,7 +13,7 @@
 # types for these models; then the twins go away.
 
 # The models that get a twin (names in Clapeyron). The multifluid models have their own bridge
-# (`multifluid_duals.jl`); the group-contribution, electrolyte and correlation models are not here.
+# (`multifluid_duals.jl`); the group-contribution and electrolyte models are not here.
 const TWIN_NAMES = (
     # cubics and their parts
     :PR,
@@ -70,6 +70,15 @@ const TWIN_NAMES = (
     :ShomateIdeal,
     :BurkhardtIdeal,
     :MonomerIdeal,
+    # correlations of a pure fluid and of its crystal
+    :AntoineEqSat,
+    :DIPPR101Sat,
+    :LeeKeslerSat,
+    :RackettLiquid,
+    :YamadaGunnLiquid,
+    :COSTALD,
+    :DIPPR105Liquid,
+    :SolidHfus,
 )
 
 const FixedParam = Union{

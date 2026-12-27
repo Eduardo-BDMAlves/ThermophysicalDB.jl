@@ -108,7 +108,7 @@ With an equation of state of Clapeyron the model is built from its constructor a
 the components, with the submodels that are given (`mixing = MHV1Rule`, `activity = NRTL`,
 `alpha = TwuAlpha`, `translation = PenelouxTranslation`, `idealmodel = ReidIdeal`, `cubicmodel` and
 `assoc_options` where the equation takes them). `solid = SolidHfus` adds the crystals of a mixture, for
-its solid-liquid equilibrium temperatures. The molar masses are those of the compound database
+its solid-liquid equilibrium temperatures and solubilities. The molar masses are those of the compound database
 attached to `source`; Clapeyron gives them for a component that is not there, and for a multifluid
 equation, whose molar masses are part of it. A model that Clapeyron does not have needs its methods of Clapeyron first; then it goes here like any other.
 `ConstantTranslation` has no values in Clapeyron: its shift starts at zero.

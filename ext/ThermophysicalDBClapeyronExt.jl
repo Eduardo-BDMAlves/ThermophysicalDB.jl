@@ -63,6 +63,7 @@ include("clapeyron/groups.jl")
 include("clapeyron/activity.jl")
 include("clapeyron/condensed.jl")
 include("clapeyron/henry.jl")
+include("clapeyron/correlations.jl")
 include("clapeyron/catalogue.jl")
 include("clapeyron/fittable.jl")
 include("clapeyron/plan.jl")
@@ -113,6 +114,8 @@ function ThermophysicalDB.ClapeyronModel(
 )
     names = String.(components)
     model = constructor(names; kwargs...)
+    is_correlation(model) &&
+        return wrap_correlation(model, constructor, names, molar_mass, database)
     set_molar_mass!(model, names, molar_mass, database)
     return wrap(model, constructor, names, NamedTuple(kwargs))
 end
@@ -123,6 +126,13 @@ function ThermophysicalDB.ClapeyronModel(
     database = nothing,
 )
     names = String.(model.components)
+    is_correlation(model) && return wrap_correlation(
+        model,
+        typeof(model).name.wrapper,
+        names,
+        molar_mass,
+        database,
+    )
     if has_mixture_solid(model)
         # the solid of a mixture goes to the options, and the model is the fluid
         fluid, solid = split_solid(model)
@@ -187,14 +197,16 @@ ThermophysicalDB.model_label(m::ClapeyronModel) = string(nameof(typeof(m.model))
 
 # ---- evaluation -------------------------------------------------------------------------
 ThermophysicalDB.model_args(m::ClapeyronModel, property::AbstractString) =
-    is_mixture(m) ? mixture_args(m, property) : property_spec(FAMILY, property).args
+    is_mixture(m) ? mixture_args(m, property) :
+    property_spec(is_correlation(m) ? CORRELATION : FAMILY, property).args
 
 ThermophysicalDB.supports_property(m::ClapeyronModel, property::AbstractString) =
     is_mixture(m) ? mixture_supports(m, property) :
+    is_correlation(m) ? correlation_supports(m, property) :
     haskey(get(ThermophysicalDB.PROPERTY_REGISTRY, FAMILY, ()), property)
 
 # A point that states its density is placed at the pressure of the equation there, p(V, T) explicit.
-ThermophysicalDB.takes_states(::ClapeyronModel) = true
+ThermophysicalDB.takes_states(m::ClapeyronModel) = !is_correlation(m)
 
 # An analytic equation with an association or a chain term does not meet the critical point and the
 # liquid at once; in a cubic the critical constants are parameters, fixed by default.
@@ -202,6 +214,7 @@ ThermophysicalDB.fits_critical_point(m::ClapeyronModel) =
     !(m.model isa Union{Clapeyron.SAFTModel,Clapeyron.CPAModel})
 
 ThermophysicalDB.state_molar_mass(m::ClapeyronModel) =
+    is_correlation(m) ? get(m.options, :correlation_mass, NaN) :
     length(m.model) == 1 ? Float64(Clapeyron.molecular_weight(m.model)) : NaN
 
 ThermophysicalDB.state_pressure(m::ClapeyronModel, density, temperature, composition = ()) =
@@ -234,6 +247,7 @@ function ThermophysicalDB.evaluate(
     phase::AbstractString = "",
 )
     is_mixture(m) && return mixture_evaluate(m, property, args; phase)
+    is_correlation(m) && return correlation_evaluate(m, property, args; phase)
     spec = property_spec(FAMILY, property)
     spec.phased || return spec.f(m.model, args...)
     ph = clapeyron_phase(phase)
@@ -266,6 +280,7 @@ function ThermophysicalDB.evaluate!(
     phase::AbstractString = "",
 )
     is_mixture(m) && return mixture_evaluate!(out, m, property, args; phase)
+    is_correlation(m) && return correlation_evaluate!(out, m, property, args; phase)
     spec = property_spec(FAMILY, property)
     n = length(out)
     all(c -> length(c) == n, args) || throw(
@@ -414,6 +429,8 @@ function ThermophysicalDB.FitProblem(
     deviation = PropertyDeviations(),
     penalty::Real = 1.0e3,
 )
+    is_correlation(model) &&
+        return correlation_problem(data, model, parameters; fixed, loss, deviation, penalty)
     model = with_calculated_ab(model)
     is_mixture(model) &&
         return mixture_problem(data, model, parameters; fixed, loss, deviation, penalty)
@@ -488,6 +505,7 @@ function ThermophysicalDB.default_parameters(
     free = (),
     pairs = nothing,
 )
+    is_correlation(m) && return correlation_defaults(m)
     check_fittable(m)
     is_mixture(m) && return mixture_default_parameters(m; pairs)
     spread > 0 || throw(ArgumentError("spread must be positive"))
@@ -666,7 +684,7 @@ function (r::ClapeyronRecipe)(p::NamedTuple)
     for (k, (_, own)) in enumerate(r.own)
         set_own!(model, own, θ[nclapeyron+k])
     end
-    isempty(r.own) || recombine_model!(model)
+    isempty(r.own) || is_correlation(template) || recombine_model!(model)
     return ClapeyronModel(
         model,
         template.constructor,
@@ -944,6 +962,7 @@ function __init__()
     register_derived_properties!()
     register_mixture_properties!()
     register_composition_properties!()
+    register_correlations!()
     return nothing
 end
 

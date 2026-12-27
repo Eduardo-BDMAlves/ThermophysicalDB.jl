@@ -25,7 +25,15 @@ end
 struct FlashComposition <: Function end
 
 (::FlashComposition)(model, T, p, k; phase = :liquid, guess::Real = NaN) =
-    flash_fraction(flash_state(model, T, p, k, guess), k, phase)
+    flash_fraction(flash_state(model, T, p, k, guess, phase), k, phase, guess)
+
+# One of two liquids in equilibrium ("Liquid mixture 1"): their numbers in the archive have no order, so a point is
+# compared with the liquid of the model that is closer to the measured composition.
+const ONE_OF_TWO_LIQUIDS = :one_of_two_liquids
+
+# the phase of a composition, as `clapeyron_phase` with the two liquids apart
+composition_phase(phase::AbstractString) =
+    startswith(phase, "Liquid mixture") ? ONE_OF_TWO_LIQUIDS : clapeyron_phase(phase)
 
 function component_fraction(w, k)
     j = Int(k)
@@ -33,8 +41,12 @@ function component_fraction(w, k)
     return w[j]
 end
 
-flash_fraction(state, k, phase) =
-    state === nothing ? NaN : component_fraction(phase === :liquid ? state[1] : state[2], k)
+function flash_fraction(state, k, phase, guess = NaN)
+    state === nothing && return NaN
+    a, b = component_fraction(state[1], k), component_fraction(state[2], k)
+    phase === ONE_OF_TWO_LIQUIDS && return abs(b - guess) < abs(a - guess) ? b : a
+    return phase === :liquid ? a : b
+end
 
 const COMPOSITION_PROPERTIES = (
     ("Bubble vapor mole fraction at temperature", PhaseComposition(bubble_pressure)),
@@ -131,7 +143,8 @@ const States = Dict{Any,Any}
 model_states(m::ClapeyronModel) = get(m.options, :states, nothing)
 
 saturation_key(f, x, z) = (f, Float64(x), Float64[Float64(v) for v in z])
-flash_key(T, p) = (:flash, Float64(T), Float64(p))
+flash_key(T, p, phase = :liquid) =
+    (phase === ONE_OF_TWO_LIQUIDS ? :two_liquids : :flash, Float64(T), Float64(p))
 
 # The bubble or dew points of a fit, solved as `mixture_loop!` does, with their states kept.
 function saturation_loop!(out, f, model, args::Tuple, nc::Int, guess, states::States)
@@ -197,14 +210,14 @@ function composition_evaluate!(
     nan = convert(eltype(out), NaN)
     @inbounds for i in eachindex(out)
         T, p, k = args[1][i], args[2][i], args[3][i]
-        key = flash_key(T, p)
+        key = flash_key(T, p, phase)
         state = states === nothing ? nothing : get(states, key, nothing)
+        start = guess === nothing ? NaN : Float64(guess[i])
         if state === nothing
-            start = guess === nothing ? NaN : Float64(guess[i])
-            state = flash_state(m.model, T, p, k, start)
+            state = flash_state(m.model, T, p, k, start, phase)
             state === nothing || states === nothing || (states[key] = state)
         end
-        value = flash_fraction(state, k, phase)
+        value = flash_fraction(state, k, phase, start)
         out[i] = isfinite(value) ? value : nan
     end
     return out
@@ -220,11 +233,12 @@ const FLASH_FEEDS = 10
 # most states and the fastest, and then few of them, since near a critical point they converge to a single phase.
 const FLASH_SUBSTITUTIONS = ((; ss_iters = 21, nacc = 5), (; ss_iters = 5, nacc = 0))
 
-function flash_state(model, T, p, k, guess)
+function flash_state(model, T, p, k, guess, phase = :unknown)
+    equilibrium = phase === ONE_OF_TWO_LIQUIDS ? :lle : :unknown
     primal = Clapeyron.Solvers.primalval(model)
     for substitutions in FLASH_SUBSTITUTIONS, feed in (measured_feed(k, guess), [0.5, 0.5])
         feed === nothing && continue
-        found = search_two_phases(primal, T, p, feed, substitutions)
+        found = search_two_phases(primal, T, p, feed, substitutions; equilibrium)
         found === nothing && continue
         z, result = found
         first_try = substitutions === first(FLASH_SUBSTITUTIONS)
@@ -241,8 +255,16 @@ function flash_state(model, T, p, k, guess)
     return nothing
 end
 
+has_only_liquids(model) = false
+has_only_liquids(model::Clapeyron.ActivityModel) =
+    hasproperty(model, :puremodel) &&
+    hasproperty(model.puremodel, :model) &&
+    model.puremodel.model isa Clapeyron.IdealModel
+
 # The first feed from `z` on that has two phases, with its flash.
 function search_two_phases(model, T, p, z, substitutions; equilibrium = :unknown)
+    # an activity model whose pure fluids have no saturation pressure has liquids only
+    has_only_liquids(model) && (equilibrium = :lle)
     method =
         Clapeyron.MichelsenTPFlash(; equilibrium, second_order = true, substitutions...)
     for _ = 1:FLASH_FEEDS

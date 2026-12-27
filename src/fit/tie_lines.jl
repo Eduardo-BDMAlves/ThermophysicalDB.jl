@@ -164,6 +164,8 @@ state_key(t, i, T, p, given) = (
 # temperatures in one experiment and the compositions of the vapor in another. Each has the value (`NaN`
 # when the state has two) and its point.
 function measured_states(t, T, p, given)
+    # a selection without points
+    isempty(T) && return Dict{Tuple{},Tuple{Float64,Int}}()
     K = typeof(state_key(t, 1, T, p, given))
     out = Dict{K,Tuple{Float64,Int}}()
     for i in eachindex(T)
