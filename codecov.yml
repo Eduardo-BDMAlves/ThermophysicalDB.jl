@@ -1,4 +1,9 @@
 # See https://docs.codecov.com/docs/codecovyml-reference for details
+codecov:
+  notify:
+    # The suite runs on Linux in four parts, and each one sends its own coverage: the total is known only with
+    # all of them (`parts` in .github/scripts/select_tests.sh and the jobs of .github/workflows/Test.yml).
+    after_n_builds: 4
 coverage:
   status:
     project:
