@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning].
 
 ## [Unreleased]
 
+- Continuous integration: Linux runs the tests in four parallel jobs. A draft pull request runs only the tests of what changed, on Linux (`THERMOPHYSICALDB_TEST_FILES`); the whole suite runs when it is ready for review.
 - More equations of Clapeyron can be fitted:
   - `LJSAFT`, `SanchezLacombe`, `ADPCSAFT`, `DAPT` and `BACKSAFT` have default parameters, with the names that each equation gives them (`b` and `T_tilde`, `vol`, `theta_c`, ...).
   - A saturation, bubble or dew point that Clapeyron does not find from its own start is tried again from the volume of the liquid and the vapor in equilibrium with it, with the same solvers of Clapeyron. `softSAFT`, `CKSAFT` and `LKP` gave no value at ordinary conditions.

@@ -27,6 +27,11 @@ on:
         required: false
         type: string
         default: "1/1"
+      files:
+        # the test files to run, separated by spaces; every file of the suite when it is empty
+        required: false
+        type: string
+        default: ""
       allow_failure:
         required: false
         type: boolean
@@ -49,6 +54,7 @@ jobs:
       CODECOV_TOKEN: ${{ secrets.codecov_token }}
       THERMOPHYSICALDB_TEST_SUITE: ${{ inputs.suite }}
       THERMOPHYSICALDB_TEST_SHARD: ${{ inputs.shard }}
+      THERMOPHYSICALDB_TEST_FILES: ${{ inputs.files }}
 
     steps:
       - uses: actions/checkout@v7

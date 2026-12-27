@@ -27,10 +27,20 @@ jobs:
           # Linux runs everything and sends the coverage. macOS runs everything but the quality
           # checks (they do not depend on the system), because the units are what has differed
           # there. Windows runs the files that depend on the system (paths, files, downloads).
-          # macOS is in three parts: in one process it reached the limit of 6 hours.
+          # Linux and macOS are in parts that run at the same time: in one process macOS reached the
+          # limit of 6 hours.
           - os: ubuntu-latest
             suite: full
-            shard: "1/1"
+            shard: "1/4"
+          - os: ubuntu-latest
+            suite: full
+            shard: "2/4"
+          - os: ubuntu-latest
+            suite: full
+            shard: "3/4"
+          - os: ubuntu-latest
+            suite: full
+            shard: "4/4"
           - os: macOS-latest
             suite: no-quality
             shard: "1/3"
