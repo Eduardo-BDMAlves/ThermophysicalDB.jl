@@ -86,8 +86,8 @@ the pairs of the model by default); each gets a departure function of `structure
 [`MultifluidDeparture`](@ref)), which replaces the one of the base model, if it has one.
 
 It is [`fit_parameters`](@ref) with the backend `:least_squares` on the problem of
-[`departure_problem`](@ref), and the other keywords are those of that function: `balance = :auto`
-(and `balance_ratio`, `balance_rounds`, `balance_damping`), `keep_best`, `patience`, `stagnation`,
+[`departure_problem`](@ref), and the other keywords are those of that function: `balance`
+(`:auto` by default, with `balance_ratio`, `balance_rounds`, `balance_damping`), `keep_best`, `patience`, `stagnation`,
 `restarts`, `history`, `maxiters`, `tolerance`, `ridge`, `subset`, `callback` and `verbose`.
 
 The residual Helmholtz energy is linear in the coefficients, so the fit is a Levenberg-Marquardt
@@ -105,14 +105,17 @@ a pair of alkanes with `F = 1`) or a vector of all the coefficients, pair after 
 
 The supported properties are the homogeneous ones of a mixture (densities, compressibility factor,
 speed of sound, heat capacities, enthalpy, entropy, expansivity, compressibilities, Joule-Thomson
-coefficient, excess enthalpy and volume, and those derived from them) and the bubble and dew
-pressures and temperatures.
+coefficient, excess enthalpy and volume, and those derived from them), the bubble and dew
+pressures and temperatures with the composition of the other phase, the compositions of two phases of a
+binary at a temperature and a pressure, the pressure, temperature and compositions of two liquids and a
+vapor of a binary, and the tie lines of three components or more ([`tie_lines`](@ref)). The phases come
+from the flash and the solvers of Clapeyron.
 
 ```julia
 using Clapeyron
 spec = MultifluidSpec(["methane", "propane"]; base = :GERG2008)
 data = fit_data(points, ClapeyronModel(spec); split = (0.6, 0.2, 0.2))
-fit = fit_departure(data, spec; ridge = 1e-3, balance = :auto, keep_best = :validation)
+fit = fit_departure(data, spec; ridge = 1e-3, keep_best = :validation)
 fit.losses, fit.spec        # the fitted description: ClapeyronModel(fit.spec)
 balance_report(fit)         # the weight of each property in each round
 ```
@@ -208,7 +211,7 @@ database or a selection of it) of `properties`, pair by pair and then together:
 are made by [`fit_data`](@ref) with `split`, `split_by`, `seed` and the keywords of `data_options`
 (`(; weights = :uncertainty, outliers = true)`); `loss` and `penalty` are those of every stage.
 `fit_options` are keywords of [`fit_parameters`](@ref) for every stage, so that the balance of the
-properties and the stopping rules are the same in all of them (`(; balance = :auto, keep_best =
+properties and the stopping rules are the same in all of them (`(; balance_rounds = 2, keep_best =
 :validation, patience = 20)`), and `reducing_options` those of [`fit_pairs`](@ref) alone (`grid`,
 `polish`, `maxiters`, the options of the solver), which win over `fit_options`. `maxiters` limits the
 iterations of every stage; without it each one has its own limit (30 for a departure function, that

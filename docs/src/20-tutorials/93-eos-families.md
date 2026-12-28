@@ -147,6 +147,7 @@ comparison = fit_families(
     derivative_free = NLopt.LN_BOBYQA(),       # the ones that do not
     maxiters = 150,
     history = :basic,
+    balance = :none,                           # the same weights for every equation
 )
 
 # a model whose fit failed has no result: its message is in `errors`

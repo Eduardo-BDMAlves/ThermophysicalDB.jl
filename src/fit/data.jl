@@ -591,6 +591,16 @@ function fit_data(
         values_ = place_liquids!(fitted, component_column, conditions, d, amounts, values_)
         masses = () -> known_masses(model, keys_, source)
         values_ = place_mass_fractions!(fitted, component_column, d, ties, masses, values_)
+        values_ = place_saturations!(
+            fitted,
+            amounts,
+            component_column,
+            d,
+            model,
+            keys_,
+            masses,
+            values_,
+        )
         values_ = place_solubilities!(
             fitted,
             amounts,
@@ -675,6 +685,7 @@ function fit_data(
     end
     isempty(entries) && throw(ArgumentError("there are no points to fit"))
     join_entries!(entries, SOLUBILITY)
+    join_entries!(entries, SATURATION)
     # the mole and the mass fractions of one property of the model are one group
     if mixture && MASS_FRACTION in names
         of_mass = unique(fitted[findall(==(MASS_FRACTION), property_column)])
@@ -1293,7 +1304,8 @@ needs_phases(model) = false
 is_fluid_saturation(property::AbstractString) =
     startswith(property, "Bubble ") ||
     startswith(property, "Dew ") ||
-    startswith(property, "Equilibrium ")
+    startswith(property, "Equilibrium ") ||
+    startswith(property, "Three-phase ")
 
 # The property of the model that each point measures (`""` when it cannot place the point): the
 # phase of the composition is the one of the first component whose phase the source gives, and
@@ -1320,6 +1332,13 @@ function mixture_properties(
         get(RELATIVE_PROPERTIES, property[i], property[i])
     return map(eachindex(property)) do i
         described[i] || return ""
+        if system_phases !== nothing &&
+           isempty(t.compound3[i]) &&
+           has_three_fluids(system_phases[i])
+            known = isfinite(temperature[i]), isfinite(pressure[i])
+            three = three_phase_property(model, measured(i), known...)
+            three === nothing || return three
+        end
         j = findfirst(c -> !isempty(c[i]), xphase)
         where_ = j === nothing ? phase[i] : xphase[j][i]
         known_T, known_p = isfinite(temperature[i]), isfinite(pressure[i])
@@ -1341,6 +1360,22 @@ function mixture_properties(
             return ""
         return solid && is_fluid_saturation(target) ? "" : target
     end
+end
+
+"""
+    three_phase_property(model, property, has_temperature, has_pressure) -> Union{Nothing,String}
+
+The property of `model` that a point of a binary with two liquids and a vapor in equilibrium measures, when the source
+gives its temperature or its pressure; `nothing`, the default, when the model does not calculate it.
+"""
+three_phase_property(model, property, has_temperature::Bool, has_pressure::Bool) = nothing
+
+# Two liquids and a gas, and no other phase.
+function has_three_fluids(phases::AbstractString)
+    names = strip.(split(phases, ';'))
+    return length(names) == 3 &&
+           count(is_gas_phase, names) == 1 &&
+           count(startswith("Liquid"), names) == 2
 end
 
 # The keywords of `plotdata` itself (the others select the points).

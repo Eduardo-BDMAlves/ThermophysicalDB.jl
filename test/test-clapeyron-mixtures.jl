@@ -467,7 +467,7 @@ end
     m0 = ClapeyronModel(pr(0.0); molar_mass = :clapeyron)
     data = fit_data(points(db), m0; split = nothing, component_keys = [CO2, CH4])
     problem = FitProblem(data, m0, default_parameters(m0).parameters)
-    result = fit_pairs(problem; maxiters = 50, polish = 20)
+    result = fit_pairs(problem; maxiters = 50, polish = 20, balance = :none)
     @test result.parameters.k12 ≈ 0.1 atol = 1e-5
     @test result.problem === problem
     # the balance of the groups stays in the problem of the result

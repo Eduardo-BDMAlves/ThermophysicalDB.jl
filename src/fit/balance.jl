@@ -14,7 +14,8 @@ The two parts of the relative scale of each group (`σ²` of its points) that th
   - `measurement`: the standard uncertainty of the measurements, the median of the relative
     uncertainty of the points divided by `k = 2` (`NaN` when the data have none);
   - `model`: how far the model is from the data, `1.4826` times the median of `|log(calculated /
-    measured)|` (`NaN` for a group with fewer than $BALANCE_MIN_POINTS points, where it would be an estimate of a
+    measured)|`, or of `|(calculated - measured) / measured|` for the points of a property that changes
+    sign (`NaN` for a group with fewer than $BALANCE_MIN_POINTS points, where it would be an estimate of a
     handful of numbers).
 
 The median of the absolute value is a robust scale: a few outliers do not change it, and, being
@@ -37,7 +38,9 @@ function group_scales(p::FitProblem, θ::AbstractVector{<:Real}; subset::Symbol 
         logs = Float64[]
         for (j, c) in zip(range, calc)
             y = g.y[j]
-            isfinite(c) && c > 0 && y > 0 && push!(logs, abs(log(c / y)))
+            (isfinite(c) && isfinite(y) && y != 0) || continue
+            # a property that changes sign has no logarithm: its relative deviation, close to it
+            push!(logs, c > 0 && y > 0 ? abs(log(c / y)) : abs((c - y) / y))
         end
         length(logs) >= BALANCE_MIN_POINTS && (modelled[i] = 1.4826 * median!(logs))
     end

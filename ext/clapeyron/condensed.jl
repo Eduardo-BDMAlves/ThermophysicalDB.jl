@@ -7,6 +7,8 @@ const LIQUID_LIQUID = "Liquid-liquid equilibrium temperature"
 const SOLID_LIQUID = "Solid-liquid equilibrium temperature"
 const LIQUID_FRACTION = ThermophysicalDB.LIQUID_FRACTION
 const SOLUBILITY = ThermophysicalDB.SOLUBILITY
+const SATURATION = ThermophysicalDB.SATURATION
+const CRYSTAL_PROPERTIES = (SOLUBILITY, SATURATION)
 const BINODAL = ThermophysicalDB.BINODAL
 
 # ---- two liquids ------------------------------------------------------------------------------

@@ -278,6 +278,15 @@ end
 primal_solution(m::ElectrolyteModel) =
     eltype(m.model) === Float64 ? m.model : Clapeyron.Solvers.primalval(m.model)
 
+# The molar mass of a salt is that of its ions.
+function ThermophysicalDB.component_masses(m::ElectrolyteModel)
+    Mw = Float64.(m.model.neutralmodel.params.Mw.values)
+    n = length(ThermophysicalDB.model_components(m))
+    masses =
+        [sum(ion_amounts(m.system, [i == k ? 1.0 : 0.0 for i = 1:n]) .* Mw) for k = 1:n]
+    return all(M -> isfinite(M) && M > 0, masses) ? masses : nothing
+end
+
 # The molar masses of the solvents and of the ions from the compound database. The files of Clapeyron
 # have wrong ones: that of bromide in ePC-SAFT is the one of potassium bromide.
 function set_ion_masses!(model, system::ElectrolyteSystem, compounds)
@@ -405,6 +414,9 @@ function solution_density(states, m, p, T, z)
            liquid_volume(m.model, p, T, n)
 end
 solution_volume(states, m, p, T, z) = inv(solution_density(states, m, p, T, z))
+# per mole of the solvents and the formulas of the salts, as the data
+solution_molar_volume(states, m, p, T, z) =
+    liquid_volume(m.model, p, T, ion_amounts(m.system, z)) / sum(z)
 
 # The vapour pressure of a solution whose only volatile component is the solvent: the pressure at which
 # its chemical potential is the same in the solution and in its pure vapour, by Newton in ln p (the
@@ -716,6 +728,17 @@ function salt_solubility(states, m, p, T, z, component)
 end
 const SOLUBILITY_STEP = 1.0e-4
 
+# The mean saturation ratio of a solution with the crystal of the salt `component`: the root of order ν (its ions) of
+# the product of their activities over the solubility product. It is 1 at equilibrium, whatever the other salts.
+function saturation_ratio(states, m, p, T, z, component)
+    s = m.system
+    k = Int(component) - length(s.solvents)
+    k in eachindex(s.salts) && ThermophysicalDB.has_crystal(m.crystals, k) ||
+        return convert(solution_eltype(m), NaN)
+    distance = log_ion_product(states, m, p, T, z, k) - log_solubility_product(m, T, k)
+    return exp(distance / sum(@view s.stoichiometry[:, k]))
+end
+
 # Where the solver of Clapeyron starts: between the last unsaturated solution of a grid and the first saturated one, by
 # interpolation in ln x. `NaN` when the grid has no such pair: the solver of Clapeyron may then never return.
 const SOLUBILITY_GRID = exp10.(range(-7, log10(0.5); length = 16))
@@ -780,21 +803,16 @@ function with_measured_crystals(m::ElectrolyteModel, source)
     for k in unknown
         inverse, product = Float64[], Float64[]
         for g in data.groups
-            g.property == SOLUBILITY || continue
+            g.property in CRYSTAL_PROPERTIES || continue
             p, T = g.conditions[1], g.conditions[2]
             component = last(g.conditions)
             z = g.conditions[3:(2+length(m.system.keys))]
             for i in eachindex(g.y)
                 component[i] == solvents + k || continue
-                solvent = Float64[column[i] for column in z]
-                value = log_ion_product(
-                    states,
-                    m,
-                    p[i],
-                    T[i],
-                    saturated_solution(solvent, solvents + k, g.y[i]),
-                    k,
-                )
+                solution = Float64[column[i] for column in z]
+                g.property == SOLUBILITY &&
+                    (solution = saturated_solution(solution, solvents + k, g.y[i]))
+                value = log_ion_product(states, m, p[i], T[i], solution, k)
                 isfinite(value) || continue
                 push!(inverse, 1 / T[i])
                 push!(product, value)
@@ -825,6 +843,7 @@ const VAPOUR_FRACTIONS = (VAPOUR_AT_TEMPERATURE, VAPOUR_AT_PRESSURE)
 const SOLUTION_REGISTRY = Dict(
     "Mass density" => (solution_density, (:pressure, :temperature), false, false),
     "Specific volume" => (solution_volume, (:pressure, :temperature), false, false),
+    "Molar volume" => (solution_molar_volume, (:pressure, :temperature), false, false),
     "Mean ionic activity coefficient" =>
         (mean_activity_coefficient, (:pressure, :temperature), true, false),
     "Osmotic coefficient" => (osmotic, (:pressure, :temperature), false, true),
@@ -839,6 +858,7 @@ const SOLUTION_REGISTRY = Dict(
     "Specific heat capacity at constant pressure" =>
         (solution_specific_heat, (:pressure, :temperature), false, false),
     SOLUBILITY => (salt_solubility, (:pressure, :temperature), true, false),
+    SATURATION => (saturation_ratio, (:pressure, :temperature), true, false),
 )
 const SOLUTION_VAPOUR = "Vapor or sublimation pressure"
 const SOLUTION_BOILING = "Boiling temperature at pressure P"
@@ -856,7 +876,7 @@ function solution_spec(m::ElectrolyteModel, property::AbstractString)
     spec[4] &&
         length(m.system.solvents) > 1 &&
         throw(ArgumentError("$(repr(property)) of a solution is for one solvent"))
-    property == SOLUBILITY &&
+    property in CRYSTAL_PROPERTIES &&
         m.crystals === nothing &&
         throw(
             ArgumentError("the solubility of a salt needs its crystal: `solid = SolidKs`"),
@@ -877,7 +897,7 @@ function ThermophysicalDB.supports_property(m::ElectrolyteModel, property::Abstr
     several = length(m.system.solvents) > 1
     property in VAPOUR_FRACTIONS && return several
     property == ThermophysicalDB.MOLE_FRACTION && several && return true
-    property == SOLUBILITY && return m.crystals !== nothing
+    property in CRYSTAL_PROPERTIES && return m.crystals !== nothing
     property in ThermophysicalDB.SOLUBILITY_SCALES && return m.crystals !== nothing
     property in CALORIC_PROPERTIES && !has_caloric(m) && return false
     spec = get(SOLUTION_REGISTRY, property, nothing)
@@ -938,7 +958,7 @@ function ThermophysicalDB.adapt_condition(
     if property in VAPOUR_FRACTIONS && name === :component
         return [c <= length(m.system.solvents) ? c : NaN for c in column]
     end
-    property in ACTIVITY_PROPERTIES || property == SOLUBILITY || return column
+    property in ACTIVITY_PROPERTIES || property in CRYSTAL_PROPERTIES || return column
     solvents = length(m.system.solvents)
     if name === :component
         wanted =

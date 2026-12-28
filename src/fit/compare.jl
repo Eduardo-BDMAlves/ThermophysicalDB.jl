@@ -10,7 +10,8 @@ What [`compare_fits`](@ref) and [`fit_families`](@ref) return. `names` are the m
 model, with the number of fitted parameters `nparams`, the `retcode`, the number of parameters that
 ended at a bound `at_bound` (see [`bound_report`](@ref); the comparison does not warn about them,
 the table has them), the `seconds`, the loss of
-the training, validation and test points (`loss_train`, `loss_validation`, `loss_test`), the
+the training, validation and test points (`loss_train`, `loss_validation`, `loss_test`; without the
+balance of the groups, which each model has its own), the
 root mean square deviation of the pooled points of each subset (`rms_train`, ...; in the unit
 of the deviation, percent by default) and the information criteria `aic` and `bic` of the
 training points.
@@ -156,13 +157,19 @@ end
 
 root_mean_square(sse, n) = n == 0 ? NaN : sqrt(sse / n)
 
+# The loss of a fit with the groups of its problem as they were given: each model has its own balance, so
+# the losses that the fits minimized do not compare.
+plain_loss(r::FitResult, problem::FitProblem, subset::Symbol) =
+    npoints(problem.data, subset) == 0 ? NaN : Float64(objective(problem, r.θ; subset))
+
 """
     compare_fits(problems; subset = :test, options = Dict(), kwargs...) -> FitComparison
 
 Fits each [`FitProblem`](@ref) of `problems` (a vector of `name => problem` pairs, or a
 `NamedTuple`) and puts them side by side in a [`FitComparison`](@ref). The problems must have the
-same `data` (one `fit_data` result), so that the points, the split, the weights and the loss are
-the same for every model; the problem of each model has its own parameters. `kwargs` go to
+same `data` (one `fit_data` result), so that the points, the split, the weights of the points and the loss
+are the same for every model; the problem of each model has its own parameters. The balance of the groups
+is made for each model; `balance = :none` fits all of them with the same weight for every group. `kwargs` go to
 [`fit_parameters`](@ref) for all the models, and `options[name]` (a `NamedTuple`) adds to them for
 one model, for example its own `optimizer`. `derivative_free` is a solver without derivatives
 (`NLopt.LN_BOBYQA()` of `OptimizationNLopt`, `NelderMead()`) for the models that cannot carry dual
@@ -255,7 +262,6 @@ function compare_fits(
         sse, n = pooled(:train)
         k = nfree(problem.space)
         nll = n == 0 || sse == 0 ? NaN : n * log(sse / n)
-        nan_if_none(x) = x === nothing ? NaN : x
         push!(
             summary,
             (;
@@ -264,9 +270,9 @@ function compare_fits(
                 retcode = r.retcode,
                 at_bound = count(b -> b.status !== :inside, bound_report(r)),
                 seconds = seconds[i],
-                loss_train = nan_if_none(r.losses.train),
-                loss_validation = nan_if_none(r.losses.validation),
-                loss_test = nan_if_none(r.losses.test),
+                loss_train = plain_loss(r, problem, :train),
+                loss_validation = plain_loss(r, problem, :validation),
+                loss_test = plain_loss(r, problem, :test),
                 rms_train = root_mean_square(sse, n),
                 rms_validation = root_mean_square(pooled(:validation)...),
                 rms_test = root_mean_square(pooled(:test)...),

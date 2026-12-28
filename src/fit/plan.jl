@@ -799,7 +799,7 @@ Fit a model with everything chosen by the package: the plan of [`fit_plan`](@ref
 that it takes go to it), run by [`fit_parameters`](@ref) with the solver of the plan. `log` is
 what the fit reports while it runs ([`FitLog`](@ref): a line for each stage of the solver and a
 bar of its iterations; `:verbose`, `:quiet`, or a `FitLog` that also writes a file), apart from
-the log of the database. Other keywords (`maxiters`, `balance = :auto`, `initial`, ...) go to
+the log of the database. Other keywords (`maxiters`, `balance = :none`, `initial`, ...) go to
 [`fit_parameters`](@ref).
 
 ```julia

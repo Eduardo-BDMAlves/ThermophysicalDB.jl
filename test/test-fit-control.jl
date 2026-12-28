@@ -95,7 +95,7 @@ end
     space = ParameterSpace(a = 900.0, b = 0.3, c = 1.1)
     # the residuals of the system above are those of a sum of squares
     prob = FitProblem(data, ExactBuild(), space; loss = SquaredLoss())
-    fit = fit_parameters(prob; backend = :least_squares)
+    fit = fit_parameters(prob; backend = :least_squares, balance = :none)
     h = fit.history
     @test fit.retcode === :Success
     @test fit.parameters.a ≈ 1000.0 rtol = 0.05
@@ -112,7 +112,7 @@ end
     # the same options as the other backend
     best = fit_parameters(prob; backend = :least_squares, keep_best = :validation)
     @test best.θ ≈ best.history.parameters[argmin(best.history.validation)]
-    one = fit_parameters(prob; backend = :least_squares, maxiters = 1)
+    one = fit_parameters(prob; backend = :least_squares, maxiters = 1, balance = :none)
     @test one.retcode === :MaxIters && length(one.history) == 2
     ended = fit_parameters(
         prob;

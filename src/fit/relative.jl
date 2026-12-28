@@ -1,6 +1,6 @@
 # ---- data relative to the pure solvent --------------------------------------------------------------
 # Many densities and speeds of sound of the archive are the difference between the solution and the pure solvent, and an
-# apparent heat capacity is what the solute adds to the heat capacity of the solvent. A fit compares the solution: the
+# apparent heat capacity or volume is what the solute adds to that of the solvent. A fit compares the solution: the
 # value of the pure solvent, calculated by the model at the start of the fit, is added to the measured one.
 
 # The property of the solution that each one of the archive gives together with the pure solvent.
@@ -8,8 +8,10 @@ const RELATIVE_PROPERTIES = Dict(
     "Mass density [difference from reference state]" => "Mass density",
     "Speed of sound [difference from reference state]" => "Speed of sound",
     "Apparent molar heat capacity" => "Molar heat capacity at constant pressure",
+    "Apparent molar volume" => "Molar volume",
 )
-const APPARENT_HEAT_CAPACITY = "Apparent molar heat capacity"
+# those of the solute, per mole of it; the others are differences to the solvent
+const APPARENT_PROPERTIES = ("Apparent molar heat capacity", "Apparent molar volume")
 const PURE_SOLVENT = "Pure solvent at the same temperature and pressure"
 
 is_relative(property::AbstractString) = haskey(RELATIVE_PROPERTIES, property)
@@ -50,7 +52,7 @@ function place_relative!(fitted, amounts, d::PlotData, model, keys_, values_)
         given = solutes_of_point(t, i, keys_)
         z = solvent_of_solution(x, given)
         reference = :reference_state in keys(t) ? t.reference_state[i] : ""
-        apparent = property[i] == APPARENT_HEAT_CAPACITY
+        apparent = property[i] in APPARENT_PROPERTIES
         known = z !== nothing && isfinite(p[i]) && isfinite(T[i])
         pure = if known && (apparent || reference == PURE_SOLVENT)
             get!(solvents, (fitted[i], phase[i], p[i], T[i], z)) do

@@ -69,7 +69,9 @@ one of a mole fraction in a phase; `""` for the whole system), `property_compoun
 as in `compound1..3`; `""` for the whole system, or when the name matches none of the
 compounds of the system) and `phases` (the phases that
 coexist in the system of the point, as the source lists them, joined by `"; "`, such as
-`"Gas; Crystal"` for the frost point of a gas mixture; `""` when it does not say), `experiment` (a
+`"Gas; Crystal"` for the frost point of a gas mixture; `""` when it does not say), `crystals` (the
+identities of the components, as in `compound1..3`, whose own crystals are among those phases, joined by
+`"; "`; `""` when the source does not say, or for a crystal of several components), `experiment` (a
 number that the points of one experiment of a database share) and `given1`, `given2`, `given3` with
 `given_kind` (the amounts and their scale as the source gives them, also when `composition` converts
 `x1..x3`) and `standard_state` (what an activity or an activity coefficient is relative to, such as
@@ -431,6 +433,7 @@ function mixture_columns(ds::Dataset, rows::AbstractVector{<:Integer})
         property_component,
         property_compound,
         phases,
+        crystals = crystal_column(ds, rows),
         experiment,
         given1 = given[1],
         given2 = given[2],
@@ -440,6 +443,32 @@ function mixture_columns(ds::Dataset, rows::AbstractVector{<:Integer})
         reference_state,
         solvent_columns(ds, rows)...,
     )
+end
+
+# The components whose crystals are among the phases of the system of each point (see `mixture_columns`).
+function crystal_column(ds::Dataset, rows::AbstractVector{<:Integer})
+    cd, m = ds.conditions, ds.measurements
+    out = fill("", length(rows))
+    # the label of a condition with the role `:phase` is the name of the phase
+    crystalline = map(1:length(ds.condition_labels)) do k
+        name = pool_string(ds.condition_labels, k)
+        startswith(name, "Crystal") && !occursin("intercomponent", name)
+    end
+    any(crystalline) || return out
+    of_experiment = Dict{Int32,String}()
+    for i in eachindex(cd.label)
+        CONDITION_ROLES[cd.role[i]] === :phase || continue
+        CONDITION_SCOPES[cd.scope[i]] === :experiment || continue
+        (cd.label[i] == NO_ID || !crystalline[cd.label[i]]) && continue
+        cd.component[i] == NO_ID && continue
+        key = compound_identity(ds.compounds, cd.component[i])
+        known = get(of_experiment, cd.row[i], "")
+        of_experiment[cd.row[i]] = isempty(known) ? key : string(known, "; ", key)
+    end
+    for (q, r) in enumerate(rows)
+        out[q] = get(of_experiment, m.experiment[r], "")
+    end
+    return out
 end
 
 const SOLVENT_LABEL = "Solvent: "

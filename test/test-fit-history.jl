@@ -82,7 +82,12 @@ end
     model = HistoryFixture.build((a = 1000.0, b = 0.5, c = 1.0))
     data = fit_data(points(db), model; split = (0.7, 0.3, 0.0))
     prob = FitProblem(data, HistoryFixture.build, HistoryFixture.space())
-    result = fit_parameters(prob; optimizer = OptimizationOptimJL.LBFGS(), maxiters = 300)
+    result = fit_parameters(
+        prob;
+        optimizer = OptimizationOptimJL.LBFGS(),
+        maxiters = 300,
+        balance = :none,
+    )
     h = result.history
     @test h isa FitHistory && length(h) > 5
     @test h.names == (:a, :b, :c) && length(h.groups) == 3
@@ -103,6 +108,7 @@ end
         optimizer = OptimizationOptimJL.LBFGS(),
         maxiters = 300,
         scale = :none,
+        balance = :none,
     )
     @test plain.losses.train ≈ result.losses.train rtol = 1.0e-3
     @test plain.history.parameters[1] == free_initial(prob.space)
@@ -203,7 +209,12 @@ end
     @test ended.retcode === :Stagnated
     # `maxiters` bounds the whole fit, also inside the box of `Fminbox`, which would otherwise
     # run that many iterations in each of its outer rounds.
-    capped = fit_parameters(prob; optimizer = OptimizationOptimJL.LBFGS(), maxiters = 3)
+    capped = fit_parameters(
+        prob;
+        optimizer = OptimizationOptimJL.LBFGS(),
+        maxiters = 3,
+        balance = :none,
+    )
     @test length(capped.history) <= 4
     @test_throws ArgumentError fit_parameters(
         prob;
@@ -250,7 +261,12 @@ end
     )
     @test_throws ArgumentError fit_parameters(prob; balance = :other)
     # A fit with the balance: the rounds, the weights and the report.
-    plain = fit_parameters(prob; optimizer = OptimizationOptimJL.LBFGS(), maxiters = 300)
+    plain = fit_parameters(
+        prob;
+        optimizer = OptimizationOptimJL.LBFGS(),
+        maxiters = 300,
+        balance = :none,
+    )
     balanced = fit_parameters(
         prob;
         optimizer = OptimizationOptimJL.LBFGS(),
@@ -272,6 +288,28 @@ end
     @test [r.weight for r in group_report(balanced)] ≈ h.weights[end]
     # The density, which is exact and well measured, ends closer to the truth than without the balance.
     @test abs(balanced.parameters.a - 1000.0) <= abs(plain.parameters.a - 1000.0) + 1.0e-9
+    # it is the default, except for a problem that already has its weights
+    usual = fit_parameters(prob; optimizer = OptimizationOptimJL.LBFGS(), maxiters = 300)
+    @test usual.θ == balanced.θ
+    weighted = with_balance(prob, [1.0, 2.0, 1.0])
+    kept = fit_parameters(weighted; optimizer = OptimizationOptimJL.LBFGS(), maxiters = 5)
+    @test kept.problem.balance == [1.0, 2.0, 1.0]
+    # a property that is negative has a scale too, that of its relative deviation
+    negative = FunctionModel("Excess molar volume" => ((p, T) -> -1.0e-6))
+    group = deepcopy(data.groups[1])
+    signed = FitGroup(
+        (
+            name === :property ? "Excess molar volume" :
+            name === :y ? fill(-1.25e-6, length(group)) : getfield(group, name) for
+            name in fieldnames(FitGroup)
+        )...,
+    )
+    alone = FitProblem(
+        FitData([signed], (getfield(data, i) for i = 2:fieldcount(FitData))...),
+        _ -> negative,
+        ParameterSpace(a = 1.0),
+    )
+    @test ThermophysicalDB.group_scales(alone, [1.0]).model[1] ≈ 1.4826 * 0.2
     # A slower balance (damping) moves the weights less in the first round.
     slow = fit_parameters(
         prob;

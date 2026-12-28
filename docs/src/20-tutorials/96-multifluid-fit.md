@@ -123,7 +123,7 @@ function fit_pair(other)
     model = ClapeyronModel(pair)
     data = fit_data(selection(other, vle), model; settings...)
     space = default_parameters(model; pairs = (:beta_T, :gamma_T)).parameters
-    first_stage = fit_pairs(FitProblem(data, model, space; problem_settings...); optimizer = NLopt.LN_BOBYQA())
+    first_stage = fit_pairs(FitProblem(data, model, space; problem_settings...); optimizer = NLopt.LN_BOBYQA(), balance = :none)
     pair = with_fitted_pairs(pair, first_stage)
 
     # 2. the four parameters, to the phase equilibria and the densities
@@ -131,7 +131,7 @@ function fit_pair(other)
     model = ClapeyronModel(pair)   # starts where the first stage ended
     data = fit_data(selection(other, [vle, "Mass density"]), model; settings...)
     space = default_parameters(model).parameters
-    second_stage = fit_pairs(FitProblem(data, model, space; problem_settings...); optimizer = NLopt.LN_BOBYQA(), grid = 4)
+    second_stage = fit_pairs(FitProblem(data, model, space; problem_settings...); optimizer = NLopt.LN_BOBYQA(), grid = 4, balance = :none)
     return (; vle = first_stage.θ, all = second_stage.θ)
 end
 fits = (; (Symbol(replace(other, " " => "_")) => fit_pair(other) for other in others)...)

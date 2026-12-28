@@ -15,7 +15,9 @@
             year = 2001,
             title = "v",
         )
-        e = add_experiment!(r; components = keys)
+        # with their names, which a compound list that is not loaded cannot give
+        components = [(; inchikey, name) for (inchikey, name) in zip(keys, names)]
+        e = add_experiment!(r; components)
         for (property, unit, pressures) in properties, t in temperatures, p in pressures
             x = length(names) == 1 ? () : (0.4, 0.6)
             args = p === nothing ? (t, x...) : (p, t, x...)

@@ -158,16 +158,16 @@ plain_problem = FitProblem(data_plain, literature, parameters; loss = HuberLoss(
 problem = FitProblem(data, literature, parameters; loss = HuberLoss(1.0))
 
 # 1. the points as they are, equal weights: Optimization.jl, L-BFGS, derivatives by forward-mode differentiation
-plain = fit_parameters(plain_problem; optimizer = OptimizationOptimJL.LBFGS(), maxiters = 100)
+plain = fit_parameters(plain_problem; optimizer = OptimizationOptimJL.LBFGS(), maxiters = 100, balance = :none)
 
 # 2. the robust data, the same solver
-by_ad = fit_parameters(problem; optimizer = OptimizationOptimJL.LBFGS(), maxiters = 100)
+by_ad = fit_parameters(problem; optimizer = OptimizationOptimJL.LBFGS(), maxiters = 100, balance = :none)
 
 # 3. the robust data, the estimation of Clapeyron with a solver of your own
 solver(f, x0, lower, upper) = Optim.minimizer(
     Optim.optimize(f, lower, upper, x0, Optim.Fminbox(Optim.LBFGS()), Optim.Options(iterations = 100)),
 )
-by_estimation = fit_parameters(problem; backend = :clapeyron, solver)
+by_estimation = fit_parameters(problem; backend = :clapeyron, solver, balance = :none)
 
 # 4. the robust data again, and now the balance of the properties made by the fit itself: round 0 is
 #    the fit of number 2, and three more rounds reweight the groups from how well each is described

@@ -131,6 +131,25 @@ const SATURATION_PROPERTIES = Dict{String,Tuple{Symbol,Symbol,Any}}(
     "Dew temperature" => (:temperature, :vapour, Clapeyron.dew_temperature),
 )
 
+# The composition of the other phase of those points, by the property of the solved variable.
+const OTHER_PHASE_PROPERTIES = Dict(
+    COMPOSITION_PROPERTIES[1][1] => "Bubble pressure",
+    COMPOSITION_PROPERTIES[2][1] => "Bubble temperature",
+    COMPOSITION_PROPERTIES[3][1] => "Dew pressure",
+    COMPOSITION_PROPERTIES[4][1] => "Dew temperature",
+)
+
+fitted_departure_properties() = sort!(
+    [
+        collect(keys(STATE_PROPERTIES))
+        collect(keys(SATURATION_PROPERTIES))
+        collect(keys(OTHER_PHASE_PROPERTIES))
+        collect(keys(THREE_PHASE_PROPERTIES))
+        FLASH_PROPERTY
+        TIE_LINE_PROPERTY
+    ],
+)
+
 # The methods of the saturation solvers, tried in turn as `saturation` tries them: from the measured
 # value of the point, from the default start, and the fugacity method.
 function saturation_methods(variable::Symbol, known::Symbol, guess::Real)
@@ -172,7 +191,9 @@ end
 struct DepartureGroup
     group::Int
     property::String
-    kind::Symbol                 # :state or :saturation
+    # :state, :saturation, :other_phase (the composition that a saturation point does not give), :flash (of a
+    # binary at T and p), :tie_line or :three_phases (of a binary)
+    kind::Symbol
     f::Any                       # the function of the volume, or the saturation solver
     guess::Symbol                # the root of the volume (:volume, :mass_density, ...), :excess
     variable::Symbol             # the solved variable of a saturation point
@@ -182,6 +203,8 @@ struct DepartureGroup
     it::Int                      # composition in the conditions (0 when absent)
     xs::Vector{Int}
     weight::Float64              # the factor of the group in the loss, see `row_weight`
+    ik::Int                      # the position of the component of a mole fraction (0 when absent)
+    liquids::Bool                # the phase of a flash is one of two liquids
 end
 
 struct DeparturePoints
@@ -195,6 +218,44 @@ end
 function departure_group(data::FitData, ig::Int, nc::Int, balance)
     g = data.groups[ig]
     xs = [j for (j, a) in enumerate(g.args) if ThermophysicalDB.is_composition_arg(a)]
+    b = isempty(balance) ? 1.0 : Float64(balance[ig])
+    if g.property in (FLASH_PROPERTY, TIE_LINE_PROPERTY)
+        return DepartureGroup(
+            ig,
+            g.property,
+            g.property == FLASH_PROPERTY ? :flash : :tie_line,
+            nothing,
+            :none,
+            :none,
+            :none,
+            something(clapeyron_phase(g.phase), :none),
+            findfirst(==(:pressure), g.args),
+            findfirst(==(:temperature), g.args),
+            xs,
+            b * g.scale,
+            findfirst(==(:component), g.args),
+            composition_phase(g.phase) === ONE_OF_TWO_LIQUIDS,
+        )
+    end
+    if haskey(THREE_PHASE_PROPERTIES, g.property)
+        solve = THREE_PHASE_PROPERTIES[g.property].solve
+        return DepartureGroup(
+            ig,
+            g.property,
+            :three_phases,
+            solve,
+            :none,
+            solves_pressure(solve) ? :pressure : :temperature,
+            :none,
+            something(composition_phase(g.phase), :none),
+            something(findfirst(==(:pressure), g.args), 0),
+            something(findfirst(==(:temperature), g.args), 0),
+            xs,
+            b * g.scale,
+            something(findfirst(==(:component), g.args), 0),
+            false,
+        )
+    end
     length(xs) == nc || throw(
         ArgumentError(
             "the group $(repr(g.property)) has $(length(xs)) mole fractions and the model $nc components: make the data with `fit_data` for `ClapeyronModel(spec)`",
@@ -204,13 +265,13 @@ function departure_group(data::FitData, ig::Int, nc::Int, balance)
     it = something(findfirst(==(:temperature), g.args), 0)
     phase = clapeyron_phase(g.phase)
     phase === nothing && (phase = :none)
-    b = isempty(balance) ? 1.0 : Float64(balance[ig])
-    if haskey(SATURATION_PROPERTIES, g.property)
-        variable, known, solve = SATURATION_PROPERTIES[g.property]
+    saturation = get(OTHER_PHASE_PROPERTIES, g.property, g.property)
+    if haskey(SATURATION_PROPERTIES, saturation)
+        variable, known, solve = SATURATION_PROPERTIES[saturation]
         return DepartureGroup(
             ig,
             g.property,
-            :saturation,
+            saturation == g.property ? :saturation : :other_phase,
             solve,
             :none,
             variable,
@@ -220,11 +281,13 @@ function departure_group(data::FitData, ig::Int, nc::Int, balance)
             it,
             xs,
             b * g.scale,
+            something(findfirst(==(:component), g.args), 0),
+            false,
         )
     end
     haskey(STATE_PROPERTIES, g.property) || throw(
         ArgumentError(
-            "`fit_departure` does not fit $(repr(g.property)); it fits $(join(sort!([collect(keys(STATE_PROPERTIES)); collect(keys(SATURATION_PROPERTIES))]), ", "))",
+            "`fit_departure` does not fit $(repr(g.property)); it fits $(join(fitted_departure_properties(), ", "))",
         ),
     )
     (ip > 0 || !isempty(g.density)) && it > 0 || throw(
@@ -246,6 +309,8 @@ function departure_group(data::FitData, ig::Int, nc::Int, balance)
         it,
         xs,
         b * g.scale,
+        0,
+        false,
     )
 end
 
@@ -331,17 +396,27 @@ function point_value!(
     offset::Float64,
 )
     gradient === nothing || fill!(gradient, 0.0)
-    dg.phase === :none && return NaN, false
+    dg.phase === :none && dg.kind !== :tie_line && return NaN, false
+    dg.kind in (:flash, :tie_line) &&
+        return phases_value!(gradient, model, pairs, nθ, dg, g, i)
+    dg.kind === :three_phases &&
+        return three_phases_value!(gradient, model, pairs, nθ, dg, g, i), false
     z = point_composition(g, dg, i)
+    active = active_coefficients(pairs, z)
+    if dg.kind === :state
+        return state_value!(gradient, model, pairs, nθ, active, dg, g, i, z, offset), false
+    end
+    return saturation_value!(gradient, model, pairs, nθ, active, dg, g, i, z)
+end
+
+# The coefficients of the pairs that are present in a mixture of composition `z`.
+function active_coefficients(pairs::Vector{ShiftPair}, z)
     active = Int[]
     for p in pairs
         iszero(z[p.i] * z[p.j]) && continue
         append!(active, (p.offset+1):(p.offset+length(p.d)))
     end
-    if dg.kind === :state
-        return state_value!(gradient, model, pairs, nθ, active, dg, g, i, z, offset), false
-    end
-    return saturation_value!(gradient, model, pairs, nθ, active, dg, g, i, z)
+    return active
 end
 
 function state_value!(gradient, model, pairs, nθ, active, dg, g, i, z, offset)
@@ -397,7 +472,9 @@ end
 
 function saturation_value!(gradient, model, pairs, nθ, active, dg, g, i, z)
     x = g.conditions[dg.variable === :pressure ? dg.it : dg.ip][i]
-    guess = g.y[i]
+    component = dg.kind === :other_phase ? Int(g.conditions[dg.ik][i]) : 0
+    # the measured mole fraction of the other phase is not a start for the pressure or the temperature
+    guess = component == 0 ? g.y[i] : NaN
     sol = saturation_solution(
         dg.f,
         model,
@@ -406,6 +483,7 @@ function saturation_value!(gradient, model, pairs, nθ, active, dg, g, i, z)
         saturation_methods(dg.variable, dg.known, guess),
     )
     if sol === nothing
+        component == 0 || return NaN, false
         # the estimate of the measured state, as the loss of the fit counts the point
         bubble = dg.known === :liquid
         estimate =
@@ -413,7 +491,9 @@ function saturation_value!(gradient, model, pairs, nθ, active, dg, g, i, z)
             measured_temperature(model, x, guess, z, bubble)
         return estimate, isfinite(estimate)
     end
-    value = Float64(sol[1])
+    solved = Float64(sol[1])
+    value = component == 0 ? solved : Float64(component_fraction(sol[4], component))
+    isfinite(value) || return NaN, false
     (gradient === nothing || isempty(active)) && return value, false
     Vk, Vo = dg.known === :liquid ? (sol[2], sol[3]) : (sol[3], sol[2])
     other = collect(Float64, sol[4])
@@ -425,13 +505,162 @@ function saturation_value!(gradient, model, pairs, nθ, active, dg, g, i, z)
         active,
         dg.variable,
         x,
-        value,
+        solved,
         z,
         Vk,
         Vo,
         other,
+        component,
     )
     return value, false
+end
+
+# ---- two phases at a temperature and a pressure ------------------------------------------------
+# The mole fraction of a component in one phase of a flash of a binary or of a tie line, by the flash of Clapeyron
+# as the loss of the fit solves it, and its derivatives from the conditions of equilibrium at that solution.
+function phases_value!(gradient, model, pairs, nθ, dg, g, i)
+    T, p, k = g.conditions[dg.it][i], g.conditions[dg.ip][i], Int(g.conditions[dg.ik][i])
+    nc = length(model)
+    if dg.kind === :flash
+        phase = dg.liquids ? ONE_OF_TWO_LIQUIDS : dg.phase
+        state = flash_state(model, T, p, k, g.y[i], phase)
+        state === nothing && return NaN, false
+        value = flash_fraction(state, k, phase, g.y[i])
+        own, other = value == component_fraction(state[1], k) ? state : reverse(state)
+        # (which phase is a gas: 1 for that of the point, 2 for the other one and 0 for none)
+        gas = dg.liquids ? 0 : dg.phase === :vapour ? 1 : 2
+    else
+        gas = Int(g.conditions[4][i])
+        measured = measured_phases(g.conditions, nc, i)
+        state = tie_line_state(model, T, p, measured..., gas)
+        if state === nothing
+            out, estimated = [NaN], [false]
+            m = ClapeyronModel(model, nothing, model.components, (;))
+            estimate_tie_lines!(out, estimated, m, map(c -> [c[i]], g.conditions))
+            return only(out), only(estimated)
+        end
+        own, other = state
+        value = component_fraction(own, k)
+    end
+    isfinite(value) || return NaN, false
+    gradient === nothing && return Float64(value), false
+    phases_gradient!(gradient, model, pairs, nθ, T, p, own, other, gas, k)
+    return Float64(value), false
+end
+
+# The equations of two phases at `T` and `P`: equal chemical potentials (over RT) of each component that is present and
+# the pressure of both phases. The unknowns are log V of each phase and the moles of each component in the first; the
+# rest of the feed is in the second, so a system of any number of components has as many equations as unknowns.
+function phases_equations(model, u, T, P, feed, present)
+    n1 = zeros(eltype(u), length(feed))
+    for (q, i) in enumerate(present)
+        n1[i] = u[2+q]
+    end
+    n2 = feed .- n1
+    x, y = n1 ./ sum(n1), n2 ./ sum(n2)
+    V1, V2 = exp(u[1]), exp(u[2])
+    μ1 = chemical_potentials(model, V1, T, x)
+    μ2 = chemical_potentials(model, V2, T, y)
+    RT = Clapeyron.Rgas(model) * T
+    p1, p2 = Clapeyron.pressure(model, V1, T, x), Clapeyron.pressure(model, V2, T, y)
+    return [[(μ1[i] - μ2[i]) / RT for i in present]; (p1 - P) / P; (p2 - P) / P]
+end
+
+# Writes in `gradient` the derivatives of the mole fraction of the component `k` in the phase `own`, by the implicit
+# function theorem; they stay at zero when the solution has none.
+function phases_gradient!(gradient, model, pairs, nθ, T, P, own, other, gas, k)
+    own, other = collect(Float64, own), collect(Float64, other)
+    # half of a mole of each phase, the feed of the flash of a tie line
+    n1, feed = own ./ 2, (own .+ other) ./ 2
+    present = findall(>(0), feed)
+    active = active_coefficients(pairs, feed)
+    isempty(active) && return gradient
+    volume_of(w, q) =
+        try
+            Clapeyron.volume(model, P, T, w; phase = gas == q ? :vapour : :liquid)
+        catch err
+            numerical_failure(err) ? NaN : rethrow()
+        end
+    V1, V2 = volume_of(own, 1), volume_of(other, 2)
+    (isfinite(V1) && isfinite(V2) && V1 > 0 && V2 > 0) || return gradient
+    u0 = [log(V1); log(V2); n1[present]]
+    du = solution_slopes(model, pairs, nθ, active, u0) do m, u
+        phases_equations(m, u, T, P, feed, present)
+    end
+    du === nothing && return gradient
+    row = findfirst(==(k), present)
+    row === nothing && return gradient
+    total = sum(n1)
+    @inbounds for (c, q) in enumerate(active)
+        moved = sum(@view du[3:end, c])
+        gradient[q] = (du[2+row, c] - own[k] * moved) / total
+    end
+    return gradient
+end
+
+# The derivatives of the solution `u0` of `equations(model, u) = 0` in the `active` coefficients, one column for each,
+# by the implicit function theorem; `nothing` when the solution has none.
+function solution_slopes(equations::F, model, pairs, nθ, active, u0) where {F}
+    N = length(active)
+    w = DepartureShift(model, pairs, seeded_step(nθ, active, Val(N)))
+    du = try
+        J = FD.jacobian(u -> equations(model, u), u0)
+        Fθ = equations(w, u0)
+        B = [FD.partials(Fθ[r])[c] for r in eachindex(Fθ), c = 1:N]
+        all(isfinite, J) && all(isfinite, B) ? -(J \ B) : nothing
+    catch err
+        numerical_failure(err) ? nothing : rethrow()
+    end
+    return du === nothing || !all(isfinite, du) ? nothing : du
+end
+
+# The pressure or the temperature of two liquids and a vapor of a binary, or a mole fraction in one of the phases.
+function three_phases_value!(gradient, model, pairs, nθ, dg, g, i)
+    x = g.conditions[dg.variable === :pressure ? dg.it : dg.ip][i]
+    k = dg.ik == 0 ? 0 : Int(g.conditions[dg.ik][i])
+    state = three_phase_state(dg.f, model, x, k == 0 ? g.y[i] : NaN)
+    state === nothing && return NaN
+    value = Float64(k == 0 ? state.value : phase_fraction(state, k, dg.phase, g.y[i]))
+    (gradient === nothing || !isfinite(value)) && return value
+    active = active_coefficients(pairs, (1.0, 1.0))
+    solved = Float64(state.value)
+    fractions = map(w -> Float64(w[1]), state.compositions)
+    # the last unknown is log p or T
+    u0 = [
+        log.(Float64.(state.volumes))...
+        fractions...
+        dg.variable === :pressure ? log(solved) : solved
+    ]
+    du = solution_slopes(model, pairs, nθ, active, u0) do m, u
+        three_phase_equations(m, u, dg.variable, x, dg.variable === :pressure ? solved : x)
+    end
+    du === nothing && return value
+    # the row of the value among the unknowns, and its slope
+    row, slope = 7, dg.variable === :pressure ? solved : 1.0
+    if k > 0
+        phase = findfirst(w -> Float64(w[k]) == value, state.compositions)
+        row, slope = 3 + phase, k == 1 ? 1.0 : -1.0
+    end
+    @inbounds for (c, q) in enumerate(active)
+        gradient[q] = slope * du[row, c]
+    end
+    return value
+end
+
+# Equal chemical potentials (over RT) of both components in the three phases, and the pressure of each phase. The
+# unknowns are log V and the mole fraction of the first component of each phase, and log p or T.
+function three_phase_equations(model, u, variable::Symbol, x, Pscale)
+    T, P = variable === :pressure ? (x, exp(u[7])) : (u[7], x)
+    RT = Clapeyron.Rgas(model) * T
+    w = ntuple(i -> [u[3+i], 1 - u[3+i]], 3)
+    V = ntuple(i -> exp(u[i]), 3)
+    μ = ntuple(i -> chemical_potentials(model, V[i], T, w[i]), 3)
+    p = ntuple(i -> Clapeyron.pressure(model, V[i], T, w[i]), 3)
+    return [
+        (μ[1] .- μ[2]) ./ RT
+        (μ[1] .- μ[3]) ./ RT
+        [(p[i] - P) / Pscale for i = 1:3]
+    ]
 end
 
 # The equations of a bubble or dew point: equal chemical potentials of the two phases (over RT),
@@ -481,30 +710,26 @@ function saturation_gradient!(
     Vk,
     Vo,
     other,
+    component::Int = 0,
 )
     u0 =
         variable === :pressure ? [log(Vk); log(Vo); other] :
         [value; log(Vk); log(Vo); other]
     # the pressure of the point: the solved one, or the given one
     Pscale = variable === :pressure ? value : x
-    J = try
-        FD.jacobian(u -> saturation_equations(model, u, variable, x, Pscale, z), u0)
-    catch err
-        numerical_failure(err) ? nothing : rethrow()
+    du = solution_slopes(model, pairs, nθ, active, u0) do m, u
+        saturation_equations(m, u, variable, x, Pscale, z)
     end
-    (J === nothing || !all(isfinite, J)) && return gradient
-    N = length(active)
-    w = DepartureShift(model, pairs, seeded_step(nθ, active, Val(N)))
-    Fθ = saturation_equations(w, u0, variable, x, Pscale, z)
-    B = [FD.partials(Fθ[r])[c] for r in eachindex(Fθ), c = 1:N]
-    du = try
-        -(J \ B)
-    catch err
-        numerical_failure(err) ? nothing : rethrow()
-    end
-    (du === nothing || !all(isfinite, du)) && return gradient
-    if variable === :pressure
+    du === nothing && return gradient
+    if component > 0
+        # the composition is the last of the unknowns
+        r = length(u0) - length(z) + component
+        @inbounds for (c, k) in enumerate(active)
+            gradient[k] = du[r, c]
+        end
+    elseif variable === :pressure
         T = x
+        w = DepartureShift(model, pairs, seeded_step(nθ, active, Val(length(active))))
         dp = FD.partials(Clapeyron.pressure(w, Vk, T, z))
         dpdV = FD.derivative(v -> Clapeyron.pressure(model, v, T, z), Vk)
         @inbounds for (c, k) in enumerate(active)

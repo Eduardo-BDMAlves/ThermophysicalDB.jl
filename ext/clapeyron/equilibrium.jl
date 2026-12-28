@@ -56,10 +56,19 @@ function component_fraction(w, k)
     return w[j]
 end
 
+# Which of the mole fractions `a` and `b` is closer to the measured one, by the logarithm of x/(1 - x): a model that is far
+# from the data gives 0.0003 and 0.96 for liquids measured at 0.02 and 0.37 (water + 1-butanol), and the plain
+# distance would compare both of them with the first.
+function closest_fraction(a, b, measured)
+    level(x) =
+        (v = clamp(Float64(Clapeyron.primalval(x)), 1e-12, 1 - 1e-12); log(v / (1 - v)))
+    return abs(level(b) - level(measured)) < abs(level(a) - level(measured)) ? b : a
+end
+
 function flash_fraction(state, k, phase, guess = NaN)
     state === nothing && return NaN
     a, b = component_fraction(state[1], k), component_fraction(state[2], k)
-    phase === ONE_OF_TWO_LIQUIDS && return abs(b - guess) < abs(a - guess) ? b : a
+    phase === ONE_OF_TWO_LIQUIDS && return closest_fraction(a, b, guess)
     return phase === :liquid ? a : b
 end
 
@@ -123,6 +132,7 @@ is_composition(f) =
         TieLineComposition,
         PartialPressure,
         BinodalComposition,
+        ThreePhases,
     }
 
 # The mole fraction of a component in a phase (the property "Mole fraction" of the archive) is the

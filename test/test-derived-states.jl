@@ -142,6 +142,26 @@ end
             ],
         )),
     )
+    # an apparent volume is worked out like the apparent heat capacity
+    @test T.supports_relative(m, "Apparent molar volume")
+    volume = [at("Molar volume", x), at("Molar volume", [1.0, 0.0])]
+    phi = map(field -> field[2:2], parent(data.table))
+    phi = merge(
+        phi,
+        (;
+            property = ["Apparent molar volume"],
+            value = [(volume[1] - 0.8 * volume[2]) / 0.2],
+        ),
+    )
+    placed, _, _ = T.place_relative!(
+        ["Molar volume"],
+        [[a] for a in x],
+        T.PlotData(T.PointTable(phi)),
+        m,
+        names,
+        (phi.value, ["m3/mol"], [1.0e-8]),
+    )
+    @test only(placed) ≈ volume[1]
     values_ =
         (data.table.value, ["g/cm3", "J/K/mol", "g/cm3", "g/cm3", "g/cm3"], fill(0.1, n))
     fitted = [density, heat, density, density, density]

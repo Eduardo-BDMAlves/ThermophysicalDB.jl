@@ -372,6 +372,12 @@ end
     @test value(two, T.SOLUBILITY, p, t, 1.0, 0.0, 0.0, 2) ≈ solubility rtol = 1e-5
     # Clapeyron has no crystal of this salt
     @test isnan(value(two, T.SOLUBILITY, p, t, 1.0, 0.0, 0.0, 3))
+    # a saturated solution has a ratio of 1, with another salt too, and one with less salt a lower one
+    @test value(m, T.SATURATION, p, t, 1 - solubility, solubility, 2) ≈ 1 rtol = 1e-6
+    @test value(two, T.SATURATION, p, t, 1 - solubility, solubility, 0.0, 2) ≈ 1 rtol = 1e-5
+    @test value(m, T.SATURATION, p, t, 1 - x, x, 2) < 1
+    @test isnan(value(two, T.SATURATION, p, t, 0.9, 0.05, 0.05, 3))
+    @test !T.supports_property(basic, T.SATURATION)
     # the solubility of a salt in steam is not of the solution
     @test T.takes_solubility(m, "Liquid")
     @test !T.takes_solubility(m, "Fluid (supercritical or subcritical phases)")
@@ -383,6 +389,7 @@ end
         "Speed of sound" => (p, t, 1 - x, x),
         "Specific heat capacity at constant pressure" => (p, t, 1 - x, x),
         T.SOLUBILITY => (p, t, 1.0, 0.0, 2),
+        T.SATURATION => (p, t, 1 - x, x, 2),
     )
         f(θ) = begin
             out = Vector{eltype(θ)}(undef, 1)
@@ -402,6 +409,120 @@ end
             @test exact[k] ≈ (f(x0 + step) - f(x0 - step)) / 2h rtol = 1e-3 atol = 1e-8
         end
     end
+end
+
+@testitem "The crystals of a solution of two salts as data of a fit" tags = [:clapeyron] setup =
+    [SaltData] begin
+    names = ["water", "sodium chloride", "potassium chloride"]
+    m = electrolyte(
+        ePCSAFT,
+        names;
+        solid = SolidKs,
+        solid_userlocations = (;
+            # from the solubility products in molality, 38 and 7.9, in the scale of the mole fraction
+            Gform = [10900.0, 14800.0],
+            Hform = [3900.0, 17200.0],
+            Tref = [298.15, 298.15],
+        ),
+    )
+    water, sodium, potassium = keys_ = m.system.keys
+    # a table without a database takes the molar masses of the model
+    @test T.component_masses(m) ≈ [18.015, 58.443, 74.551] rtol = 1e-3
+    halite, sylvite, both = sodium, potassium, "$sodium; $potassium"
+    # `value` is the amount of `solute`, and `given` (the solution) or `solvent` (without the solute) that of the other
+    row(
+        solute,
+        value,
+        crystals;
+        experiment = 1,
+        given = NaN,
+        solvent = NaN,
+        scale = "Molality",
+        kind = "Molality, mol/kg",
+        phases = "Liquid; Crystal",
+    ) = (; solute, value, crystals, experiment, given, solvent, scale, kind, phases)
+    rows = [
+        # the measured salt has the crystal, and then the other one
+        row(potassium, 1.5, sylvite; given = 4.0),
+        row(potassium, 1.5, halite; given = 5.5, experiment = 2),
+        row(potassium, 1.5, sylvite; solvent = 4.0, experiment = 3),
+        # both amounts are measured: two crystals are two conditions, and one crystal is one
+        row(sodium, 5.0, both; experiment = 4, phases = "Liquid; Crystal; Crystal"),
+        row(potassium, 2.2, both; experiment = 4, phases = "Liquid; Crystal; Crystal"),
+        row(sodium, 5.6, halite; experiment = 5),
+        row(potassium, 1.0, halite; experiment = 5),
+        # the crystal is not known, and the other amount is a concentration
+        row(potassium, 1.5, ""; given = 4.0, experiment = 6),
+        row(
+            potassium,
+            1.5,
+            sylvite;
+            solvent = 4.0,
+            experiment = 7,
+            kind = "Amount concentration (molarity), mol/dm3",
+        ),
+    ]
+    n = length(rows)
+    of(f) = map(f, rows)
+    amount(r, key, name) = r.solute != key && key != water ? getfield(r, name) : NaN
+    kind(name) = [isfinite(getfield(r, name)) ? r.kind : "" for r in rows]
+    source = T.PointTable((;
+        source = fill("test", n),
+        doi = fill("10.0/salts", n),
+        year = fill(2026, n),
+        components = fill(join(names, " + "), n),
+        xkind = fill("", n),
+        property = of(r -> r.scale),
+        method = fill("", n),
+        phase = fill("Liquid", n),
+        temperature = fill(298.15, n),
+        pressure = fill(101.325, n),
+        x1 = fill(NaN, n),
+        x2 = fill(NaN, n),
+        x3 = fill(NaN, n),
+        value = of(r -> r.value),
+        unit = fill("mol/kg", n),
+        unc = fill(NaN, n),
+        unc_k = fill(NaN, n),
+        unc_level = fill(NaN, n),
+        unc_k2 = fill(NaN, n),
+        compound1 = fill(water, n),
+        compound2 = fill(sodium, n),
+        compound3 = fill(potassium, n),
+        xphase1 = fill("", n),
+        xphase2 = fill("", n),
+        xphase3 = fill("", n),
+        property_component = of(r -> r.solute),
+        property_compound = of(r -> r.solute),
+        phases = of(r -> r.phases),
+        crystals = of(r -> r.crystals),
+        experiment = of(r -> r.experiment),
+        given1 = fill(NaN, n),
+        given2 = of(r -> amount(r, sodium, :given)),
+        given3 = of(r -> amount(r, potassium, :given)),
+        given_kind = kind(:given),
+        solvent1 = fill(NaN, n),
+        solvent2 = of(r -> amount(r, sodium, :solvent)),
+        solvent3 = of(r -> amount(r, potassium, :solvent)),
+        solvent_kind = kind(:solvent),
+    ))
+    data = @test_logs (:info, r"1 points of solutions of two salts.*crystal") (
+        :info,
+        r"1 points of solutions of two salts.*both amounts",
+    ) match_mode = :any T.fit_data(source, m; split = nothing, component_keys = keys_)
+    g = only(data.groups)
+    @test g.property == T.SATURATION && all(==(1.0), g.y) && length(g) == 6
+    crystal = Int.(last(g.conditions))
+    @test sort(crystal) == [2, 2, 2, 3, 3, 3]
+    molality(k) = 1000 / 18.01528 .* g.conditions[2+k] ./ g.conditions[3]
+    found =
+        Set(zip(round.(molality(2); digits = 2), round.(molality(3); digits = 2), crystal))
+    @test found ==
+          Set([(4.0, 1.5, 3), (5.5, 1.5, 2), (5.0, 2.2, 2), (5.0, 2.2, 3), (5.6, 1.0, 2)])
+    calculated = map(g.conditions...) do conditions...
+        evaluate(m, T.SATURATION, conditions...; phase = "Liquid")
+    end
+    @test all(isfinite, calculated) && all(0.5 .< calculated .< 2)
 end
 
 @testitem "The vapour pressure of two solvents with a salt" tags = [:clapeyron] setup =

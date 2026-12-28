@@ -249,10 +249,10 @@ The weights of the points are normalized to a mean of one in each group, so they
 
 ### Balancing the properties automatically
 
-The multipliers of `group_weights` are a decision of yours. `balance = :auto` adds a second layer that the data decide, by reweighting the groups (a property in a phase) between rounds of the fit:
+The multipliers of `group_weights` are a decision of yours. The balance, `balance = :auto`, is the default of a fit and adds a second layer that the data decide, by reweighting the groups (a property in a phase) between rounds of the fit:
 
 ```julia
-result = fit_parameters(problem; optimizer = OptimizationOptimJL.LBFGS(), balance = :auto)
+result = fit_parameters(problem; optimizer = OptimizationOptimJL.LBFGS())
 balance_report(result)          # the weight and the two parts of the scale of each group, round by round
 group_report(result)            # the final `weight` of each group in the first columns
 ```
@@ -262,6 +262,8 @@ The idea is the one of a fit with uncertainties: a group that is measured with a
 - ``u`` is the **standard uncertainty of the measurements**: the median relative uncertainty of the group over ``k = 2``. It is relative, so the 3 % of a heat capacity and the 0.05 % of a density are on the same footing, whatever the unit and the order of magnitude of the property.
 - ``s`` is **how far the model is from the data**: ``1.4826`` times the median of ``|\ln(\text{calculated}/\text{measured})|``. The median does not care about a few outliers, the logarithm treats ``+20\%`` and ``-20\%`` alike, and the absolute value (not the spread around the median) keeps an offset of the model, which is what a model that is wrong in a property looks like. A group with fewer than 10 points has no ``s`` (a handful of numbers does not estimate it) and is weighted by its measurement uncertainty alone.
 - The groups that you weight with `group_weights` stay on top: the balance multiplies your weight, it does not replace it.
+
+`balance = :none` fits once, with the same weight for every group. A fit with the balance runs four times (the first fit and three rounds), so it takes longer; a fit of one group has nothing to balance and runs once.
 
 The risk of this kind of weighting is a feedback: a property that the model fits well gets more weight and is fitted better still, and a bad first guess could make a group look good or bad for no reason. Four safeguards are built in, and each one is a keyword:
 
@@ -274,7 +276,7 @@ The risk of this kind of weighting is a feedback: a property that the model fits
 
 The balance has a cost: it is the properties that the model fits best that dominate, and a property that the model describes badly counts less, which can hide a deficiency of the model that the plain sum would show. Compare `group_report` with and without it, and look at `balance_report`: a group whose weight falls at every round is one that the model cannot describe.
 
-The rounds are the same code for every fit of the package: `balance = :auto` is also a keyword of [`fit_pairs`](@ref), [`fit_departure`](@ref) and [`fit_helmholtz`](@ref), and goes to every stage of [`fit_multifluid`](@ref) in `fit_options`. `fit_helmholtz` divides each row by the uncertainty ``u`` of its point from the start, so its balance adds only the part of the model: the weight of a property is ``u^2/(u^2+s^2)``, which is 1 where the equation is within the uncertainty of the data (see [`BalanceOptions`](@ref)).
+The rounds are the same code for every fit of the package: the balance is also the default of [`fit_model`](@ref), [`fit_pairs`](@ref), [`fit_departure`](@ref) and every stage of [`fit_multifluid`](@ref) (`fit_options`). [`fit_helmholtz`](@ref) takes it with `balance = :auto` and has `:none` by default. `fit_helmholtz` divides each row by the uncertainty ``u`` of its point from the start, so its balance adds only the part of the model: the weight of a property is ``u^2/(u^2+s^2)``, which is 1 where the equation is within the uncertainty of the data (see [`BalanceOptions`](@ref)).
 
 ### Following a fit: the history, the scale of the parameters and the search
 
@@ -392,8 +394,9 @@ Four things to know:
 - A mole fraction that the experiment fixed, and the one that is missing to 1, are not points of the archive and
   have no deviation of their own.
 - A model of activity coefficients alone (`NRTL`, `UNIQUAC`) has no gas: it uses the tie lines of two liquids.
-- Measurements with three phases, with an incomplete phase or with repeated values are left out, and `tie_lines`
-  shows how many. A fit also leaves out those without a reported temperature or pressure.
+- A measurement of three phases has one row for each pair of them, the sides of its triangle in the diagram. A fit
+  compares each fraction once: those of two liquids with each other, and those of the gas with the first liquid.
+- Measurements without two complete phases or with repeated values are left out, and `tie_lines` shows how many. A fit also leaves out those without a reported temperature or pressure.
 
 ### [Activity coefficients](@id activity_fit)
 
@@ -461,7 +464,8 @@ These points of the archive also enter a fit, with nothing to choose:
 - **Compositions in mass fractions.** They become mole fractions when the whole composition of the phase is known, since one mass fraction of a ternary is not enough. The molar masses are those of the compound database, or of the model. `tie_lines` puts these measurements together too.
 - **Heat capacity at saturation pressure** of a pure liquid, along its saturation line: ``C_\sigma = C_p - T (\partial V / \partial T)_p \, \mathrm{d}p/\mathrm{d}T`` [RowlinsonSwinton1982](@cite). The crystals and the mixtures stay out.
 - **Binodal curves of three components.** Their source gives the liquid that begins to separate and not the second one, so they are not tie lines. The model gives the mole fraction of the measured component on its own binodal, with the other two in the ratio of the point, as when one component is added to a mixture of the other two until it becomes cloudy. The property is `"Binodal mole fraction"`, the second liquid comes from the flash of Clapeyron, and a point without a pressure takes 101.325 kPa. A model without two liquids near the point has no value, and the point counts as the `penalty`. Where the measured component is scarce, the curve can run almost parallel to the direction of the comparison, and a small error of the model gives a large relative deviation: give the group a lower weight, or leave those points out of the view. The solutions of an [`ElectrolyteModel`](@ref) do not have them.
-- **Differences to the pure solvent**, of the density and the speed of sound, and **apparent molar heat capacities** ``C_\phi``. The fit compares the solution: ``\rho = \Delta\rho + \rho_1`` and ``C_p = x_2 C_\phi + (1 - x_2) C_{p,1}``. The value of the solvent (1) is that of the model at the start of the fit, so an error of the equation for the pure solvent does not count, and it does not change with the parameters. The solutes are the components whose amount the source gives. A difference to another reference, such as the pure components in the same proportion, stays out with a message.
+- **Two liquids and a vapor of a binary.** Three phases of two components have one degree of freedom, so the temperature alone gives the pressure and the three compositions, and the pressure gives the temperature. The properties are `"Three-phase pressure"`, `"Three-phase temperature"` and `"Three-phase mole fraction at temperature"` (or `at pressure`), from `VLLE_pressure` and `VLLE_temperature` of Clapeyron. A liquid is compared with the closer one of the model, because their numbers in the archive have no order. A model of activity coefficients with a gas takes the bubble point of its two liquids, and only at a given temperature.
+- **Differences to the pure solvent**, of the density and the speed of sound, and **apparent molar heat capacities** ``C_\phi`` and **volumes** ``V_\phi``. The fit compares the solution: ``\rho = \Delta\rho + \rho_1``, ``C_p = x_2 C_\phi + (1 - x_2) C_{p,1}`` and ``v = x_2 V_\phi + (1 - x_2) v_1``. The value of the solvent (1) is that of the model at the start of the fit, so an error of the equation for the pure solvent does not count, and it does not change with the parameters. The solutes are the components whose amount the source gives. A difference to another reference, such as the pure components in the same proportion, stays out with a message.
 
 A fit does not need every kind of data. It uses those that the source has: a vapor alone, a liquid alone or one property.
 
@@ -539,7 +543,8 @@ The crystal of a salt has two parameters, `Gform_potassium_chloride` and `Hform_
 - `hydrates = ("calcium chloride" => 6,)` is for a salt that crystallizes with water. The data do not always say which crystal was in equilibrium, and one salt can have several in different ranges of temperature: `temperature = (lowest, highest)` keeps the range of one of them.
 - The archive can have a source of another regime. For sodium chloride, the sources up to 373 K agree within about 1 %, and one gives solubilities thirty times lower near 580 K. `temperature = (270, 380)` keeps the first ones.
 - `CompositeModel(result.model)` is the fitted equation with its crystals, for `sle_solubility` and the other functions of Clapeyron.
-- The solubility of a salt in a solution of another salt stays out, and so do the temperatures at which a solution starts to freeze.
+- **Two salts in water** are compared by the condition of equilibrium itself, with the property `"Saturation ratio of a crystal"`: ``S = (\mathrm{IAP}/K_s)^{1/\nu}``, where IAP is the product of the activities of the ions of the crystal (and of the water of a hydrate) at the measured composition, ``K_s`` its solubility product and ``\nu`` the number of its ions. A saturated solution has ``S = 1``, whatever the number of salts, so this is the measured value of every point, and the root keeps the deviation in the scale of a mean activity. The crystal is the one that the source states, which may not be that of the salt whose amount was measured (`crystals` in `table(...; mixture = true)`). A point stays out when its crystal is a compound of several components or is not known, or when an amount is a concentration, which needs the density.
+- The temperatures at which a solution starts to freeze stay out.
 
 ### [A deviation for each property](@id property_deviations)
 
@@ -557,10 +562,10 @@ fit_model(db, NRTL, names; puremodel = PR,
     loss = HuberLoss(0.5))
 ```
 
-`loss = SquaredLoss(), deviation = DeviationSpec(:relative)` is plain least squares of the relative deviations.
+`loss = SquaredLoss(), deviation = DeviationSpec(:relative), balance = :none` is plain least squares of the relative deviations.
 
 - An excess property crosses zero, where a relative deviation has no bound. `:absolute` avoids it, but it is in the SI unit
-  of the property and not in percent, so give the group a weight in `group_weights` or use `balance = :auto`.
+  of the property and not in percent, so give the group a weight in `group_weights`.
 - With a deviation that is not `:absolute`, the `delta` of `HuberLoss` is in percent for every property.
 - [`fit_report`](@ref) names the deviation of each property. A group with an `:absolute` deviation next to others in percent
   stays out of the pooled RMS, AIC and BIC.
@@ -652,14 +657,18 @@ exponents of the generalized departure function of GERG-2008 (`:gerg2008_general
 is fitted to the data by [`fit_departure`](@ref), after the reducing functions. The energy is linear
 in the coefficients, so the fit is a Levenberg-Marquardt search with the exact Jacobian: the
 derivative of each property at the solved state, by the implicit function theorem (the volume at the
-measured pressure, the bubble and dew points from the equal chemical potentials and pressures of the
-two phases), with no finite differences and no new solve for each coefficient. It is the backend
+measured pressure, and the bubble and dew points, the compositions of two phases, the tie lines and the
+states of three phases from the equal chemical potentials and pressures of the phases), with no finite differences and no new solve for each coefficient. It is the backend
 `:least_squares` of [`fit_parameters`](@ref) on the problem of [`departure_problem`](@ref), so it takes the
 options of the other fits (`balance = :auto`, `keep_best`, `patience`, `stagnation`, `restarts`), and
 `group_report`, `balance_report` and `plot_history` take its result. For propane +
 methane of EOS-CG-2021 with propane added (the pair of the tutorial, after its reducing functions
 are fitted), the fit of the ten coefficients to 351 training points takes 20 s and lowers the loss
 from 3.44 to 0.156; the mean deviation of the dew points goes from 4.5 % to 0.28 %.
+
+The compositions of the phases enter when the data have them. [`fit_multifluid`](@ref) takes the vapor pressures and
+the densities by default, and `properties = ["Vapor or sublimation pressure", "Mass density", "Mole fraction"]` adds
+the compositions.
 
 [`fit_multifluid`](@ref) builds a whole model from the data of a database: each pair with enough
 points is fitted alone (its reducing functions if the base model has none for it, or with

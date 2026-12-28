@@ -313,7 +313,7 @@ field here (the `optimizer`, `ad`, `fallback`, `callback`, `initial`) goes in `b
 """
 Base.@kwdef struct ParametersOptions <: AbstractFitOptions
     backend::Symbol = :optimization
-    balance::Symbol = :none
+    balance::Symbol = :auto
     balance_ratio::Union{Symbol,Float64} = :auto
     balance_rounds::Int = 3
     balance_damping::Float64 = 0.5
@@ -715,8 +715,8 @@ end
 """
     BalanceOptions(; balance, balance_ratio, balance_rounds, balance_damping)
 
-The balance of the properties in [`fit_helmholtz`](@ref), with the names, the defaults and the rounds of
-[`fit_parameters`](@ref): `balance = :auto` fits, weighs each property (and phase) by how well the equation
+The balance of the properties in [`fit_helmholtz`](@ref) (`:none` by default), with the names and the rounds
+of [`fit_parameters`](@ref): `balance = :auto` fits, weighs each property (and phase) by how well the equation
 describes it, and fits again from there. A row is already divided by the uncertainty `u` of its point, so the
 balance adds only the part of the model: the weight of a group is `u² / (u² + s²)`, with `s` the robust
 deviation of the equation from the group, which turns `1 / u²` into the `1 / (u² + s²)` of the other fits. It is

@@ -356,6 +356,7 @@ the liquid:
 | `"Bubble pressure"` | the vapor pressure of the solution; the ions stay in the liquid |
 | `"Speed of sound"`, `"Molar heat capacity at constant pressure"`, `"Specific heat capacity at constant pressure"` | they need an ideal gas term, see below |
 | `"Solubility of a crystal (mole fraction)"` | of each salt, with `solid`, in water or a solvent with water |
+| `"Saturation ratio of a crystal"` | of each salt, with `solid`: `(IAP / Ks)^(1/ν)` of the solution, 1 when it is saturated |
 
 `molar_mass = :pubchem` takes the molar masses of the solvents and of the ions from the compound
 database, and `:clapeyron` keeps those of the files of Clapeyron. `kwargs` go to the constructor of
@@ -418,6 +419,9 @@ function takes_composition(m::ElectrolyteModel, x)
     n = length(m.system.solvents)
     return any(>(0), @view x[1:n]) && any(>(0), @view x[(n+1):end])
 end
+
+saturated_salts(m::ElectrolyteModel) =
+    m.crystals === nothing ? (1:0) : (length(m.system.solvents)+1):length(m.system.keys)
 
 # the solubility of a salt in steam is not of a solution of ions
 takes_solubility(::ElectrolyteModel, phase) = startswith(phase, "Liquid")

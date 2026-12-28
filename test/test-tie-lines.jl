@@ -130,9 +130,9 @@ end
     # two values for one mole fraction
     again = merge(good[3], (; value = 0.16))
     @test left(database([liquids([good; again])])).repeated == 1
-    # three phases
+    # a gas without its composition: the two liquids are a tie line
     gas = (; phases = (LIQUIDS..., "Gas"), of = (LIQUIDS[1], "", ""), points = good)
-    @test left(database([gas])).three_phases == 1
+    @test length(tie_lines(database([gas]))) == 1
     # mole fractions that add up to more than one
     @test left(database([liquids([good[1:2]; merge(good[3], (; value = 0.99))])])).incomplete ==
           1
@@ -140,6 +140,162 @@ end
     solid = (; phases = ("Liquid", "Crystal"), of = ("Liquid", "", ""), points = good)
     none = tie_lines(database([solid]))
     @test isempty(none) && all(iszero, getfield(none, :left_out))
+end
+
+@testitem "The three phases of a ternary are tie lines two at a time" tags = [:clapeyron] setup =
+    [TieLineData] begin
+    using Clapeyron: NRTL, PR
+    using .TieLineData: database, three_points, KEYS, LIQUIDS
+    const T = ThermophysicalDB
+    a, b, y = (0.9, 0.08, 0.02), (0.05, 0.15, 0.8), (0.3, 0.2, 0.5)
+    state(t) = (; T = t, p = NaN, x = (a[1], NaN, NaN))
+    points_(t) = [
+        map(q -> merge(q, (; p = NaN)), three_points(t, NaN, a, b))
+        [(; phase = "Gas", component = k, value = y[k], state(t)...) for k = 1:2]
+        (;
+            phase = LIQUIDS[1],
+            component = 1,
+            value = 60.0 + t / 10,
+            property = "Vapor or sublimation pressure",
+            unit = "kPa",
+            state(t)...,
+        )
+    ]
+    experiment = (;
+        # the archive writes the phases in any order
+        phases = ("Gas", reverse(LIQUIDS)...),
+        of = (LIQUIDS[1], "", ""),
+        points = [points_(300.0); points_(310.0)],
+    )
+    db = database([experiment])
+    lines = tie_lines(db)
+    @test length(lines) == 6 && all(iszero, getfield(lines, :left_out))
+    @test collect(zip(lines.phase1, lines.phase2))[1:3] ==
+          [LIQUIDS, (LIQUIDS[1], "Gas"), (LIQUIDS[2], "Gas")]
+    @test lines.pressure[1:3] == fill(90.0, 3) && lines.temperature[4:6] == fill(310.0, 3)
+    @test (lines.x1[3], lines.x2[3], lines.x3[3]) == b
+    @test (lines.y1[3], lines.y2[3], lines.y3[3]) == y
+    @test lines.npoints[1:3] == [4, 4, 5]
+    # a point of two rows is one point of the selection
+    @test length(points(lines)) == length(points(db)) == 12
+
+    # each fraction is compared once: the liquids with each other and the gas with the first one
+    names = ["water", "ethanol", "hexane"]
+    m = ClapeyronModel(PR, names; molar_mass = :clapeyron)
+    data = fit_data(points(db), m; split = nothing, component_keys = KEYS)
+    groups = filter(g -> g.property == T.tie_line_property(m), data.groups)
+    condition(k) = reduce(vcat, (g.conditions[k] for g in groups))
+    @test sum(length, groups) == 10
+    gas = Int.(condition(4))
+    @test sort(gas) == [fill(0, 6); fill(1, 4)]
+    own1, other1 = condition(5), condition(8)
+    @test all(own1[gas .== 1] .== y[1]) && all(other1[gas .== 1] .== a[1])
+    # the fractions of one state stay together when the data are split
+    d = T.plotdata(points(db); table_options = (; mixture = true))
+    ties = T.fitted_tie_lines(d, m, KEYS)
+    @test sort(unique(ties.link)) == [0, 1, 2] && length(unique(ties.number)) == 5
+
+    # a model of activity coefficients alone has the two liquids and no gas
+    m = ClapeyronModel(NRTL, names; molar_mass = :clapeyron)
+    liquids = T.fitted_tie_lines(d, m, KEYS)
+    @test count(>(0), liquids.number) == 6
+end
+
+@testitem "Two liquids and a vapor of a binary" tags = [:clapeyron] setup = [TieLineData] begin
+    using Clapeyron
+    using ThermophysicalDB: ForwardDiff
+    using .TieLineData: database, KEYS, LIQUIDS
+    const T = ThermophysicalDB
+    E = Base.get_extension(T, :ThermophysicalDBClapeyronExt)
+    names = ["carbon dioxide", "decane"]
+    m = ClapeyronModel(PR, names; molar_mass = :clapeyron)
+    t = 240.0
+    p = evaluate(m, E.THREE_PHASE_PRESSURE, t)
+    at_t, at_p = E.THREE_PHASE_FRACTIONS
+    # the closest liquid to each value, and the vapor
+    fraction(property, x, phase, guess; component = 1) = begin
+        out = [NaN]
+        T.evaluate_near!(out, m, property, ([x], [component]), [guess]; phase)
+        only(out)
+    end
+    rich, poor = fraction(at_t, t, LIQUIDS[1], 0.99), fraction(at_t, t, LIQUIDS[1], 0.4)
+    vapor = fraction(at_t, t, "Gas", 0.5)
+    @test poor < 0.6 && 0.99 < rich < vapor <= 1
+    @test fraction(at_t, t, LIQUIDS[2], 0.0; component = 2) ≈ 1 - rich
+    # a model far from the data still gives each measured liquid its own
+    @test E.closest_fraction(0.0003, 0.96, 0.02) == 0.0003
+    @test E.closest_fraction(0.0003, 0.96, 0.37) == 0.96
+    # the three phases have the same fugacities, by the equation alone
+    f = map(((poor, :liquid), (rich, :liquid), (vapor, :vapour))) do (x, phase)
+        z = [x, 1 - x]
+        z .* Clapeyron.fugacity_coefficient(m.model, p, t, z; phase)
+    end
+    @test f[1] ≈ f[2] rtol = 1e-6
+    @test f[1] ≈ f[3] rtol = 1e-6
+    # the temperature is the inverse of the pressure, from its own start and from a measured value
+    @test evaluate(m, E.THREE_PHASE_TEMPERATURE, p) ≈ t rtol = 1e-6
+    out = [NaN]
+    T.evaluate_near!(out, m, E.THREE_PHASE_PRESSURE, ([t],), [1.4p])
+    @test only(out) ≈ p rtol = 1e-7
+    @test fraction(at_p, p, LIQUIDS[1], 0.4) ≈ poor rtol = 1e-5
+    # no three phases above the critical temperature of carbon dioxide
+    @test isnan(evaluate(m, E.THREE_PHASE_PRESSURE, 500.0))
+
+    # the points of the archive: the pressure and the fractions at a temperature
+    pair = ["CURLTUGMZLYLDI-UHFFFAOYSA-N", "DIOQZVSQGTUSAI-UHFFFAOYSA-N"]
+    none = (NaN, NaN)
+    point(phase, value; kwargs...) =
+        (; phase, component = 1, value, T = t, p = NaN, x = none, kwargs...)
+    three = (;
+        keys = pair,
+        phases = ("Gas", LIQUIDS...),
+        of = ("", ""),
+        points = [
+            point(LIQUIDS[1], 0.99),
+            point(LIQUIDS[2], 0.45),
+            point("Gas", 0.999),
+            point("Gas", 1200.0; property = "Vapor or sublimation pressure", unit = "kPa"),
+        ],
+    )
+    data = fit_data(points(database([three])), m; split = nothing, component_keys = pair)
+    found = Dict((g.property, g.phase) => only(g.y) for g in data.groups)
+    @test found[(E.THREE_PHASE_PRESSURE, "Gas")] == 1.2e6
+    @test found[(at_t, LIQUIDS[2])] == 0.45 && found[(at_t, "Gas")] == 0.999
+    @test length(found) == 4
+
+    # the derivatives in the pair, by the implicit function theorem
+    alcohol = ClapeyronModel(PCSAFT, ["water", "1-butanol"]; molar_mass = :clapeyron)
+    k0 = 0.01
+    recipe = FitProblem(data, alcohol, (k12 = (k0, -0.5, 0.5),)).build
+    build(k) = recipe((; k12 = k)).model
+    p0 = E.three_phase_state(VLLE_pressure, build(k0), 350.0, NaN).value
+    for (solve, x, pick) in (
+        (VLLE_pressure, 350.0, s -> log(s.value)),
+        (VLLE_pressure, 350.0, s -> s.compositions[2][1]),
+        (VLLE_temperature, p0, s -> s.value),
+    )
+        value(k) = pick(E.three_phase_state(solve, build(k), x, NaN))
+        slope = (value(k0 + 1e-4) - value(k0 - 1e-4)) / 2e-4
+        @test ForwardDiff.derivative(value, k0) ≈ slope rtol = 1e-3
+    end
+
+    # a model of activity coefficients: the two liquids and their bubble point, at a temperature
+    parameters = (; a = zeros(2, 2), b = [0.0 1300.0; 400.0 0.0], c = [0.0 0.3; 0.3 0.0])
+    m2 = ClapeyronModel(
+        NRTL,
+        ["water", "1-butanol"];
+        puremodel = PR,
+        userlocations = (; parameters..., Mw = [18.015, 74.12]),
+        molar_mass = :clapeyron,
+    )
+    state = E.three_phase_state(VLLE_pressure, m2.model, 350.0, NaN)
+    a, b, y = state.compositions
+    γ(x) = Clapeyron.activity_coefficient(m2.model, state.value, 350.0, x)
+    @test a .* γ(a) ≈ b .* γ(b) rtol = 1e-6
+    @test state.value ≈ first(bubble_pressure(m2.model, 350.0, b)) rtol = 1e-4
+    vle = "Vapor or sublimation pressure"
+    @test T.three_phase_property(m2, vle, true, false) == E.THREE_PHASE_PRESSURE
+    @test T.three_phase_property(m2, vle, false, true) === nothing
 end
 
 @testitem "tie_lines takes the temperature from another experiment of the article" setup =

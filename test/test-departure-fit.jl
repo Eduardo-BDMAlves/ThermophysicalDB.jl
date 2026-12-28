@@ -251,6 +251,103 @@ end
     @test_throws "not two different components" fit_departure(data, start; pairs = [(1, 1)])
 end
 
+@testitem "fit_departure: the compositions of two phases and the tie lines" tags =
+    [:clapeyron] setup = [DepartureData] begin
+    const T = ThermophysicalDB
+    E = Base.get_extension(T, :ThermophysicalDBClapeyronExt)
+    names = ["carbon dioxide", "methane", "nitrogen"]
+    spec(components) = E.with_departures(
+        MultifluidSpec(components; base = :GERG2008),
+        [(i, j) for i in eachindex(components) for j = (i+1):length(components)],
+        T.GERG2008_GENERALIZED_D,
+        T.GERG2008_GENERALIZED_T,
+        repeat(TRUE_N, length(components) == 2 ? 1 : 3),
+        "test",
+    )
+    group(m, property, phase, conditions, y) = FitGroup(
+        property,
+        phase,
+        "1",
+        1.0,
+        T.model_args(m, property),
+        map(c -> [Float64(c)], conditions),
+        [Float64(y)],
+        Int32[1],
+        (1:1, 2:1, 2:1),
+        1.0,
+    )
+    together(groups) =
+        FitData(groups, ["test"], UInt8[], :stratified, true, 0, T.OutlierResult[])
+    binary, ternary = ClapeyronModel(spec(names[1:2])), ClapeyronModel(spec(names))
+    # near the phases of the model: the solution of the flash does not need the exact ones
+    t, p = 230.0, 4.0e6
+    x, y = E.flash_state(binary.model, t, p, 1, 0.7)
+    names2 = first.(E.COMPOSITION_PROPERTIES)
+    two = together([
+        group(binary, E.FLASH_PROPERTY, "Liquid", (t, p, 1), x[1] + 0.01),
+        group(binary, E.FLASH_PROPERTY, "Gas", (t, p, 2), y[2] - 0.01),
+        group(binary, names2[1], "Gas", (t, 1, 0.9, 0.1), 0.5),
+        group(binary, names2[2], "Gas", (p, 2, 0.9, 0.1), 0.5),
+        group(binary, names2[3], "Liquid", (t, 1, 0.5, 0.5), 0.9),
+        group(binary, names2[4], "Liquid", (p, 1, 0.5, 0.5), 0.9),
+    ])
+    liquid, gas =
+        E.tie_line_state(ternary.model, t, p, [0.9, 0.07, 0.03], [0.4, 0.3, 0.3], 2)
+    tie(k, own, other, which) =
+        group(ternary, E.TIE_LINE_PROPERTY, "", (t, p, k, which, own..., other...), own[k])
+    three =
+        together([tie(1, liquid, gas, 2), tie(3, liquid, gas, 2), tie(2, gas, liquid, 1)])
+    # two liquids and a vapor of nitrogen + ethane, which the equation has at 125 K
+    cold = ClapeyronModel(spec(["nitrogen", "ethane"]))
+    state = E.three_phase_state(E.Clapeyron.VLLE_pressure, cold.model, 125.0, NaN)
+    p3, fractions = state.value, map(first, state.compositions)
+    at_t, at_p = E.THREE_PHASE_FRACTIONS
+    boiling = together([
+        group(cold, E.THREE_PHASE_PRESSURE, "", (125.0,), 1.05p3),
+        group(cold, E.THREE_PHASE_TEMPERATURE, "", (p3,), 124.0),
+        group(cold, at_t, "Liquid mixture 1", (125.0, 1), fractions[1] + 0.01),
+        group(cold, at_t, "Liquid mixture 2", (125.0, 2), 1 - fractions[2] + 0.01),
+        group(cold, at_p, "Gas", (p3, 1), fractions[3]),
+    ])
+    for (m, data) in ((binary, two), (ternary, three), (cold, boiling))
+        nc = length(m.components)
+        model = deepcopy(m.model)
+        indices = [(i, j) for i = 1:nc for j = (i+1):nc]
+        pairs = [
+            E.ShiftPair(
+                i,
+                j,
+                T.GERG2008_GENERALIZED_D,
+                T.GERG2008_GENERALIZED_T,
+                10 * (q - 1),
+            ) for (q, (i, j)) in enumerate(indices)
+        ]
+        slots = E.departure_slots(model, pairs)
+        nθ = 10 * length(pairs)
+        θ = repeat(TRUE_N, length(pairs))
+        points_ = E.departure_points(data, model, nc, :all, Float64[])
+        for q in eachindex(points_.row)
+            dg, g = points_.groups[points_.group[q]], data.groups[points_.group[q]]
+            at(θ, gradient = nothing) = begin
+                E.set_coefficients!(model, pairs, slots, θ)
+                E.point_value!(gradient, model, pairs, nθ, dg, g, 1, 0.0)
+            end
+            gradient = zeros(nθ)
+            value, estimated = at(θ, gradient)
+            @test isfinite(value) && !estimated
+            # the value is that of the model of a fit
+            out = [NaN]
+            T.evaluate_near!(out, m, g.property, g.conditions, g.y; phase = g.phase)
+            @test value ≈ only(out) rtol = 1e-6
+            for k in (1, 6, nθ - 4)
+                step = [j == k ? 1.0e-4 : 0.0 for j = 1:nθ]
+                slope = (first(at(θ + step)) - first(at(θ - step))) / 2.0e-4
+                @test gradient[k] ≈ slope rtol = 1e-3 atol = 1e-6 * max(1, value)
+            end
+        end
+    end
+end
+
 @testitem "with_estimated_pairs and fit_multifluid" tags = [:clapeyron] setup =
     [DepartureData] begin
     file = joinpath(
@@ -328,7 +425,9 @@ end
     # the parameters of the pairs by name are the plan of the common solver
     @test fit_plan(db, GERG2008, PAIR; pairs = (:beta_T, :gamma_T)) isa FitPlan
 
-    fit = fit_model(plan; maxiters = 10, log = :quiet)
+    # the losses compared below are those of the fit without the balance of the groups
+    plain = edit_plan(plan; fit_options = (; balance = :none))
+    fit = fit_model(plain; maxiters = 10, log = :quiet)
     @test fit isa MultifluidFit
     @test only(fit.pairs).status === :fitted
     before, after = only(fit.losses)
@@ -337,7 +436,7 @@ end
     @test occursin("->", sprint(show, MIME("text/plain"), fit))
     # the limit of iterations reaches every stage
     io = IOBuffer()
-    fit_model(plan; maxiters = 2, log = FitLog(; level = :normal, io))
+    fit_model(plain; maxiters = 2, log = FitLog(; level = :normal, io))
     @test occursin("at most 2 iterations", String(take!(io)))
 
     # the result is that of the fit also when the start is better, as is the model of the data:

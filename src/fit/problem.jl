@@ -501,7 +501,7 @@ function point_loss(p::FitProblem, property::AbstractString)
 end
 
 """
-    fit_parameters(problem; backend = :optimization, balance = :none, kwargs...) -> FitResult
+    fit_parameters(problem; backend = :optimization, balance = :auto, kwargs...) -> FitResult
 
 Fit the free parameters of `problem` ([`FitProblem`](@ref)) by minimizing [`objective`](@ref).
 The fit warns when a parameter ends at a bound of the [`ParameterSpace`](@ref) (see
@@ -528,8 +528,10 @@ A fit of several properties adds one loss for each group (a property in a phase)
 only says something useful if the groups count in a way that makes sense: a property that the
 model describes to 0.1 % and one that it describes to 5 % do not carry the same information, and a
 fit that adds them with the same weight is led by whichever has the larger deviations. With
-`balance = :auto` the weights of the groups are made from the data and from the fit itself, by
-reweighting (the iteratively reweighted least squares of statistics):
+`balance = :auto` (the default) the weights of the groups are made from the data and from the fit itself,
+by reweighting (the iteratively reweighted least squares of statistics). `balance = :none` fits once, with
+the same weight for every group; it is also what a problem that already has its weights
+([`with_balance`](@ref)) and a fit of one group do. The steps are:
 
  1. The fit runs without balance (round 0). This is the warm start: the balance is only
     estimated at parameters that are already reasonable, so that a bad initial guess cannot make a
@@ -548,7 +550,7 @@ reweighting (the iteratively reweighted least squares of statistics):
     most ten times the worst).
  4. The new weight is mixed with the old one in the logarithm (`balance_damping`, `0.5` by default,
     `1` takes the new one whole) and the fit runs again from the last parameters. There are
-    `balance_rounds` rounds (`3` by default).
+    `balance_rounds` rounds (`3` by default). `maxiters` bounds each round.
 
 The weights that you give to the properties (`group_weights` of [`fit_data`](@ref)) stay on top:
 they multiply the balance, so a property that you ask to count more always counts more than the
@@ -674,7 +676,7 @@ parameters (`stderror`), the number of `points` and how many of them the model g
 function fit_parameters(
     problem::FitProblem;
     backend::Symbol = :optimization,
-    balance::Symbol = :none,
+    balance::Symbol = isempty(problem.balance) ? :auto : :none,
     balance_ratio = :auto,
     balance_rounds::Integer = 3,
     balance_damping::Real = 0.5,
@@ -713,8 +715,24 @@ end
 
 # The fit with the balance of the groups: the fit without it, then rounds that reweight the
 # groups from the scales at the last parameters and fit again from there.
-function balanced_fit(backend, problem, ratio, rounds, damping; kwargs...)
+function balanced_fit(
+    backend,
+    problem,
+    ratio,
+    rounds,
+    damping;
+    callback = nothing,
+    kwargs...,
+)
+    # a callback that stops the search stops the fit, and not only its round
+    stopped = Ref(false)
+    watch(state, loss) = (stopped[] = callback(state, loss) === true)
+    kwargs = callback === nothing ? kwargs : (; kwargs..., callback = watch)
     result = fit_backend(Val(backend), problem; kwargs...)
+    stopped[] && return result
+    # one group alone has nothing to be balanced with
+    subset = get(kwargs, :subset, :train)
+    count(g -> !isempty(subset_range(g, subset)), problem.data.groups) > 1 || return result
     return run_balance(
         result,
         length(problem.data.groups);
@@ -725,6 +743,7 @@ function balanced_fit(backend, problem, ratio, rounds, damping; kwargs...)
             (balance_target(scales, ratio), scales)
         end,
     ) do previous, weights, scales, round
+        stopped[] && return previous
         options = merge(NamedTuple(kwargs), (; initial = previous.θ))
         balanced = with_balance(problem, weights)
         next = refit_in_history_box(backend, balanced, previous, options)

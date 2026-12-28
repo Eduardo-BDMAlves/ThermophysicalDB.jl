@@ -36,6 +36,47 @@
     )
 end
 
+@testitem "The composition of a solution of two salts" tags = [:unit] begin
+    const T = ThermophysicalDB
+    # 2 mol of a (50 g/mol) and 3 mol of b (80 g/mol) in 1 kg of water (18 g/mol)
+    M = (50.0, 80.0, 18.0)
+    na, nb, nw = 2.0, 3.0, 1000 / 18.0
+    x = (na, nb, nw) ./ (na + nb + nw)
+    mass = 1000 + 100 + 240
+    a = (
+        ("Molality", 2.0),
+        ("Mass fraction", 100 / mass),
+        ("Mole fraction", x[1]),
+        ("Mass ratio of solute to solvent", 0.1),
+    )
+    b = (
+        ("Molality, mol/kg", 3.0),
+        ("Mass fraction", 240 / mass),
+        ("Mole fraction", x[2]),
+        ("Mass ratio of solute to solvent", 0.24),
+    )
+    solved(p, q) = T.two_salt_fractions(p, q, M[3])
+    for (s1, v1) in a, (s2, v2) in b
+        found = solved(T.amount_equation(s1, v1, 1, M), T.amount_equation(s2, v2, 2, M))
+        @test all(found .≈ x)
+    end
+    # the amount of the water instead of that of b, and the amounts relative to the solvent without a
+    measured = T.amount_equation("Mass fraction", 100 / mass, 1, M)
+    @test all(solved(measured, T.amount_equation("Mass fraction", 1000 / mass, 3, M)) .≈ x)
+    solvent = T.amount_equation("Mass fraction", 240 / 1240, 2, M, 1)
+    @test all(solved(measured, solvent) .≈ x)
+    per_mixture = T.amount_equation("Molality", 2 / 1.24, 1, M, 1)
+    @test all(solved(per_mixture, solvent) .≈ x)
+    @test T.amount_equation("Amount concentration (molarity), mol/dm3", 1.0, 2, M) ===
+          nothing
+    @test solved(measured, nothing) === nothing
+    # fractions that add up to more than 1
+    @test solved(
+        T.amount_equation("Mass fraction", 0.6, 1, M),
+        T.amount_equation("Mass fraction", 0.6, 2, M),
+    ) === nothing
+end
+
 @testmodule SolubilityFixture begin
     using ThermophysicalDB, Clapeyron
     const NAMES = ["water", "ethanol", "paracetamol"]
