@@ -244,16 +244,27 @@ function ThermophysicalDB.fit_plan(
     kind === :none || return equation_plan(kind, source, eos, components; kwargs...)
     submodels, rest, pure = split_submodels(kwargs)
     keys_ = get(rest, :component_keys, nothing)
+    ThermophysicalDB.log_step("building the model")
     structures = ThermophysicalDB.keyed_source(source, components, keys_)
     model, ideal =
         plan_model_and_ideal(eos, components, submodels; pure..., source = structures)
     return ThermophysicalDB.fit_plan(source, model; ideal..., rest...)
 end
 
-function ThermophysicalDB.fit_model(
+ThermophysicalDB.fit_model(
     source,
     eos::Union{Type{<:Clapeyron.EoSModel},Function},
     components::AbstractVector{<:AbstractString};
+    log = :normal,
+    kwargs...,
+) = ThermophysicalDB.with_fit_log(log) do l
+    model_fit(source, eos, components; log = l, kwargs...)
+end
+
+function model_fit(
+    source,
+    eos,
+    components;
     stages::Symbol = is_electrolyte(eos) ? :auto : :together,
     pure_options = (;),
     joint::Union{Nothing,Bool} = nothing,
@@ -290,6 +301,7 @@ function ThermophysicalDB.fit_model(
         ArgumentError("`joint` and `pure_options` go with `stages = :pures_then_pairs`"),
     )
     keys_ = get(rest, :component_keys, nothing)
+    ThermophysicalDB.log_step("building the model")
     structures = ThermophysicalDB.keyed_source(source, components, keys_)
     model, ideal =
         plan_model_and_ideal(eos, components, submodels; pure..., source = structures)

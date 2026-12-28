@@ -726,6 +726,7 @@ function robust_fit(
     )
     recorder.user = follow_log!(search, recorder.user)
 
+    initial === nothing && log_step("preparing the solver (a new session compiles it here)")
     # A mistake in the model or in the data shows here, where it is not taken as a failure of a solver.
     guarded(θ0 ./ s)
     lost_start = unsolved_points(problem, θ0, subset)

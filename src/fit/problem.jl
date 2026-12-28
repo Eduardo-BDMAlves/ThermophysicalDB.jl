@@ -673,7 +673,13 @@ parameters (`stderror`), the number of `points` and how many of them the model g
 `warn_bounds = false` turns off the warning about the parameters that ended at a bound
 ([`bound_report`](@ref) has them; [`compare_fits`](@ref) uses it and counts them in its table).
 """
-function fit_parameters(
+function fit_parameters(problem::FitProblem; log = nothing, kwargs...)
+    log === nothing && return fit_in_rounds(problem; kwargs...)
+    return with_fit_log(l -> fit_in_rounds(problem; log = l, kwargs...), log)
+end
+
+# The fit with the rounds of the balance and of the constraints.
+function fit_in_rounds(
     problem::FitProblem;
     backend::Symbol = :optimization,
     balance::Symbol = isempty(problem.balance) ? :auto : :none,
@@ -735,7 +741,7 @@ function balanced_fit(
     count(g -> !isempty(subset_range(g, subset)), problem.data.groups) > 1 || return result
     return run_balance(
         result,
-        length(problem.data.groups);
+        problem.data.groups;
         rounds,
         damping,
         target = r -> begin

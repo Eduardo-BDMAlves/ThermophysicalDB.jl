@@ -226,7 +226,11 @@ end
         component_keys = [key],
         property = "Viscosity",
     )
-    fit = fit_model(plan; log = :quiet)
+    io = IOBuffer()
+    fit = fit_model(plan; log = FitLog(; io))
+    text = String(take!(io))
+    @test occursin("fit: Helmholtz equation of ", text) && occursin("  equation:", text)
+    @test occursin(r"initial model: (its|none)", text)
     @test fit isa FitResult && fit.solution isa HelmholtzFit
     # the density of the data, and the saturation line of the start
     for row in group_report(fit)

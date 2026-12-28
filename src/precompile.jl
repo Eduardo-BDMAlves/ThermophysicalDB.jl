@@ -42,6 +42,17 @@ using PrecompileTools: @compile_workload, @setup_workload
         render_entry(io, only(entries))
         render_entry(io, first(source_entries()))
         parse_bibtex(String(take!(io)))
+        # the line at the bottom of a fit, which must show before the model is compiled
+        for bar in (spinner, log -> iteration_bar(log, 10))
+            log = FitLog(; io, progress = true)
+            log.bar = bar(log)
+            draw_bar!(log)
+            log_iteration!(log, 1, 1.0)
+            log_line(log, "fit")
+        end
+        with_fit_log(identity, FitLog(; io, progress = true))
+        with_fit_log(identity, :normal)
+        thread_sleep(5 * CLOCK_NAP)     # the task of the line ends
         # TODO: workloads for `points`, `table`, `export_points` and `find_outliers` on a
         # small Dataset built in memory.
     end

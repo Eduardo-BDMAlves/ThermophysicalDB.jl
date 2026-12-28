@@ -93,6 +93,11 @@ function show_data(io::IO, d::FitData, left_out)
             "  weight " * short(region_weight(d.critical_region, g.property)),
         )
     end
+    return show_left_out(io, d, left_out)
+end
+
+# The points near the critical point, and what the plan left out by itself.
+function show_left_out(io::IO, d::FitData, left_out)
     near = [length(g) for g in d.groups if g.region === :near_critical]
     isempty(near) ||
         println(io, "    near critical: ", sum(near), " points ", d.critical_region)
@@ -112,6 +117,11 @@ end
 function Base.show(io::IO, ::MIME"text/plain", plan::HelmholtzPlan)
     println(io, "HelmholtzPlan of ", plan.name)
     show_data(io, plan.data, plan.left_out)
+    return show_equation(io, plan)
+end
+
+# The equation of the plan and its solver.
+function show_equation(io::IO, plan::HelmholtzPlan)
     println(io, "  equation:")
     counts = plan.terms.counts
     families = ("polynomial", "exponential", "Gaussian", "non-analytic")

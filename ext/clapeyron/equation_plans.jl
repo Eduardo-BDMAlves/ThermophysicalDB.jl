@@ -333,16 +333,21 @@ function helmholtz_problem(plan, fit)
     )
 end
 
+# The equation that the fit starts from.
+start_model(plan) = ClapeyronModel(
+    ThermophysicalDB.helmholtz_fluid(plan.terms, plan.model.model);
+    molar_mass = :clapeyron,
+)
+
 # The loss of the equation that the fit starts from, as `result.losses.train` measures that of the fit:
 # the user compares them. `nothing` for a structure without coefficients.
 function start_loss(plan, problem)
     all(iszero, plan.terms.n) && return nothing
     (; loss, penalty) = problem
-    start = ThermophysicalDB.helmholtz_fluid(plan.terms, plan.model.model)
     return Float64(
         ThermophysicalDB.fit_loss(
             plan.data,
-            ClapeyronModel(start; molar_mass = :clapeyron);
+            start_model(plan);
             subset = :train,
             loss,
             penalty,
@@ -360,19 +365,37 @@ function helmholtz_result(plan, fit)
     )
 end
 
-function ThermophysicalDB.fit_model(
+ThermophysicalDB.fit_model(
     plan::ThermophysicalDB.HelmholtzPlan;
     log = :normal,
+    options...,
+) = ThermophysicalDB.with_fit_log(l -> helmholtz_fit(plan, l; options...), log)
+
+function helmholtz_fit(
+    plan::ThermophysicalDB.HelmholtzPlan,
+    log;
     maxiters = nothing,
     options...,
 )
     maxiters === nothing || (options = merge((; iterations = maxiters), values(options)))
     isempty(options) || (plan = ThermophysicalDB.edit_plan(plan; options...))
-    log = ThermophysicalDB.fit_log(log)
     started = time()
     log === nothing || ThermophysicalDB.log_line(
         log,
         "fit: $(plan.name), $(ThermophysicalDB.npoints(plan.data, :train)) points in $(length(plan.data.groups)) groups, $(length(plan.terms)) coefficients of a Helmholtz equation",
+    )
+    start = all(iszero, plan.terms.n) ? nothing : start_model(plan)
+    ThermophysicalDB.log_summary(
+        log,
+        ThermophysicalDB.model_problem(
+            plan.data,
+            plan.model;
+            loss = HuberLoss(1.0),
+            penalty = 10.0,
+        ),
+        start;
+        title = "Helmholtz equation of $(plan.name)",
+        details = ThermophysicalDB.plan_details(plan),
     )
     fit = ThermophysicalDB.fit_helmholtz(
         plan.data,

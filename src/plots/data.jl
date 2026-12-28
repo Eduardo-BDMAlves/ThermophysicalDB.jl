@@ -292,10 +292,15 @@ table (`model(p, T)` is the default; `args = (:temperature,)` is `model(T)` for 
 the saturation line, `(:temperature, :x1)` is `model(T, x)`). It must return the value in SI
 (kg/m3, Pa, ...): the values are converted to the unit of the points here. The values are kept in the data: the same model with the same arguments
 runs once. A model of type [`AbstractModel`](@ref) is evaluated for all the points at once with
-[`evaluate!`](@ref), by phase, and the data must have one property. A `DomainError` is a `NaN` (a model that is not defined at a point), any other error
+[`evaluate!`](@ref), by phase, and the data must have one property; with the default `args` it is asked for the conditions of that property ([`model_args`](@ref)). The result of a fit is its fitted model. A `DomainError` is a `NaN` (a model that is not defined at a point), any other error
 goes up.
 """
-function model_values(d::PlotData, model; args::Tuple = (:pressure, :temperature))
+function model_values(d::PlotData, given; args::Tuple = (:pressure, :temperature))
+    model = evaluated_model(given)
+    # a model knows the conditions of each property (a vapor pressure has only the temperature)
+    if model isa AbstractModel && args == DEFAULT_MODEL_ARGS
+        args = model_args(model, only_property(d))
+    end
     return get!(d.cache, (model, args)) do
         columns = map(a -> conditions_si(d, a), args)
         out = Vector{Float64}(undef, length(d))
@@ -313,6 +318,10 @@ function model_values(d::PlotData, model; args::Tuple = (:pressure, :temperature
         from_si!(out, d)
     end
 end
+
+# What a figure evaluates for something given as `model`: the thing itself, or the fitted model of
+# the result of a fit (a method in `fit/function.jl`).
+evaluated_model(model) = model
 
 # The values of a model, which are in SI, in the unit of each point.
 function from_si!(out::Vector{Float64}, d::PlotData)

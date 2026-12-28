@@ -437,7 +437,11 @@ end
     # the limit of iterations reaches every stage
     io = IOBuffer()
     fit_model(plain; maxiters = 2, log = FitLog(; level = :normal, io))
-    @test occursin("at most 2 iterations", String(take!(io)))
+    text = String(take!(io))
+    @test occursin("at most 2 iterations", text)
+    # each pair has a summary of its data and of the model that it starts from
+    @test occursin("fit: pair ", text) && occursin("stages: ", text)
+    @test occursin("initial model: its deviation from the training points", text)
 
     # the result is that of the fit also when the start is better, as is the model of the data:
     # `losses` has both for the user

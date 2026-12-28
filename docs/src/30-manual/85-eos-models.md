@@ -166,7 +166,16 @@ The critical temperature, pressure and density are not data of the default fit o
 fit_model(db, PCSAFT, ["ethanol"]; critical_point = true)
 ```
 
-While it runs, the fit writes its own log ([`FitLog`](@ref)), apart from the log of the database (`audit.log`): a line at the start, one at the end of each stage of the solver (its loss before and after, its iterations, its time and the points without a value) and one at the end, and a bar of the iterations in a terminal. `log = :verbose` adds a line every few iterations, `log = :quiet` silences it, and `FitLog(; file = "fit.log")` also writes the lines to a file, with the time of day.
+While it runs, the fit writes its own log ([`FitLog`](@ref)), apart from the log of the database (`audit.log`): a line for each step before the fit (the points, the data, the parameters and the first calculation of the model, which a new session compiles), a summary of what the fit uses, one line when each stage of the solver starts and another when it ends (its loss before and after, its iterations, its time and the points without a value), one for each round of the balance and one at the end. In a terminal a line at the bottom moves while the fit works: what it does now, the time since it began, the iterations and the best loss. Another thread draws it, so the time also moves during a long calculation (with `julia -t 1,0`, a single thread, it moves only between the iterations). `log = :verbose` adds a line every few iterations, `log = :quiet` silences it, and `FitLog(; file = "fit.log")` also writes the lines to a file, with the time of day.
+
+The summary comes before the solver, so that you see what a fit uses without a plan of your own:
+
+- the submodels, the free parameters with their start and bounds, and the fixed ones, with the origin of each value;
+- for each group (property and phase) of the data, the points of the three subsets, the number of articles, the ranges of the conditions and of the values, the median uncertainty and the weight;
+- the loss, the deviation and the rounds of the balance;
+- the deviations of the initial model from the training points of each group, and how many points it gives no value for.
+
+The last part calculates the model once at every training point, which takes a while for a mixture with a flash; `log = :quiet` leaves the summary out. After each round of the balance a line gives the smallest and the largest weight: the loss of a round has the weights of that round, so it does not compare with the loss of the round before.
 
 ## Fitting the parameters of the equation
 

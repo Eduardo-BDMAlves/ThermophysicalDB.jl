@@ -90,9 +90,13 @@ function fit_reducing(
     return binary, stages
 end
 
-function ThermophysicalDB.fit_multifluid(
+ThermophysicalDB.fit_multifluid(source, spec::MultifluidSpec; log = nothing, kwargs...) =
+    ThermophysicalDB.with_fit_log(l -> multifluid_fit(source, spec, l; kwargs...), log)
+
+function multifluid_fit(
     source,
-    spec::MultifluidSpec;
+    spec::MultifluidSpec,
+    log;
     properties = ["Vapor or sublimation pressure", "Mass density"],
     pairs = nothing,
     reducing = :auto,
@@ -113,7 +117,6 @@ function ThermophysicalDB.fit_multifluid(
     reducing_options::NamedTuple = (;),
     verbose::Bool = false,
     component_keys = nothing,
-    log = nothing,
 )
     names = spec.components
     keys_ = component_keys === nothing ? names : collect(String, component_keys)
@@ -121,7 +124,6 @@ function ThermophysicalDB.fit_multifluid(
         throw(ArgumentError("`component_keys` has one key for each component"))
     keyed(positions) =
         component_keys === nothing ? (;) : (; component_keys = keys_[positions])
-    log = ThermophysicalDB.fit_log(log)
     say(text) = log === nothing || ThermophysicalDB.log_line(log, text)
     started = time()
     # the least-squares solver of the departure functions has no log of its own
@@ -164,6 +166,19 @@ function ThermophysicalDB.fit_multifluid(
         binary = MultifluidSpec(current, [a, b])
         pair_settings_ = merge(data_settings, keyed([i, j]))
         whole = ThermophysicalDB.fit_data(sel, ClapeyronModel(binary); pair_settings_...)
+        start = ClapeyronModel(binary)
+        optimizer = reducing_optimizer(reducing, binary)
+        stage_names = [
+            optimizer === nothing ? String[] : ["reducing functions"]
+            departure ? ["departure function"] : String[]
+        ]
+        ThermophysicalDB.log_summary(
+            log,
+            ThermophysicalDB.model_problem(whole, start; problem_settings...),
+            start;
+            title = "pair $a + $b",
+            details = ["stages: " * join(stage_names, ", then ")],
+        )
         before = last_loss = spec_loss(binary, whole; problem_settings...)
         say("$a + $b: $n points, loss $(ThermophysicalDB.short(before)) at the start")
         # the loss after a stage, for the log and for the `losses` of the result
@@ -175,7 +190,6 @@ function ThermophysicalDB.fit_multifluid(
             return loss_
         end
         stages = Any[]
-        optimizer = reducing_optimizer(reducing, binary)
         if optimizer !== nothing
             binary, stages = fit_reducing(
                 source,

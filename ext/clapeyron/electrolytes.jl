@@ -1372,6 +1372,7 @@ end
 
 function electrolyte_plan(source, eos, components, ions; stage::Symbol = :salts, kwargs...)
     submodels, rest = split_electrolyte(kwargs)
+    ThermophysicalDB.log_step("building the model")
     model, points, measured = electrolyte_start(source, eos, components, ions, submodels)
     if !haskey(rest, :free) && !haskey(rest, :parameters)
         free = Tuple(p.name for p in stage_parameters(model, stage, measured))
@@ -1408,6 +1409,7 @@ function electrolyte_fit(
         return ThermophysicalDB.fit_model(plan; solver...)
     end
     submodels, rest = split_electrolyte(options)
+    ThermophysicalDB.log_step("building the model")
     model, points, measured = electrolyte_start(source, eos, components, ions, submodels)
     run(m, parameters) = ThermophysicalDB.fit_model(
         ThermophysicalDB.fit_plan(
@@ -1458,5 +1460,8 @@ ThermophysicalDB.fit_model(
     eos::Union{Type{<:Clapeyron.EoSModel},Function},
     solvents::AbstractVector{<:AbstractString},
     ions::AbstractVector{<:AbstractString};
+    log = :normal,
     kwargs...,
-) = electrolyte_fit(source, eos, solvents, ions; kwargs...)
+) = ThermophysicalDB.with_fit_log(log) do l
+    electrolyte_fit(source, eos, solvents, ions; log = l, kwargs...)
+end

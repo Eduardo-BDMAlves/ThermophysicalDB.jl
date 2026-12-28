@@ -74,13 +74,22 @@ end
 # The rounds of the balance, the same for every fit: the scales of the groups at the last result
 # (`target(result)` gives the weights they ask for and the scales), mixed with the weights so far
 # in the logarithm by `damping`, and the fit again with them (`refit(result, weights, scales, round)`).
-function run_balance(refit, result, groups::Int; rounds::Int, damping::Float64, target)
+function run_balance(
+    refit,
+    result,
+    groups::Vector{FitGroup};
+    rounds::Int,
+    damping::Float64,
+    target,
+)
     rounds >= 1 || throw(ArgumentError("balance_rounds must be at least 1, got $rounds"))
     0 < damping <= 1 || throw(ArgumentError("balance_damping is in (0, 1], got $damping"))
-    weights = ones(groups)
+    weights = ones(length(groups))
     for round = 1:rounds
+        log_step("balance of the groups, round $round of $rounds")
         wanted, scales = target(result)
         weights = exp.((1 - damping) .* log.(weights) .+ damping .* log.(wanted))
+        log_weights(groups, weights)
         result = refit(result, weights, scales, round)
     end
     return result

@@ -35,13 +35,29 @@ end
     result = fit_model(F.db(), F.build; parameters = space, split = nothing, log)
     @test result.parameters.c ≈ F.TRUTH.c rtol = 1.0e-4
     text = String(take!(io))
-    @test startswith(text, "fit: 15 points in 1 groups, free parameters b0, b1, c")
-    @test occursin("levenberg_marquardt", text) && occursin("iteration 1:", text)
+    # each step before the solver says what it does, and each stage says when it starts
+    steps = ("selecting the points", "preparing the data", "choosing the parameters")
+    @test startswith(text, join("fit: " .* steps .* "\n"))
+    @test occursin("fit: preparing the solver", text)
+    @test occursin("\nfit: 15 points in 1 groups, free parameters b0, b1, c", text)
+    @test occursin(r"levenberg_marquardt +started", text) && occursin("iteration 1:", text)
     @test occursin("fit: Success", text)
+    # before the solver: the parameters, the data, the loss and the deviations of the initial model
+    summary = first(split(text, "fit: preparing the solver"))
+    @test occursin(r"b0 +from 60.0 in \[10.0, 300.0\]", summary)
+    @test occursin("data: 15 training, 0 validation and 0 test points of", summary)
+    @test occursin(r"Mass density +Liquid +15 +15/0/0", summary)
+    @test occursin("balance of the groups: none, the data have one group", summary)
+    @test occursin("loss: HuberLoss(1.0) of ln(exp / calc) in %", summary)
+    start = group_report(result.problem, [60.0, -0.3, 0.2])
+    @test occursin(
+        ThermophysicalDB.brief(only(start).mean_abs),
+        last(split(summary, "initial model: ")),
+    )
     # the file has the same lines, with the time
     lines = readlines(file)
     @test length(lines) == count(==('\n'), text)
-    @test occursin(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d  fit: 15 points", first(lines))
+    @test occursin(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d  fit: selecting", first(lines))
     # quiet, and the keywords of fit_parameters
     quiet = IOBuffer()
     r = fit_model(
@@ -55,6 +71,106 @@ end
     @test isempty(take!(quiet)) && r.retcode === :MaxIters
     @test_throws ArgumentError FitLog(; level = :loud)
     @test_throws ArgumentError fit_model(F.db(), F.build; parameters = space, log = 1)
+end
+
+@testitem "data_summary: the statistics of the data that a fit uses" setup =
+    [HistoryFixture] tags = [:unit] begin
+    using ThermophysicalDB
+    T = ThermophysicalDB
+    db = HistoryFixture.history_db()
+    stub = HistoryFixture.build((a = 900.0, b = 0.3, c = 1.1))
+    data = fit_data(
+        points(db; component = "LFQSCWFLJHTTHZ-UHFFFAOYSA-N", exact = true),
+        stub;
+        property = ["Mass density", "Viscosity"],
+        split = (0.6, 0.2, 0.2),
+        group_weights = Dict("Viscosity" => 0.5),
+    )
+    rows = T.data_summary(data)
+    @test length(rows) == length(data.groups)
+    for (r, g) in zip(rows, data.groups)
+        @test r.n == length(g) == r.train + r.validation + r.test
+        @test r.articles == length(unique(g.reference))
+        @test r.temperature == extrema(g.conditions[findfirst(==(:temperature), g.args)])
+        @test all(r.values .≈ extrema(g.y) ./ g.to_si)
+        @test r.weight == (g.property == "Viscosity" ? 0.5 : 1.0)
+    end
+    # a range skips what is missing, and a column without values is left out
+    @test T.value_range([NaN, 2.0, 1.0]) == (1.0, 2.0) && T.value_range([NaN]) === nothing
+    @test T.interval_text((1.0e5, 2.0e5), 1.0e-3) == "100 to 200" &&
+          T.interval_text(nothing) == "-"
+    @test T.aligned(["a", "b", "c"], [["x", "-", "10"], ["yy", "-", "5"]], 1) ==
+          ["a    c", "x   10", "yy   5"]
+    # a model that cannot be calculated does not stop the fit, and `:quiet` calculates nothing
+    struct Broken <: AbstractModel end
+    T.evaluate(::Broken, ::AbstractString, p, t; phase = "") = throw(DomainError(t))
+    problem = T.model_problem(data, stub)
+    io = IOBuffer()
+    T.log_summary(FitLog(; io, level = :quiet), problem, stub; title = "x")
+    @test isempty(take!(io))
+    T.log_summary(FitLog(; io, progress = false), problem, Broken(); title = "x")
+    @test occursin("initial model: ", String(take!(io)))
+end
+
+@testitem "fit_model: the balance says that its loss is another one" setup =
+    [HistoryFixture] tags = [:unit] begin
+    using ThermophysicalDB
+    db = HistoryFixture.history_db()
+    build(p) = FunctionModel(
+        "Mass density" => ((P, T) -> p.a - p.b * T),
+        "Viscosity" => ((P, T) -> 1.0e-3 * (p.a - p.b * T)),
+    )
+    io = IOBuffer()
+    fit_model(
+        db,
+        build;
+        component = "LFQSCWFLJHTTHZ-UHFFFAOYSA-N",
+        exact = true,
+        property = ["Mass density", "Viscosity"],
+        parameters = (a = (900.0, 500.0, 1500.0), b = (0.3, 0.0, 2.0)),
+        balance_rounds = 2,
+        log = FitLog(; io, progress = false),
+    )
+    text = String(take!(io))
+    @test occursin("balance of the groups: 2 rounds after the first fit", text)
+    @test count("new weights, from the uncertainty", text) == 2
+    @test count("do not compare it with the one before", text) == 2
+end
+
+@testitem "FitLog: the line at the bottom moves during a long calculation" tags = [:unit] begin
+    using ThermophysicalDB
+    T = ThermophysicalDB
+    @test T.clock(5.9) == "0:05" && T.clock(65) == "1:05"
+    io = IOBuffer()
+    log = FitLog(; io, progress = true)
+    # a calculation that never yields
+    function work(l, seconds)
+        T.log_step("working")
+        start, x = time(), 0.0
+        while time() - start < seconds
+            x += sum(sin, 1:1000)
+        end
+        @info "a message"
+        return l === log && isfinite(x)
+    end
+    logs, value = Test.collect_test_logs() do
+        T.with_fit_log(l -> T.with_fit_log(l -> work(l, 3 * T.CLOCK_INTERVAL), l), log)
+    end
+    @test value && only(logs).message == "a message"
+    text = String(take!(io))
+    # the step has a line of its own, above the line at the bottom, which is erased at the end
+    @test occursin("fit: working\n", text) && endswith(text, "\r\e[K")
+    Threads.nthreads(:default) + Threads.nthreads(:interactive) > 1 &&
+        @test count("Time: ", text) >= 2
+    # nothing is drawn after the end, nor by a log without the bar
+    @test log.bar === nothing && T.CURRENT_LOG[] === nothing
+    sleep(2 * T.CLOCK_INTERVAL)
+    @test isempty(take!(io))
+    T.with_fit_log(l -> work(l, 0.0), FitLog(; io, progress = false))
+    @test String(take!(io)) == "fit: working\n"
+    # an error ends the line too, and `nothing` is no log
+    @test_throws ErrorException T.with_fit_log(l -> error("x"), log)
+    @test log.bar === nothing && T.with_fit_log(isnothing, nothing)
 end
 
 @testitem "fit_plan: the critical point is not data of a SAFT equation by default" tags =

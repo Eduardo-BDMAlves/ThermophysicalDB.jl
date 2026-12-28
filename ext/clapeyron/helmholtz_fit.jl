@@ -929,7 +929,7 @@ function balanced_helmholtz(data, terms, template, opts, robust_weights)
     first_fit = helmholtz_fit_once(data, terms, template, plain, robust_weights)
     fit = ThermophysicalDB.run_balance(
         first_fit,
-        length(data.groups);
+        data.groups;
         rounds = b.balance_rounds,
         damping = b.balance_damping,
         target = f -> begin

@@ -274,6 +274,7 @@ function fit_plan(
     mixture = components !== nothing && length(components) > 1
     # the components by their keys when the model names them otherwise (`component_keys`)
     wanted = get(filters, :component_keys, components)
+    log_step("selecting the points")
     selected =
         wanted === nothing ? source :
         source isa Database ? plan_points(source, model, wanted) :
@@ -285,7 +286,9 @@ function fit_plan(
                 "critical_point is :auto, true or false, got $(repr(critical_point))",
             ),
         )
+    log_step("preparing the data")
     data = fit_data(selected, model; split, filters...)
+    log_step("choosing the parameters")
     keep_critical =
         critical_point === :auto ?
         fits_critical_point(model) ||
@@ -611,13 +614,23 @@ with_groups(data::FitData, groups) = with_fields(data; groups)
 
 function Base.show(io::IO, ::MIME"text/plain", plan::FitPlan)
     println(io, "FitPlan of ", plan.model)
+    show_submodels(io, plan)
+    show_data(io, plan.data, plan.left_out)
+    return show_parameters(io, plan)
+end
+
+function show_submodels(io::IO, plan::FitPlan)
     submodels = plan_submodels(plan.model)
     isempty(submodels) || println(
         io,
         "  submodels: ",
         join((string(k, " = ", v) for (k, v) in submodels), ", "),
     )
-    show_data(io, plan.data, plan.left_out)
+    return nothing
+end
+
+# The parameters, the conditions and the solver of the plan.
+function show_parameters(io::IO, plan::FitPlan)
     println(io, "  parameters:")
     rest = [e for e in plan.catalogue if !haskey(plan.parameters, e.name)]
     names = [collect(Symbol, keys(plan.parameters)); [e.name for e in rest]]
@@ -797,8 +810,9 @@ end
 
 Fit a model with everything chosen by the package: the plan of [`fit_plan`](@ref) (the keywords
 that it takes go to it), run by [`fit_parameters`](@ref) with the solver of the plan. `log` is
-what the fit reports while it runs ([`FitLog`](@ref): a line for each stage of the solver and a
-bar of its iterations; `:verbose`, `:quiet`, or a `FitLog` that also writes a file), apart from
+what the fit reports while it runs ([`FitLog`](@ref): first a summary of what it uses, with the
+parameters, the statistics of each group of the data and the deviations of the initial model, then a
+line for each stage of the solver and a bar of its iterations; `:verbose`, `:quiet`, or a `FitLog` that also writes a file), apart from
 the log of the database. Other keywords (`maxiters`, `balance = :none`, `initial`, ...) go to
 [`fit_parameters`](@ref).
 
@@ -867,13 +881,22 @@ fit_model(db, EOS_CG, ["propane", "carbon dioxide"]; stages = :pures_then_pairs)
     fits those not in `pures` first, and returns `(; pures, mixture, joint)`.
 """
 function fit_model(plan::FitPlan; log = :normal, kwargs...)
-    return fit_parameters(
-        fit_problem(plan);
-        optimizer = plan.optimizer,
-        log = fit_log(log),
-        kwargs...,
-    )
+    return with_fit_log(log) do l
+        problem = fit_problem(plan)
+        log_summary(
+            l,
+            problem,
+            start_values(problem, get(kwargs, :initial, nothing));
+            title = string(plan.model),
+            details = plan_details(plan; balance_options(kwargs)...),
+        )
+        fit_parameters(problem; optimizer = plan.optimizer, log = l, kwargs...)
+    end
 end
+
+# The keywords of the balance that the user gave, for the summary.
+balance_options(kwargs) =
+    (; (k => v for (k, v) in pairs(kwargs) if k in (:balance, :balance_rounds))...)
 
 # The keywords that `fit_model` gives to `fit_parameters`; the others go to `fit_plan`.
 const FIT_KEYWORDS = (
@@ -899,5 +922,7 @@ const FIT_KEYWORDS = (
 function fit_model(source, model; log = :normal, kwargs...)
     fit_kwargs = (k => v for (k, v) in pairs(kwargs) if k in FIT_KEYWORDS)
     plan_kwargs = (k => v for (k, v) in pairs(kwargs) if !(k in FIT_KEYWORDS))
-    return fit_model(fit_plan(source, model; plan_kwargs...); log, fit_kwargs...)
+    return with_fit_log(log) do l
+        fit_model(fit_plan(source, model; plan_kwargs...); log = l, fit_kwargs...)
+    end
 end

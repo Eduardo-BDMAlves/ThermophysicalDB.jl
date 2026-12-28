@@ -173,6 +173,11 @@ end
 call_result(f::FittedFunction, result, conditions) = f(conditions...)
 call_result(::Nothing, result, conditions) = property_function(result)
 
+# A figure takes the result of a fit as its fitted model, which has every property: the data of the
+# figure say which one.
+evaluated_model(result::FitResult) = result.model
+model_label(result::FitResult) = model_label(result.model)
+
 # ----------------------------------------------------------------------------------
 # The calls
 # ----------------------------------------------------------------------------------

@@ -59,6 +59,21 @@
     @test_throws ArgumentError f(1.0e5, 300u"K")      # plain numbers and quantities do not mix
     @test_throws Exception f(100u"K", 300u"K")        # a temperature is not a pressure
 
+    # a figure takes the fit as its model: the property is the one of the data of the figure
+    for (property, factor) in ("Mass density" => 1.0, "Viscosity" => 1.0e-3)
+        d = plotdata(
+            points(db; component = "LFQSCWFLJHTTHZ-UHFFFAOYSA-N", exact = true, property),
+        )
+        T = ThermophysicalDB.column(d, :temperature)
+        si = ThermophysicalDB.unit_si_factor(first(ThermophysicalDB.column(d, :unit)))
+        @test ThermophysicalDB.model_values(d, result) ≈ factor .* (a .- b .* T) ./ si
+        same(m) = only(plot_deviation_map(d; model = m, spec = true).panels).colorrange
+        @test same(result) == same(result.model)
+        @test plot_residuals(d; model = [result, result.model], spec = true) isa
+              ThermophysicalDB.FigureSpec
+    end
+    @test ThermophysicalDB.model_label(result) == "FunctionModel"
+
     # the shortcut of a fit with one property, and the property of a fit that has only one
     one_data = fit_data(
         points(db; component = "LFQSCWFLJHTTHZ-UHFFFAOYSA-N", exact = true),

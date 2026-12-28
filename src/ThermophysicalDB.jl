@@ -6,6 +6,8 @@ databases, starting with the ThermoML database.
 """
 module ThermophysicalDB
 
+using Base: CoreLogging
+using Base.ScopedValues: ScopedValue, with
 using CodecZlib: GzipCompressorStream, GzipDecompressorStream
 using Dates: Dates
 using DOI2BibTeX: DOI2BibTeX
@@ -201,6 +203,7 @@ include("fit/helmholtz_fit.jl")
 include("fit/departure_fit.jl")
 include("fit/multifluid_file.jl")
 include("fit/equation_plans.jl")
+include("fit/summary.jl")
 include("fit/equation.jl")
 include("plots/history.jl")
 include("precompile.jl")
