@@ -200,8 +200,8 @@ const CURRENT_LOG = ScopedValue{Union{Nothing,FitLog}}(nothing)
 """
     with_fit_log(f, log)
 
-Run `f(log)` with `log` (as [`fit_log`](@ref) reads it) as the log of the fit, which
-[`log_step`](@ref) writes in, and with the line at the bottom moving until `f` ends. A fit inside
+Run `f(log)` with `log` (as `fit_log` reads it) as the log of the fit, which
+`log_step` writes in, and with the line at the bottom moving until `f` ends. A fit inside
 another one with the same log goes on with its line.
 
 `f` is called through `invokelatest`, so that the compiler does not see it from here: Julia would
