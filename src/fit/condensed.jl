@@ -130,7 +130,7 @@ const SOLUTE_SCALES = Dict(
 # an amount: the points that `mixture_amounts` leaves without them. `masses()` gives the molar masses, or `nothing`.
 function solution_amounts!(amounts, d::PlotData, keys_, masses)
     t = parent(d.table)
-    :solvent_kind in keys(t) || return amounts
+    :solvent_kind in keys(t) && :given_kind in keys(t) || return amounts
     known = nothing
     moles = zeros(length(keys_))
     for i in eachindex(t.solvent_kind)

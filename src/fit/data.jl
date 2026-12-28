@@ -1255,7 +1255,7 @@ pure_targets(model, d, all_pressures::Bool) =
     described_targets(sublimation_targets(d, model), model, d, all_pressures)
 
 # The targets without the points that the model does not describe.
-function described_targets(targets, model, d, all_pressures::Bool)
+function described_targets(targets, model, d::PlotData, all_pressures::Bool)
     described = described_points(model, d, nothing, all_pressures)
     all(described) && return targets
     out = targets === nothing ? String.(column(d, :property)) : targets
@@ -1265,7 +1265,7 @@ end
 
 # Which points have a phase and a pressure that the model describes, with a notice of the others. `keys_` are the
 # compounds of a mixture (`nothing` for a pure fluid).
-function described_points(model, d, keys_, all_pressures::Bool)
+function described_points(model, d::PlotData, keys_, all_pressures::Bool)
     phase, pressure = column(d, :phase), conditions_si(d, :pressure)
     memo = Dict{String,Bool}()
     phases = [get!(() -> describes_phase(model, p), memo, p) for p in phase]

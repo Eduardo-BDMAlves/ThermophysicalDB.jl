@@ -25,7 +25,7 @@ The composition (mole fractions) of the solvent of a solution of composition `x`
 solutes, those whose amount the source gives. `nothing` when there is no solute or no solvent.
 """
 function solvent_of_solution(x, given)
-    solvent = [g ? 0.0 : Float64(a) for (a, g) in zip(x, given)]
+    solvent = [g === true ? 0.0 : Float64(a) for (a, g) in zip(x, given)]
     total = sum(solvent)
     isfinite(total) && total > 0 && any(given) || return nothing
     return solvent ./ total
