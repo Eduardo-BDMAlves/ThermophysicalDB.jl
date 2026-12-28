@@ -883,14 +883,21 @@ fit_model(db, EOS_CG, ["propane", "carbon dioxide"]; stages = :pures_then_pairs)
 function fit_model(plan::FitPlan; log = :normal, kwargs...)
     return with_fit_log(log) do l
         problem = fit_problem(plan)
-        log_summary(
+        start = start_values(problem, get(kwargs, :initial, nothing))
+        rows = log_summary(
             l,
             problem,
-            start_values(problem, get(kwargs, :initial, nothing));
+            start;
             title = string(plan.model),
             details = plan_details(plan; balance_options(kwargs)...),
         )
-        fit_parameters(problem; optimizer = plan.optimizer, log = l, kwargs...)
+        result = fit_parameters(problem; optimizer = plan.optimizer, log = l, kwargs...)
+        # a condition on a parameter takes it out of the free ones of the result
+        names = free_names(problem.space)
+        kept =
+            [something(findfirst(==(n), names)) for n in free_names(result.problem.space)]
+        log_result(l, result.problem, result.θ, start[kept], rows)
+        result
     end
 end
 

@@ -172,7 +172,7 @@ function multifluid_fit(
             optimizer === nothing ? String[] : ["reducing functions"]
             departure ? ["departure function"] : String[]
         ]
-        ThermophysicalDB.log_summary(
+        rows_before = ThermophysicalDB.log_summary(
             log,
             ThermophysicalDB.model_problem(whole, start; problem_settings...),
             start;
@@ -211,6 +211,15 @@ function multifluid_fit(
             last_loss = stage_loss("departure function", binary, last_loss)
             push!(fitted_pairs, (a, b))
         end
+        final = ClapeyronModel(binary)
+        ThermophysicalDB.log_result(
+            log,
+            ThermophysicalDB.model_problem(whole, final; problem_settings...),
+            final,
+            nothing,
+            rows_before;
+            title = "$a + $b",
+        )
         push!(changes, (before, last_loss))
         current = with_pair_of(current, binary, a, b)
         push!(

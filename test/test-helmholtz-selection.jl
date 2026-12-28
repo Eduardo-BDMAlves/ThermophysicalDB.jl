@@ -186,6 +186,7 @@
     @test dens.unit == "%" && 0 < dens.mean <= dens.max && dens.mean < 5
     @test all(r -> r.region === :all, unc.rows)      # no point of the data is marked as near critical
     @test occursin("expanded uncertainty", table_string(unc))
+    @test occursin("[%]", table_string(unc))
     rep = fit_report(fit, data)
     @test rep.uncertainty isa FitUncertainty
     @test fit_report(fit, data; options = ReportOptions(uncertainty = false)).uncertainty ===

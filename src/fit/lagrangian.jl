@@ -73,13 +73,14 @@ function constrained_fit(
     previous = Inf
     result = fit(with_lagrangian(problem, AugmentedLagrangian(constraints, copy(λ), μ)))
     violations = constraint_violations(result.problem, result.θ)
-    for _ = 2:CONSTRAINT_ROUNDS
+    for round = 2:CONSTRAINT_ROUNDS
         worst = maximum(abs, violations)
         λ .+= μ .* violations
         worst <= CONSTRAINT_TOLERANCE && break
         worst > previous / 4 && (μ *= CONSTRAINT_GROWTH)
         previous = worst
         a = AugmentedLagrangian(constraints, copy(λ), μ)
+        log_step("conditions, round $round: relative violation $(brief(worst))")
         next = refit(with_lagrangian(result.problem, a), result.θ)
         # read once: a check of `result.history` does not narrow it
         earlier, latest = result.history, next.history

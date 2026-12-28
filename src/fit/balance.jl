@@ -88,9 +88,11 @@ function run_balance(
     for round = 1:rounds
         log_step("balance of the groups, round $round of $rounds")
         wanted, scales = target(result)
+        earlier, before = weights, result
         weights = exp.((1 - damping) .* log.(weights) .+ damping .* log.(wanted))
-        log_weights(groups, weights)
+        log_weights(groups, weights, earlier, scales)
         result = refit(result, weights, scales, round)
+        log_round(before, result, round)
     end
     return result
 end

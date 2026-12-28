@@ -61,8 +61,10 @@ end
 
 # ---- the text ---------------------------------------------------------------------------------
 
-brief(x::Real) =
-    isfinite(x) ? String(chopsuffix(string(round(x; sigdigits = 4)), ".0")) : "-"
+brief(x::Real) = isfinite(x) ? String(chopsuffix(string(rounded(x, 4)), ".0")) : "-"
+
+# The unit of a row, `[kg/m3]`, written as in the headers (`T [K]`).
+bracketed(unit::AbstractString) = isempty(unit) ? "-" : "[$unit]"
 
 # The phase without its explanation, `Fluid (supercritical or subcritical phases)`.
 brief_phase(g) = phase_label(replace(g.phase, r" \(.*\)$" => ""), g.region)
@@ -93,12 +95,12 @@ function data_lines(data::FitData)
         "points",
         "train/val/test",
         "articles",
-        "T / K",
-        "p / kPa",
+        "T [K]",
+        "p [kPa]",
         "other conditions",
         "values",
         "unit",
-        "uncertainty / %",
+        "uncertainty [%]",
         "weight",
     ]
     table = map(rows) do r
@@ -113,7 +115,7 @@ function data_lines(data::FitData)
             isempty(r.others) ? "-" :
             join((string(name, " ", interval_text(x)) for (name, x) in r.others), ", "),
             interval_text(r.values),
-            isempty(r.unit) ? "-" : r.unit,
+            bracketed(r.unit),
             brief(100 * r.uncertainty),
             brief(r.weight),
         ]
@@ -127,21 +129,11 @@ function data_lines(data::FitData)
     return [total; "  " .* aligned(header, table, 2)]
 end
 
-# The deviations of the initial model from the training points of each group. A model that cannot be
-# calculated there does not stop the fit: the solver has its own ways out.
-start_lines(::FitProblem, ::Nothing) =
-    ["initial model: none, the equation starts without coefficients"]
-function start_lines(problem::FitProblem, start)
-    rows = try
-        group_report(problem, start)
-    catch err
-        is_numerical_error(err) || rethrow()
-        return ["initial model: it cannot be calculated at the training points"]
-    end
+# The deviations of each group (`rows` of `group_report`) as a table.
+function deviation_lines(problem::FitProblem, rows)
     header =
-        ["property", "phase", "points", "AAD", "bias", "max", "without a value", "unit"]
+        ["property", "phase", "points", "AAD", "bias", "max", "unit", "without a value"]
     table = map(rows) do r
-        unit = last(deviation_text(deviation_of(problem.deviation, r.property)))
         String[
             r.property,
             brief_phase(r),
@@ -149,14 +141,150 @@ function start_lines(problem::FitProblem, start)
             brief(r.mean_abs),
             brief(r.bias),
             brief(r.max_abs),
+            deviation_unit(problem, r.property),
             string(r.missing),
-            unit,
         ]
     end
-    return [
-        "initial model: its deviation from the training points"
-        "  " .* aligned(header, table, 2)
+    return aligned(header, table, 2)
+end
+
+deviation_unit(problem::FitProblem, property) =
+    bracketed(last(deviation_text(deviation_of(problem.deviation, property))))
+
+# The deviations of the initial model from the training points of each group. A model that cannot be
+# calculated there does not stop the fit: the solver has its own ways out.
+start_lines(problem::FitProblem, rows) = [
+    "initial model: its deviation from the training points"
+    "  " .* deviation_lines(problem, rows)
+]
+
+# The change of a value, in percent of the one before.
+change_text(x, before) =
+    before == x ? "0" : iszero(before) ? "-" : brief(100 * (x - before) / abs(before))
+
+bound_text(status::Symbol) = status === :inside ? "-" : "at the $status bound"
+
+# The free parameters `θ` as a table, with the values that they had `before`.
+function parameter_lines(problem::FitProblem, θ, before)
+    table = map(bound_report(problem, θ), before) do r, x
+        String[
+            string(r.name),
+            short(r.value),
+            short(x),
+            change_text(r.value, x),
+            bound_text(r.status),
+        ]
+    end
+    return aligned(["parameter", "value", "before", "change [%]", "bound"], table, 1)
+end
+
+# The parameters and the deviations of the groups in the middle of a fit.
+function log_tables(log::FitLog, problem::FitProblem, title, θ, before, rows, subset)
+    log_section(log)
+    log_line(log, "    $title")
+    foreach(l -> log_line(log, "      " * l), parameter_lines(problem, θ, before))
+    log_section(log)
+    log_line(log, "    $title: the deviation from the $(SUBSET_NAMES[subset]) points")
+    lines =
+        rows === nothing ? ["the model cannot be calculated there"] :
+        deviation_lines(problem, rows)
+    foreach(l -> log_line(log, "      " * l), lines)
+    return log_section(log)
+end
+
+const SUBSET_NAMES = (; train = "training", validation = "validation", test = "test")
+
+# The parameters before and after a round of the balance; a fit without a vector of parameters (the
+# coefficients of a Helmholtz equation) has no such table.
+log_round(before, after, round::Int) = nothing
+function log_round(before::FitResult, after::FitResult, round::Int)
+    log = CURRENT_LOG[]
+    log isa FitLog || return nothing
+    takes_lines(log) || return nothing
+    log_section(log)
+    log_line(log, "  the parameters after round $round of the balance, and before it")
+    lines = parameter_lines(after.problem, after.θ, before.θ)
+    foreach(l -> log_line(log, "    " * l), lines)
+    return log_section(log)
+end
+
+"""
+    log_result(log, problem, θ, start, rows; title)
+
+Write in the `log` what a fit did to the `problem`: its free parameters, from `start` to `θ`, with their
+bounds (nothing without a `start`), and the deviations of each group before (`rows`, those of the
+initial model that [`log_summary`](@ref) returns) and after the fit, `θ` or a model. The deviations are
+those of the training points; the validation and the test points have their mean.
+"""
+function log_result(
+    log,
+    problem::FitProblem,
+    θ,
+    start,
+    rows;
+    title::AbstractString = "result",
+)
+    log isa FitLog || return nothing
+    takes_lines(log) || return nothing
+    log_section(log)
+    if start !== nothing
+        log_line(log, "$title: the parameters before and after the fit")
+        header = ["parameter", "start", "final", "change [%]", "lower", "upper", "bound"]
+        table = map(bound_report(problem, θ), start) do r, x
+            String[
+                string(r.name),
+                short(x),
+                short(r.value),
+                change_text(r.value, x),
+                isfinite(r.lower) ? short(r.lower) : "-",
+                isfinite(r.upper) ? short(r.upper) : "-",
+                bound_text(r.status),
+            ]
+        end
+        foreach(l -> log_line(log, "  " * l), aligned(header, table, 1))
+        log_section(log)
+    end
+    after = map(s -> deviation_rows(problem, θ, s), FIT_SUBSETS)
+    log_line(log, "$title: the deviations before and after the fit")
+    lines = result_lines(problem, rows, after...)
+    foreach(l -> log_line(log, "  " * l), lines)
+    return log_section(log)
+end
+
+result_lines(::FitProblem, rows, ::Nothing, validation, test) =
+    ["the model cannot be calculated at the training points"]
+function result_lines(problem::FitProblem, rows, train, validation, test)
+    header = [
+        "property",
+        "phase",
+        "points",
+        "AAD before",
+        "AAD",
+        "bias",
+        "max",
+        "AAD validation",
+        "AAD test",
+        "unit",
+        "without a value",
     ]
+    aad(r, i) = r === nothing ? "-" : brief(r[i].mean_abs)
+    table = map(eachindex(train)) do i
+        r = train[i]
+        String[
+            r.property,
+            brief_phase(r),
+            string(r.n),
+            aad(rows, i),
+            brief(r.mean_abs),
+            brief(r.bias),
+            brief(r.max_abs),
+            aad(validation, i),
+            aad(test, i),
+            deviation_unit(problem, r.property),
+            string(r.missing),
+        ]
+    end
+    return aligned(header, table, 2)
 end
 
 # The loss and the deviation of a problem: the deviation of most properties, and the properties that
@@ -178,27 +306,47 @@ end
 
 Write in the `log` of a fit what it is about to use: the `title`, the `details` (lines of text, such
 as the parameters of a plan), the statistics of the data of the `problem`, its loss, and the
-deviations of the initial model `start` (its parameters, or a model). Nothing is calculated for a log
-that writes nothing.
+deviations of the initial model `start` (its parameters, or a model), which it returns for
+[`log_result`](@ref) (`nothing` without them). Nothing is calculated for a log that writes nothing.
 """
 function log_summary(
     log,
     problem::FitProblem,
     start;
     title::AbstractString,
-    details = String[],
+    details::AbstractVector{<:AbstractString} = String[],
 )
-    (log === nothing || log.level === :quiet) && return nothing
+    (log isa FitLog && log.level !== :quiet) || return nothing
     write_lines(lines) = foreach(l -> log_line(log, "  " * l), lines)
+    log_section(log)
     log_line(log, "fit: $title")
-    write_lines(details)
+    indented(l::AbstractString) = startswith(l, ' ')
+    for (k, l) in enumerate(details)
+        # a part of the plan begins at a heading, or after the indented lines of another one
+        starts = !indented(l) && (endswith(l, ':') || (k > 1 && indented(details[k-1])))
+        starts && log_section(log)
+        write_lines((l,))
+    end
+    log_section(log)
     write_lines(data_lines(problem.data))
-    write_lines([loss_line(problem)])
+    log_section(log)
+    write_lines((loss_line(problem),))
+    log_section(log)
     # apart, since the first evaluation of a model takes the longest
-    start === nothing ||
+    rows = nothing
+    if start === nothing
+        write_lines(("initial model: none, the equation starts without coefficients",))
+    else
         log_step("calculating the initial model (a new session compiles it here)")
-    write_lines(start_lines(problem, start))
-    return nothing
+        rows = deviation_rows(problem, start, :train)
+        write_lines(
+            rows === nothing ?
+            ["initial model: it cannot be calculated at the training points"] :
+            start_lines(problem, rows),
+        )
+    end
+    log_section(log)
+    return rows
 end
 
 # A problem with the data of a fit whose solver has no `FitProblem`, for the deviations of `model`.
@@ -227,17 +375,36 @@ end
 plan_details(plan::HelmholtzPlan) =
     [chopprefix(l, "  ") for l in eachline(IOBuffer(sprint(show_equation, plan)))]
 
-# The weights of a round of the balance, and why the loss is another one from here.
-function log_weights(groups, weights)
+# The weights of a round of the balance and where they come from, and why the loss is another one from
+# here. The scales are fractions, `NaN` when a group has none.
+function log_weights(groups, weights, earlier, scales)
     log = CURRENT_LOG[]
-    (log === nothing || log.level === :quiet || isempty(groups)) && return nothing
-    name(i) = "$(groups[i].property), $(brief_phase(groups[i]))"
-    low, high = argmin(weights), argmax(weights)
+    log isa FitLog || return nothing
+    (takes_lines(log) && !isempty(groups)) || return nothing
     log_line(
         log,
-        "  new weights, from the uncertainty of the data and the deviation of the model: " *
-        "$(brief(weights[low])) ($(name(low))) to $(brief(weights[high])) ($(name(high)))",
+        "  new weights, from the uncertainty of the data and the deviation of the model",
     )
+    header = [
+        "property",
+        "phase",
+        "uncertainty (k = 1) [%]",
+        "model deviation [%]",
+        "weight before",
+        "weight",
+    ]
+    table = map(eachindex(groups)) do i
+        String[
+            groups[i].property,
+            brief_phase(groups[i]),
+            brief(100 * scales.measurement[i]),
+            brief(100 * scales.model[i]),
+            brief(earlier[i]),
+            brief(weights[i]),
+        ]
+    end
+    foreach(l -> log_line(log, "    " * l), aligned(header, table, 2))
     log_line(log, "  the loss has other weights now: do not compare it with the one before")
+    log_section(log)
     return nothing
 end

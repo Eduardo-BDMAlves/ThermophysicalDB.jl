@@ -166,7 +166,7 @@ The critical temperature, pressure and density are not data of the default fit o
 fit_model(db, PCSAFT, ["ethanol"]; critical_point = true)
 ```
 
-While it runs, the fit writes its own log ([`FitLog`](@ref)), apart from the log of the database (`audit.log`): a line for each step before the fit (the points, the data, the parameters and the first calculation of the model, which a new session compiles), a summary of what the fit uses, one line when each stage of the solver starts and another when it ends (its loss before and after, its iterations, its time and the points without a value), one for each round of the balance and one at the end. In a terminal a line at the bottom moves while the fit works: what it does now, the time since it began, the iterations and the best loss. Another thread draws it, so the time also moves during a long calculation (with `julia -t 1,0`, a single thread, it moves only between the iterations). `log = :verbose` adds a line every few iterations, `log = :quiet` silences it, and `FitLog(; file = "fit.log")` also writes the lines to a file, with the time of day.
+While it runs, the fit writes its own log ([`FitLog`](@ref)), apart from the log of the database (`audit.log`): a line for each step before the fit (the points, the data, the parameters and the first calculation of the model, which a new session compiles), a summary of what the fit uses, one line when each stage of the solver starts and another when it ends (its loss before and after, its iterations, its time and the points without a value), one for each round of the balance and one at the end. An empty line separates the sections. In a terminal a line at the bottom moves while the fit works: what it does now, the time since it began, the iterations and the best loss. Another thread draws it, so the time also moves during a long calculation (with `julia -t 1,0`, a single thread, it moves only between the iterations). `log = :verbose` adds a line every few iterations, `log = :quiet` silences it, and `FitLog(; file = "fit.log")` also writes the lines to a file, with the time of day.
 
 The summary comes before the solver, so that you see what a fit uses without a plan of your own:
 
@@ -175,7 +175,16 @@ The summary comes before the solver, so that you see what a fit uses without a p
 - the loss, the deviation and the rounds of the balance;
 - the deviations of the initial model from the training points of each group, and how many points it gives no value for.
 
-The last part calculates the model once at every training point, which takes a while for a mixture with a flash; `log = :quiet` leaves the summary out. After each round of the balance a line gives the smallest and the largest weight: the loss of a round has the weights of that round, so it does not compare with the loss of the round before.
+The last part calculates the model once at every training point, which takes a while for a mixture with a flash; `log = :quiet` leaves the summary out.
+
+While the solver runs, the log keeps what each part of the fit did:
+
+- after each stage of the solver that changes the parameters, their values before and after it, and the deviations of each group of data;
+- at each round of the balance, the uncertainty and the deviation that the weight of each group comes from, and then the parameters before and after the round. The loss of a round has the weights of that round, so it does not compare with the loss of the round before;
+- in a fit in stages, a title for each fit (`=== fit 1 of 3: ethanol ===`);
+- at the end, the parameters and the deviations before and after the whole fit, with the mean deviation of the validation and the test points.
+
+`log = FitLog(; file = "fit.log")` keeps all of this in a file, with the time of each line, and adds what the screen does not have: every iteration of every solver, with its loss, the parameters and the loss of each group. There you see, for example, a solver that lowers the loss of one property at the cost of another. The messages of the package (`@info` and `@warn`) go to the file as well.
 
 ## Fitting the parameters of the equation
 

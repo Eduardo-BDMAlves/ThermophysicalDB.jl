@@ -47,6 +47,10 @@ end
     @test occursin(r"b0 +from 60.0 in \[10.0, 300.0\]", summary)
     @test occursin("data: 15 training, 0 validation and 0 test points of", summary)
     @test occursin(r"Mass density +Liquid +15 +15/0/0", summary)
+    # the units in brackets, in the headers and in the rows
+    @test occursin(r"T \[K\] +p \[kPa\] +values +unit", summary)
+    @test occursin(" [kg/m3]", summary) &&
+          occursin(r"max +unit +without a value\n.+ \[%\] +0\n", summary)
     @test occursin("balance of the groups: none, the data have one group", summary)
     @test occursin("loss: HuberLoss(1.0) of ln(exp / calc) in %", summary)
     start = group_report(result.problem, [60.0, -0.3, 0.2])
@@ -54,10 +58,31 @@ end
         ThermophysicalDB.brief(only(start).mean_abs),
         last(split(summary, "initial model: ")),
     )
-    # the file has the same lines, with the time
+    # after the solver: the parameters and the deviations after a stage, and those of the whole fit
+    @test occursin(r"after levenberg_marquardt\n +parameter +value +before", text)
+    @test occursin("after levenberg_marquardt: the deviation from the training", text)
+    @test occursin(r"parameter +start +final +change \[%\] +lower +upper\n +b0 +60.0", text)
+    @test occursin(r"property +phase +points +AAD before +AAD", text)
+    # the file has the lines of the screen, with the time, and every iteration of the solvers
     lines = readlines(file)
-    @test length(lines) == count(==('\n'), text)
+    @test occursin("iteration          loss            b0", join(lines, "\n"))
+    untimed = [chop(l; head = min(21, length(l)), tail = 0) for l in lines]
+    on_screen = filter(!contains("iteration "), split(text, '\n'; keepempty = false))
+    @test issubset(on_screen, untimed)
+    rows = filter(contains(r"^ +\d+ +[\d.e-]+ +[\d.e-]+ "), untimed)
+    history = result.history
+    @test length(rows) == length(history.iteration)
+    last_row = split(last(rows))
+    @test last_row[2] == ThermophysicalDB.short(history.loss[end])
+    @test last_row[3:5] == ThermophysicalDB.short.(history.parameters[end])
+    @test length(last_row) == 5 + length(history.groups)
     @test occursin(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d  fit: selecting", first(lines))
+    # an empty line between the sections, never two, and none inside a table
+    @test occursin("\n\n  parameters:\n", text) && occursin("\n\n  solver: ", text)
+    @test occursin("\n\n  data: 15 training", text) && occursin("\n\n  loss: ", text)
+    @test occursin("\n\nfit: preparing the solver", text)
+    @test occursin(r"  property .+ weight\n +Mass density", summary)
+    @test !occursin("\n\n\n", text) && !startswith(text, "\n") && endswith(text, "\n\n")
     # quiet, and the keywords of fit_parameters
     quiet = IOBuffer()
     r = fit_model(
@@ -135,14 +160,19 @@ end
     @test occursin("balance of the groups: 2 rounds after the first fit", text)
     @test count("new weights, from the uncertainty", text) == 2
     @test count("do not compare it with the one before", text) == 2
+    @test count(r"model deviation \[%\] +weight before +weight", text) == 2
+    @test occursin("the parameters after round 2 of the balance", text)
 end
 
 @testitem "FitLog: the line at the bottom moves during a long calculation" tags = [:unit] begin
     using ThermophysicalDB
     T = ThermophysicalDB
+    @test T.short(1.8618800000000002e-18) == "1.86188e-18" && T.short(95.0) == "95.0"
+    @test T.brief(0.0400000001) == "0.04" && T.brief(1984) == "1984" && T.brief(NaN) == "-"
     @test T.clock(5.9) == "0:05" && T.clock(65) == "1:05"
     io = IOBuffer()
-    log = FitLog(; io, progress = true)
+    file = joinpath(mktempdir(), "fit.log")
+    log = FitLog(; io, progress = true, file)
     # a calculation that never yields
     function work(l, seconds)
         T.log_step("working")
@@ -159,7 +189,12 @@ end
     @test value && only(logs).message == "a message"
     text = String(take!(io))
     # the step has a line of its own, above the line at the bottom, which is erased at the end
-    @test occursin("fit: working\n", text) && endswith(text, "\r\e[K")
+    @test occursin("fit: working\n", text) && endswith(text, T.ERASE_LINE * "\n")
+    # the message goes to the file as well, without the path of the code
+    @test contains(readlines(file)[1], "fit: working") && isempty(readlines(file)[2])
+    @test endswith(readlines(file)[3], "Info: a message")
+    # no carriage return: the terminal of Windows may drop it, and the lines would be mixed
+    @test !occursin('\r', text)
     Threads.nthreads(:default) + Threads.nthreads(:interactive) > 1 &&
         @test count("Time: ", text) >= 2
     # nothing is drawn after the end, nor by a log without the bar
@@ -167,7 +202,19 @@ end
     sleep(2 * T.CLOCK_INTERVAL)
     @test isempty(take!(io))
     T.with_fit_log(l -> work(l, 0.0), FitLog(; io, progress = false))
-    @test String(take!(io)) == "fit: working\n"
+    @test String(take!(io)) == "fit: working\n\n"
+    # a step after a fit has no bar of that fit, and its clock goes on
+    l = FitLog(; io, progress = true)
+    l.bar, l.loss = T.iteration_bar(l, 10), 1.5
+    l.began -= 65
+    T.with(() -> T.log_step("next"), T.CURRENT_LOG => l)
+    @test l.bar isa T.ProgressMeter.ProgressUnknown
+    T.draw_bar!(l)
+    text = String(take!(io))
+    @test occursin("Time: 0:01:0", text) && !occursin("ETA", text)
+    # the title of a fit in stages
+    T.with_fit_log(l -> T.log_part(2, 3, "water"), FitLog(; io, progress = false))
+    @test String(take!(io)) == "=== fit 2 of 3: water ===\n\n"
     # an error ends the line too, and `nothing` is no log
     @test_throws ErrorException T.with_fit_log(l -> error("x"), log)
     @test log.bar === nothing && T.with_fit_log(isnothing, nothing)

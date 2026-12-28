@@ -205,15 +205,24 @@ function note!(g::GuardedLoss, θ::AbstractVector, l::Real)
     return g
 end
 
-# The number of points of the subset that the model has no value for at `θ`.
-function unsolved_points(problem::FitProblem, θ::Vector{Float64}, subset::Symbol)
+# The deviations of each group at `θ` (or of a model), `nothing` where the model cannot be calculated.
+function deviation_rows(problem::FitProblem, θ, subset::Symbol)
     return try
-        sum(r -> r.missing, group_report(problem, θ; subset); init = 0)
+        group_report(problem, θ; subset)
     catch err
         is_numerical_error(err) || rethrow()
-        npoints(problem.data, subset)
+        nothing
     end
 end
+
+deviation_rows(::FunctionTarget, θ, ::Symbol) = nothing
+
+# The number of points of the subset that the model has no value for at `θ`, from its deviations.
+unsolved_points(problem::FitProblem, rows, subset::Symbol) =
+    rows === nothing ? npoints(problem.data, subset) : sum(r -> r.missing, rows; init = 0)
+unsolved_points(problem::FitProblem, θ::Vector{Float64}, subset::Symbol) =
+    unsolved_points(problem, deviation_rows(problem, θ, subset), subset)
+unsolved_points(::FunctionTarget, ::Nothing, ::Symbol) = 0
 
 unsolved_points(::FunctionTarget, θ::Vector{Float64}, ::Symbol) = 0
 
@@ -257,17 +266,48 @@ mutable struct RobustSearch{G<:GuardedLoss}
     stopped::Bool                       # by the caller
     # the points without a value at the best point (-1: not known)
     lost::Int
+    # the parameters of the last table of the log
+    const shown::Vector{Float64}
     const log::Union{Nothing,FitLog}
 end
 
 remaining(s::RobustSearch) = s.maxiters - s.recorder.monitor.iterations
 
-# A row of the stages, in the log as well.
-function push_stage!(s::RobustSearch, row)
+# A row of the stages, in the log as well, with the parameters and the deviations when they are not
+# those of the last table. `rows` are the deviations at the best point, when they are known.
+function push_stage!(s::RobustSearch, row; rows = nothing)
     push!(s.stages, row)
     log_stage_end!(s.log, row)
+    log_state!(s, "after $(row.method)", s.loss.θ; rows)
     return s.stages
 end
+
+const SHOWN_CHANGE = 1.0e-5
+
+function log_state!(s::RobustSearch, title::String, θ::Vector{Float64}; rows = nothing)
+    log, problem = s.log, s.loss.problem
+    log isa FitLog || return nothing
+    problem isa FitProblem || return nothing
+    (takes_lines(log) && !log.inner) || return nothing
+    # the last digits, which a stage that confirms the result changes, are not worth a table
+    all(((x, y),) -> isapprox(x, y; rtol = SHOWN_CHANGE), zip(θ, s.shown)) && return nothing
+    rows === nothing && (rows = deviation_rows(problem, θ, s.loss.subset))
+    log_tables(log, problem, title, θ, s.shown, rows, s.loss.subset)
+    copyto!(s.shown, θ)
+    return nothing
+end
+
+# The names of the values of an iteration in the file: the parameters and, when the history has
+# them, the losses of the groups, by the position of the group.
+function iteration_columns(s::RobustSearch)
+    problem, r = s.loss.problem, s.recorder
+    problem isa FitProblem || return String[]
+    names = collect(String, string.(free_names(problem.space)))
+    records_groups(r) && append!(names, ("loss_$i" for i in eachindex(problem.data.groups)))
+    return names
+end
+
+records_groups(r::Recorder) = r.level === :full && r.history !== nothing
 
 # The bar of the log follows the iterations of a search; the inner search of the start has its
 # own count, so it only names its stage.
@@ -276,7 +316,14 @@ function follow_log!(s::RobustSearch, user)
     log === nothing && return user
     monitor_of() = s.recorder.monitor
     return (state, l) -> begin
-        log_iteration!(log, monitor_of().iterations, s.loss.best)
+        iteration, r = monitor_of().iterations, s.recorder
+        θ = state.u .* r.scale
+        history = r.history
+        # the recorder has just added this iteration to the history
+        values =
+            history !== nothing && records_groups(r) ? [θ; history.group_losses[end]] : θ
+        log_values!(log, iteration, l, values)
+        log_iteration!(log, iteration, s.loss.best)
         user === nothing ? false : user(state, l)
     end
 end
@@ -302,6 +349,7 @@ function run_stage!(
 )
     g, r = s.loss, s.recorder
     log_stage_start!(s.log, stage_name(stage))
+    log_columns!(s.log, iteration_columns(s))
     before, θ_before = g.best, copy(g.θ)
     s.lost < 0 && (s.lost = unsolved_points(g.problem, g.θ, g.subset))
     counted = r.monitor.iterations
@@ -320,10 +368,12 @@ function run_stage!(
     r.segment += 1
     improved = improves(before, g.best)
     status = improved ? :improved : isempty(message) ? :confirmed : :failed
+    rows = nothing
     if improved
         # a lower loss with more points without a value is not better: those points count by their
         # estimate, so a stage would trade the points for it
-        lost = unsolved_points(g.problem, g.θ, g.subset)
+        rows = deviation_rows(g.problem, g.θ, g.subset)
+        lost = unsolved_points(g.problem, rows, g.subset)
         if lost > s.lost
             message = "it left $(lost - s.lost) more points without a value"
             g.θ, g.best = θ_before, before
@@ -341,7 +391,8 @@ function run_stage!(
             evaluations = r.monitor.iterations - counted,
             status,
             message,
-        ),
+        );
+        rows,
     )
     return improved
 end
@@ -455,6 +506,8 @@ function run_probed_chain!(s::RobustSearch, lo, hi; step = nothing)
         if unsolved_points(g.problem, g.θ, g.subset) > lost
             g.θ, g.best = θ, best
             s.lost = lost
+            log_note(s.log, "these stages left more points without a value: undone")
+            log_state!(s, "the parameters from before these stages", g.θ)
             break
         end
     end
@@ -557,6 +610,7 @@ function start_from!(
         empty(s.stages),
         false,
         -1,
+        copy(θ0),
         s.log,
     )
     search.recorder.user = follow_log!(search, nothing)
@@ -589,6 +643,8 @@ function run_from_start!(s::RobustSearch, θ0::Vector{Float64}, lo, hi, confirme
     g = s.loss
     θ, best = copy(g.θ), g.best
     g.best, g.θ = Inf, copy(θ0)
+    log_note(s.log, "again from the start of the problem")
+    copyto!(s.shown, θ0)
     g(θ0 ./ g.scale)
     s.lost = -1
     from_start = g.best
@@ -630,6 +686,8 @@ function run_from_search!(
     g = s.loss
     θ, best = copy(g.θ), g.best
     g.best, g.θ = Inf, copy(θ0)
+    log_note(s.log, "again from a search at the measured states")
+    copyto!(s.shown, θ0)
     start_from!(s, quick, θ0, lo, hi, grid, maxiters)
     from_search = g.best
     again = run_probed_chain!(s, lo, hi; step = ROBUST_CHECK_STEP)
@@ -718,6 +776,7 @@ function robust_fit(
         empty(eltype(fieldtype(RobustSolution, :stages))[]),
         false,
         -1,
+        copy(θ0),
         fit_log(log),
     )
     callback === nothing || (
@@ -802,6 +861,7 @@ function robust_fit(
         search.stopped ? :Terminated :
         monitor.stop === :validation ? :EarlyStopped :
         confirmed ? :Success : remaining(search) <= 0 ? :MaxIters : :Stalled
+    log_state!(search, "the parameters of the result", θ)
     log_finish!(search.log, retcode, objective(problem, θ; subset), lost)
     return FitResult(
         problem,

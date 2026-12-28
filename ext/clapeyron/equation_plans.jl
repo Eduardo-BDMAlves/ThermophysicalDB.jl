@@ -385,7 +385,7 @@ function helmholtz_fit(
         "fit: $(plan.name), $(ThermophysicalDB.npoints(plan.data, :train)) points in $(length(plan.data.groups)) groups, $(length(plan.terms)) coefficients of a Helmholtz equation",
     )
     start = all(iszero, plan.terms.n) ? nothing : start_model(plan)
-    ThermophysicalDB.log_summary(
+    rows = ThermophysicalDB.log_summary(
         log,
         ThermophysicalDB.model_problem(
             plan.data,
@@ -417,6 +417,7 @@ function helmholtz_fit(
             log,
             "fit: $(result.retcode), loss $(text(before)) -> $(text(after)) in $(fit.iterations) iterations, $(ThermophysicalDB.seconds(time() - started))",
         )
+        ThermophysicalDB.log_result(log, result.problem, result.model, nothing, rows)
     end
     return result
 end
@@ -600,7 +601,10 @@ function staged_multifluid(source, base, components; pures, pure_options, log, k
     names = collect(String, components)
     given = map(given_pure, pure_tuple(pures))
     keys_ = get(kwargs, :component_keys, nothing)
-    fits = map(missing_fluids(base, names, given)) do name
+    missing_ones = missing_fluids(base, names, given)
+    parts = length(missing_ones) + 1
+    fits = map(missing_ones) do name
+        ThermophysicalDB.log_part(findfirst(==(name), missing_ones), parts, name)
         keyed =
             keys_ === nothing ? (;) :
             (; component_keys = [keys_[findfirst(==(name), names)]])
@@ -613,6 +617,7 @@ function staged_multifluid(source, base, components; pures, pure_options, log, k
             options_of(pure_options, name)...,
         )
     end
+    ThermophysicalDB.log_part(parts, parts, join(names, " + "))
     mixture = ThermophysicalDB.fit_model(
         multifluid_plan(source, base, names; pures = (given..., fits...), kwargs...);
         log,

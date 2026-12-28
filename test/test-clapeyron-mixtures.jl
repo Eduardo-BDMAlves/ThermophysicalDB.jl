@@ -917,7 +917,14 @@ end
     @test r.mixture.model.model.alpha.params.acentricfactor.values[1] ≈
           co2.parameters.acentricfactor
     @test r.mixture.parameters.k12 ≈ 0.1 atol = 0.02
-    together = staged(; joint = true).joint
+    io = IOBuffer()
+    together = staged(; joint = true, log = FitLog(; io)).joint
+    # each fit has its title in the log
+    text = String(take!(io))
+    @test occursin("=== fit 1 of 3: carbon dioxide ===", text)
+    @test occursin("=== fit 2 of 3: carbon dioxide + methane ===", text)
+    @test occursin("=== fit 3 of 3: the pure fluids and the pairs together ===", text)
+    @test count("result: the parameters before and after the fit", text) == 3
     @test free(together) == [:k12, :acentricfactor_1]
     @test together.losses.train <= r.mixture.losses.train * (1 + 1e-8)
     @test_throws ArgumentError fit_model(db, PR, COMPONENTS; stages = :pairs)

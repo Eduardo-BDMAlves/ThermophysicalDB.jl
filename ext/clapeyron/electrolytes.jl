@@ -1421,18 +1421,22 @@ function electrolyte_fit(
         solver...,
     )
     first_stage = stage_parameters(model, :ions, measured)
+    parts = isempty(first_stage) ? 1 : 2 + joint
     isempty(first_stage) &&
         stages === :ions_then_salts &&
         throw(ArgumentError("the data have no salts that share ions: use `stages = :auto`"))
     of_ions = nothing
     if !isempty(first_stage)
+        ThermophysicalDB.log_part(1, parts, "the ions with the solvent and each other")
         of_ions = run(model, first_stage)
         model = with_fitted(of_ions.model, first_stage)
     end
     second = stage_parameters(model, :salts, measured)
+    parts > 1 && ThermophysicalDB.log_part(2, parts, "the pair of ions of each salt")
     of_salts = run(model, second)
     together = nothing
     if joint && of_ions !== nothing
+        ThermophysicalDB.log_part(3, parts, "the parameters of both together")
         together = run(of_salts.model, unique(p -> p.name, [first_stage; second]))
     end
     return (; ions = of_ions, salts = of_salts, joint = together)

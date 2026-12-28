@@ -783,6 +783,10 @@ function refit_in_history_box(backend, balanced::FitProblem, previous::FitResult
     narrowed = with_bounds(balanced, box...)
     next = fit_backend(Val(backend), narrowed; options...)
     if at_inner_side(next.θ, box..., lower, upper)
+        log_note(
+            CURRENT_LOG[],
+            "a parameter ended at a side of the box of the last rounds: again with the bounds of the problem",
+        )
         again = fit_backend(Val(backend), balanced; merge(options, (; initial = next.θ))...)
         # read once: a check of `next.history` does not narrow it
         first_part, second_part = next.history, again.history

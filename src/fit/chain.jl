@@ -437,6 +437,7 @@ function SciMLBase.__solve(
         empty(eltype(fieldtype(RobustSolution, :stages))[]),
         false,
         -1,
+        copy(θ0),
         nothing,
     )
     callback === nothing || (

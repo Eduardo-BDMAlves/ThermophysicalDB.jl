@@ -203,7 +203,7 @@ function fit_report(
     properties = [g.property for g in data.groups]
     formula, unit = deviation_text(p.deviation, properties)
     same = allequal(deviation_text(deviation_of(p.deviation, q)) for q in properties)
-    title = "$(name): deviation $(formula)$(same ? " in $(unit)" : ""), points of the $(used) subset"
+    title = "$(name): deviation $(formula)$(same ? " [$(unit)]" : ""), points of the $(used) subset"
     return FitReport(
         String(name),
         r.retcode,

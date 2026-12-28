@@ -49,6 +49,9 @@ using PrecompileTools: @compile_workload, @setup_workload
             draw_bar!(log)
             log_iteration!(log, 1, 1.0)
             log_line(log, "fit")
+            log_columns!(log, ["a"])
+            log_values!(log, 1, 1.0, [1.0])
+            log_section(log)
         end
         with_fit_log(identity, FitLog(; io, progress = true))
         with_fit_log(identity, :normal)

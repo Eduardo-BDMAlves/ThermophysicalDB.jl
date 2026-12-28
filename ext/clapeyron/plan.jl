@@ -335,8 +335,12 @@ function staged_fit(source, eos, components, submodels, rest, pure, pure_options
         given[only(Clapeyron.component_list(pure_model(r)))] = r
     end
     solver = (; (k => v for (k, v) in pairs(rest) if k in STAGE_KEYWORDS)...)
-    pures = map(collect(String, components)) do name
+    names = collect(String, components)
+    missing_ones = filter(name -> !haskey(given, name), names)
+    parts = length(missing_ones) + 1 + joint
+    pures = map(names) do name
         haskey(given, name) && return given[name]
+        ThermophysicalDB.log_part(findfirst(==(name), missing_ones), parts, name)
         return ThermophysicalDB.fit_model(
             source,
             eos,
@@ -348,6 +352,7 @@ function staged_fit(source, eos, components, submodels, rest, pure, pure_options
         )
     end
     sites = (; (k => v for (k, v) in pairs(pure) if k !== :pures)...)
+    ThermophysicalDB.log_part(length(missing_ones) + 1, parts, join(names, " + "))
     mixture = ThermophysicalDB.fit_model(
         source,
         eos,
@@ -361,6 +366,7 @@ function staged_fit(source, eos, components, submodels, rest, pure, pure_options
     if joint
         free = joint_parameters(mixture, pures)
         mixture_options = (; (k => v for (k, v) in pairs(rest) if k !== :free)...)
+        ThermophysicalDB.log_part(parts, parts, "the pure fluids and the pairs together")
         together = ThermophysicalDB.fit_model(
             source,
             eos,
