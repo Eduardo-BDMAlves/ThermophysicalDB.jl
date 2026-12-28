@@ -7,6 +7,12 @@ repos:
         entry: found Copier update rejection files; review them and remove them
         language: fail
         files: "\\.rej$"
+      # Scripts and leftovers of a manual test stay on the computer of who wrote them
+      - id: local-leftovers
+        name: files of local tests
+        entry: found files of a local test or marked to be deleted; remove them from the commit
+        language: fail
+        files: "(?i)(^|/)(_?to_?delete|delete_?me|scratch|scratchpad|sandbox|playground|examples)[^/]*(/|$)"
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0
     hooks:
