@@ -345,7 +345,7 @@ end
 
 """
     fit_families(data, models; critical = nothing, parameters = Dict(), subset = :test,
-                 loss = SquaredLoss(), deviation = PropertyDeviations(), penalty = 1000.0,
+                 loss = HuberLoss(), deviation = PropertyDeviations(), penalty = 1000.0,
                  options = Dict(), derivative_free = nothing, kwargs...) -> FitComparison
 
 Fits several families of equations of state to the same `data` and compares them, see
@@ -362,7 +362,7 @@ function fit_families(
     critical = nothing,
     parameters = Dict(),
     subset::Symbol = :test,
-    loss = SquaredLoss(),
+    loss = HuberLoss(),
     deviation = PropertyDeviations(),
     penalty::Real = 1.0e3,
     options = Dict(),

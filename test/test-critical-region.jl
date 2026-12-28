@@ -164,7 +164,8 @@ end
     # the loss is the same with the region apart, and its weight acts on it alone
     loss(; kwargs...) = begin
         data = fit_data(rows, model; split = nothing, kwargs...)
-        ThermophysicalDB.fit_loss(data, model)
+        # (a sum of squares: the Huber loss already limits what the region adds)
+        ThermophysicalDB.fit_loss(data, model; loss = SquaredLoss())
     end
     @test loss(; critical_region = CriticalRegion(weight = 1.0)) ≈
           loss(; critical_region = nothing) rtol = 1e-12

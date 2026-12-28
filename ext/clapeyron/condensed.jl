@@ -7,6 +7,7 @@ const LIQUID_LIQUID = "Liquid-liquid equilibrium temperature"
 const SOLID_LIQUID = "Solid-liquid equilibrium temperature"
 const LIQUID_FRACTION = ThermophysicalDB.LIQUID_FRACTION
 const SOLUBILITY = ThermophysicalDB.SOLUBILITY
+const BINODAL = ThermophysicalDB.BINODAL
 
 # ---- two liquids ------------------------------------------------------------------------------
 
@@ -312,6 +313,14 @@ function register_condensed!()
             unit = "K",
         )
     end
+    register_property!(
+        MIXTURE,
+        BINODAL,
+        BinodalComposition();
+        args = (:temperature, :pressure, :component, :composition),
+        phased = false,
+        unit = "1",
+    )
     register_property!(
         MIXTURE,
         LIQUID_FRACTION,

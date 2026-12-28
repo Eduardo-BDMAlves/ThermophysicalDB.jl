@@ -522,7 +522,7 @@ end
 # A loss as a least-squares residual: the signed root of twice the loss, so that half its square is
 # the loss of the point.
 signed_root(::SquaredLoss, r) = r
-signed_root(l::ThermophysicalDB.HuberLoss, r) =
+signed_root(l::HuberLoss, r) =
     abs(r) <= l.delta ? r : copysign(sqrt(l.delta * (2 * abs(r) - l.delta)), r)
 signed_root(l, r) = throw(
     ArgumentError(
@@ -751,7 +751,7 @@ function ThermophysicalDB.departure_problem(
     pairs = nothing,
     structure::Symbol = :gerg2008_generalized,
     start = :auto,
-    loss = SquaredLoss(),
+    loss = HuberLoss(),
     deviation = PropertyDeviations(),
     penalty::Real = 10.0,
 )
@@ -842,7 +842,7 @@ function ThermophysicalDB.fit_departure(
     pairs = nothing,
     structure::Symbol = :gerg2008_generalized,
     start = :auto,
-    loss = SquaredLoss(),
+    loss = HuberLoss(),
     deviation = PropertyDeviations(),
     penalty::Real = 10.0,
     kwargs...,

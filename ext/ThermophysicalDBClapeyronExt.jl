@@ -25,6 +25,7 @@ using ThermophysicalDB:
     PairParameter,
     ParameterSpace,
     SquaredLoss,
+    HuberLoss,
     StopRules,
     FitMonitor,
     forget!,
@@ -62,9 +63,11 @@ include("clapeyron/ideal.jl")
 include("clapeyron/groups.jl")
 include("clapeyron/activity.jl")
 include("clapeyron/condensed.jl")
+include("clapeyron/binodal.jl")
 include("clapeyron/henry.jl")
 include("clapeyron/correlations.jl")
 include("clapeyron/catalogue.jl")
+include("clapeyron/virial.jl")
 include("clapeyron/fittable.jl")
 include("clapeyron/plan.jl")
 include("clapeyron/electrolytes.jl")
@@ -145,6 +148,12 @@ end
 
 # The critical point and the saturation pressure of the model, for the regions of the statistics of a fit.
 function ThermophysicalDB.region_context(m::ClapeyronModel)
+    # an equation with no liquid takes the critical point of its parameters
+    if m.model isa Clapeyron.SecondVirialModel
+        params = m.model.params
+        length(params.Tc.values) == 1 || return nothing
+        return (; Tc = params.Tc.values[1], pc = params.Pc.values[1], saturation = _ -> NaN)
+    end
     try
         Tc, pc, _ = Clapeyron.crit_pure(m.model)
         saturation = function (T)
@@ -201,6 +210,7 @@ ThermophysicalDB.model_args(m::ClapeyronModel, property::AbstractString) =
     property_spec(is_correlation(m) ? CORRELATION : FAMILY, property).args
 
 ThermophysicalDB.supports_property(m::ClapeyronModel, property::AbstractString) =
+    is_virial(m) ? virial_supports(is_mixture(m) ? MIXTURE : FAMILY, property) :
     is_mixture(m) ? mixture_supports(m, property) :
     is_correlation(m) ? correlation_supports(m, property) :
     haskey(get(ThermophysicalDB.PROPERTY_REGISTRY, FAMILY, ()), property)
@@ -218,7 +228,7 @@ ThermophysicalDB.state_molar_mass(m::ClapeyronModel) =
     length(m.model) == 1 ? Float64(Clapeyron.molecular_weight(m.model)) : NaN
 
 ThermophysicalDB.state_pressure(m::ClapeyronModel, density, temperature, composition = ()) =
-    state_pressure(m.model, density, temperature, composition)
+    state_pressure(calculated(m), density, temperature, composition)
 
 # The mole numbers of the components from the mole fractions of the conditions: all of them
 # (`z1, z2, ...`, in the order of the model) or all but the last (`x1, x2, ...`).
@@ -249,11 +259,11 @@ function ThermophysicalDB.evaluate(
     is_mixture(m) && return mixture_evaluate(m, property, args; phase)
     is_correlation(m) && return correlation_evaluate(m, property, args; phase)
     spec = property_spec(FAMILY, property)
-    spec.phased || return spec.f(m.model, args...)
-    ph = clapeyron_phase(phase)
+    spec.phased || return spec.f(calculated(m), args...)
+    ph = phase_of(m, phase)
     ph === nothing && return NaN
     is_ideal_gas(phase) && return spec.f(ideal_part(m.model), args...; phase = ph)
-    return spec.f(m.model, args...; phase = ph)
+    return spec.f(calculated(m), args...; phase = ph)
 end
 
 function ThermophysicalDB.evaluate_near!(
@@ -288,7 +298,7 @@ function ThermophysicalDB.evaluate!(
             "the conditions have $(join(map(length, args), ", ")) values and the output has $n",
         ),
     )
-    ph = spec.phased ? clapeyron_phase(phase) : :stable
+    ph = spec.phased ? phase_of(m, phase) : :stable
     if ph === nothing
         fill!(out, NaN)
         return out
@@ -296,7 +306,7 @@ function ThermophysicalDB.evaluate!(
     spec.phased &&
         is_ideal_gas(phase) &&
         return evaluate_loop!(out, spec.f, ideal_part(m.model), true, ph, args)
-    return evaluate_loop!(out, spec.f, m.model, spec.phased, ph, args)
+    return evaluate_loop!(out, spec.f, calculated(m), spec.phased, ph, args)
 end
 
 # The loop is a function of its own so that it is compiled for the function of the property.
@@ -425,7 +435,7 @@ function ThermophysicalDB.FitProblem(
     parameters;
     fixed = (),
     factors = (;),
-    loss = SquaredLoss(),
+    loss = HuberLoss(),
     deviation = PropertyDeviations(),
     penalty::Real = 1.0e3,
 )
@@ -434,6 +444,13 @@ function ThermophysicalDB.FitProblem(
     model = with_calculated_ab(model)
     is_mixture(model) &&
         return mixture_problem(data, model, parameters; fixed, loss, deviation, penalty)
+    hasproperty(model.model, :idealmodel) &&
+        model.model.idealmodel isa Clapeyron.CPLNGEstIdeal &&
+        throw(
+            ArgumentError(
+                "Clapeyron $(pkgversion(Clapeyron)) cannot change the parameters of an equation with CPLNGEstIdeal; take `idealmodel = ReidIdeal`",
+            ),
+        )
     names, specs, dicts = parameter_entries(parameters, factors)
     places = [own_parameter(model.model, n) for n in names]
     is_own = places .!== nothing
@@ -509,6 +526,7 @@ function ThermophysicalDB.default_parameters(
     check_fittable(m)
     is_mixture(m) && return mixture_default_parameters(m; pairs)
     spread > 0 || throw(ArgumentError("spread must be positive"))
+    m.model isa Clapeyron.SecondVirialModel && return virial_defaults(m; spread)
     model = m.model
     params = model.params
     parameters = Pair{Symbol,Any}[]
@@ -583,6 +601,8 @@ function ThermophysicalDB.default_parameters(
             push!(parameters, :theta_c => around(params.theta_c.values[1], spread / 2))
         end
     end
+    # an equation with no other parameter than the critical constants is fitted by them
+    length(fixed) == length(parameters) && empty!(fixed)
     return (; parameters = NamedTuple(parameters), fixed = Tuple(fixed))
 end
 
@@ -836,6 +856,20 @@ function enthalpy_vap(model, T)
     return Clapeyron.VT_enthalpy_res(model, vv, T) - Clapeyron.VT_enthalpy_res(model, vl, T)
 end
 entropy_vap(model, T) = enthalpy_vap(model, T) / T
+
+# The heat capacity of the saturated liquid along its saturation line, `T (dS/dT)` there:
+# `C = Cp - T (∂V/∂T)_p (dp/dT)`, with the slope of the vapour pressure of Clapeyron's equation, `ΔS / ΔV`.
+# Rowlinson and Swinton, Liquids and Liquid Mixtures, 3rd ed., 1982, chapter 2.
+function saturation_heat_capacity(model, T; phase = :liquid)
+    phase in (:liquid, :stable, :unknown) || return oftype(float(T), NaN)
+    _, vl, vv = pure_saturation(Clapeyron.saturation_pressure, model, T)
+    isfinite(vl) && isfinite(vv) || return vl * oftype(float(T), NaN)
+    slope =
+        (Clapeyron.VT_entropy(model, vv, T) - Clapeyron.VT_entropy(model, vl, T)) /
+        (vv - vl)
+    expansion = vl * Clapeyron.VT_isobaric_expansivity(model, vl, T)
+    return Clapeyron.VT_isobaric_heat_capacity(model, vl, T) - T * expansion * slope
+end
 sublimation_pressure(model, T) = first(Clapeyron.sublimation_pressure(model, T))
 # The start of this pressure for the ice of IAPWS-06 fails in Clapeyron 0.6.32 (a name that is not defined); the
 # solver takes the start as an argument, the ancillary equation of the ice.
@@ -949,6 +983,14 @@ function __init__()
         args = (:temperature,),
         unit = "J/(mol K)",
     )
+    register_property!(
+        FAMILY,
+        "Molar heat capacity at saturation pressure",
+        saturation_heat_capacity;
+        args = (:temperature,),
+        phased = true,
+        unit = "J/(mol K)",
+    )
     # Properties without conditions (a number of the substance).
     for (name, f, unit) in (
         ("Molar mass", molar_mass, "kg/mol"),
@@ -963,6 +1005,7 @@ function __init__()
     register_mixture_properties!()
     register_composition_properties!()
     register_correlations!()
+    register_virial!()
     return nothing
 end
 

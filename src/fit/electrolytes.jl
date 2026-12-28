@@ -430,13 +430,19 @@ const SOLUTION_PROPERTIES = (
     "Osmotic coefficient",
     "(Relative) activity",
     "Vapor or sublimation pressure",
+    "Boiling temperature at pressure P",
     "Speed of sound",
     "Molar heat capacity at constant pressure",
     "Specific heat capacity at constant pressure",
 )
-solution_properties(m::ElectrolyteModel) =
-    m.crystals === nothing ? collect(String, SOLUTION_PROPERTIES) :
-    String[SOLUTION_PROPERTIES..., SOLUBILITY_SCALES...]
+function solution_properties(m::ElectrolyteModel)
+    names = collect(String, SOLUTION_PROPERTIES)
+    append!(names, filter(name -> supports_relative(m, name), keys(RELATIVE_PROPERTIES)))
+    m.crystals === nothing || append!(names, SOLUBILITY_SCALES)
+    # the vapour of several solvents
+    length(m.system.solvents) > 1 && push!(names, MOLE_FRACTION)
+    return unique!(names)
+end
 
 # The points of the solutions of the salts: those with a salt, a solvent and nothing else.
 plan_points(source, m::ElectrolyteModel, components) =
@@ -450,10 +456,17 @@ function solution_points(
     found = points(source; component = s.keys[(n+1):end], match = :any, property)
     solvents = Set(s.keys[1:n])
     known = Set(s.keys)
+    # without the crystals, the mole fractions are those of the vapour
+    vapour_only = MOLE_FRACTION in property && !(MASS_FRACTION in property)
     parts = map(found.parts) do part
-        kept = solution_experiments(part.dataset, solvents, known)
-        experiment = part.dataset.measurements.experiment
-        return DataView(part.dataset, filter(r -> kept[experiment[r]], part.rows))
+        ds = part.dataset
+        kept = solution_experiments(ds, solvents, known)
+        m = ds.measurements
+        measured(r) =
+            !vapour_only ||
+            ds.properties.label[m.property[r]] != MOLE_FRACTION ||
+            is_gas_phase(pool_string(ds.phases, m.phase[r]))
+        return DataView(ds, filter(r -> kept[m.experiment[r]] && measured(r), part.rows))
     end
     return DatabaseView(found.database, found.index, parts, found.repeats)
 end

@@ -262,7 +262,10 @@ end
 # cross terms of LJSAFT as they were. Their combining rules are those of their constructors in Clapeyron.
 const OwnRecombine =
     Union{Clapeyron.BACKSAFTModel,Clapeyron.ADPCSAFTModel,Clapeyron.DAPTModel}
-needs_own_recombine(model) = model isa OwnRecombine
+# (the virial equations have nothing to calculate again, and their acentric factor is not that of an alpha function)
+needs_own_recombine(model) = model isa Union{OwnRecombine,Clapeyron.SecondVirialModel}
+
+recombine_model!(model::Clapeyron.SecondVirialModel) = model
 
 function recombine_model!(model::OwnRecombine)
     Clapeyron.recombine!(model.idealmodel)

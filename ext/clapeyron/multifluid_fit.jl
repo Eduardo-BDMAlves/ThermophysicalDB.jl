@@ -103,7 +103,7 @@ function ThermophysicalDB.fit_multifluid(
     split = (0.5, 0.25, 0.25),
     split_by::Symbol = :stratified,
     seed::Integer = 1,
-    loss = ThermophysicalDB.HuberLoss(1.0),
+    loss = HuberLoss(1.0),
     penalty::Real = 10.0,
     ridge::Real = 1.0e-3,
     structure::Symbol = :gerg2008_generalized,

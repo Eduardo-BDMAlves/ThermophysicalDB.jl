@@ -59,7 +59,9 @@ The model works in SI: it takes the pressure in pascal and the temperature in ke
 | Vapor or sublimation pressure | T | Pa |
 | Sublimation pressure, Sublimation temperature (a `CompositeModel` with a solid) | T, p | Pa, K |
 | Molar enthalpy (entropy) of vaporization or sublimation | T | J/mol (J/(mol K)) |
+| Molar heat capacity at saturation pressure (of the liquid) | T | J/(mol K) |
 | Boiling temperature at pressure P | p | K |
+| 2nd virial coefficient | T | m³/mol |
 | Normal boiling temperature, Critical temperature, pressure, molar volume, specific volume, density, compressibility factor | none | K, Pa, m³/mol, m³/kg, kg/m³, 1 |
 
 The absolute enthalpy, entropy and energies of an equation of state depend on the reference of its ideal-gas part, so they are compared with data only when the data have the same reference.
@@ -450,6 +452,33 @@ Solubilities in a mixed solvent say little about the pair of the two solvents. A
 
 **Constants of Henry.** ``H_x = \lim_{x \to 0} f / x = \varphi^\infty p``, with the coefficient of fugacity of the solute at infinite dilution in the liquid solvent at its saturation pressure ``p``. The other scales are ``H_x M`` (molality) and ``H_x V`` (concentration), with the molar mass and the molar volume of the solvent. They need an equation of state. The solvent of a ternary has to have its composition in mole fractions.
 
+### [Critical points, partial pressures and mass fractions](@id other_points_fit)
+
+These points of the archive also enter a fit, with nothing to choose:
+
+- **Critical temperature and pressure of a mixture**, by its composition (`crit_mix` of Clapeyron, with the conditions of [HeidemannKhalil1980](@cite)). They follow the rule of the critical point of a pure fluid: a SAFT equation or the CPA leaves them out, unless `critical_point = true` or `property` names them.
+- **Partial pressure** of a component over a liquid: its mole fraction in the vapor of the bubble point times the pressure.
+- **Compositions in mass fractions.** They become mole fractions when the whole composition of the phase is known, since one mass fraction of a ternary is not enough. The molar masses are those of the compound database, or of the model. `tie_lines` puts these measurements together too.
+- **Heat capacity at saturation pressure** of a pure liquid, along its saturation line: ``C_\sigma = C_p - T (\partial V / \partial T)_p \, \mathrm{d}p/\mathrm{d}T`` [RowlinsonSwinton1982](@cite). The crystals and the mixtures stay out.
+- **Binodal curves of three components.** Their source gives the liquid that begins to separate and not the second one, so they are not tie lines. The model gives the mole fraction of the measured component on its own binodal, with the other two in the ratio of the point, as when one component is added to a mixture of the other two until it becomes cloudy. The property is `"Binodal mole fraction"`, the second liquid comes from the flash of Clapeyron, and a point without a pressure takes 101.325 kPa. A model without two liquids near the point has no value, and the point counts as the `penalty`. Where the measured component is scarce, the curve can run almost parallel to the direction of the comparison, and a small error of the model gives a large relative deviation: give the group a lower weight, or leave those points out of the view. The solutions of an [`ElectrolyteModel`](@ref) do not have them.
+- **Differences to the pure solvent**, of the density and the speed of sound, and **apparent molar heat capacities** ``C_\phi``. The fit compares the solution: ``\rho = \Delta\rho + \rho_1`` and ``C_p = x_2 C_\phi + (1 - x_2) C_{p,1}``. The value of the solvent (1) is that of the model at the start of the fit, so an error of the equation for the pure solvent does not count, and it does not change with the parameters. The solutes are the components whose amount the source gives. A difference to another reference, such as the pure components in the same proportion, stays out with a message.
+
+A fit does not need every kind of data. It uses those that the source has: a vapor alone, a liquid alone or one property.
+
+### [Virial equations](@id virial_fit)
+
+A virial equation describes a gas of low or moderate density and has no liquid. Clapeyron has three:
+
+```julia
+fit_model(db, TsonopoulosVirial, ["propane"])                 # or `AbbottVirial`
+fit_model(db, EoSVirial2, ["propane"]; model = PCSAFT)        # the virial coefficient of another equation
+fit_model(db, EoSVirial2, ["carbon dioxide", "nitrogen"]; model = PR)
+```
+
+`TsonopoulosVirial` [Tsonopoulos1974](@cite) and `AbbottVirial` have a second virial coefficient of their own, from the critical constants and the acentric factor, which are the parameters of the fit. `EoSVirial2` fits the parameters of the other equation, and the pairs of a mixture.
+
+The data are the measured second virial coefficients (`"2nd virial coefficient"`, which the other equations of state also take) and the properties of the gas. The liquids stay out, and so do the points above half of the critical pressure, where the series cut at its second coefficient is no longer a good description. For a point that the source calls a fluid, and not a gas, the limit is also an estimate of the dew pressure. The fit says how many points stay out, and a range in `pressure = (lowest, highest)` replaces this limit, which is a choice of the package.
+
 ### [Correlations of a pure fluid](@id correlation_fit)
 
 The correlations of Clapeyron are models of a fit like the equations of state. Each one gives one kind of property:
@@ -497,6 +526,7 @@ Besides the densities, the activity and osmotic coefficients and the vapor press
 
 - **Heat capacities and speeds of sound.** The ideal gas term is `ReidIdeal`, with the coefficients of Clapeyron for the solvents. An ion has the heat capacity of an atom (5R/2) or of a rigid molecule (4R). `idealmodel` or `ideal_userlocations` gives another term. The parameters of the ions change these properties little: the deviation is mostly that of the equation for the pure solvent.
 - **Vapor pressures of several solvents.** Clapeyron solves the bubble point with the ions in the liquid only. The pair of two solvents (`k_water_ethanol`) is in the catalogue and stays at its value, unless `free` or `edit_plan` frees it.
+- **Boiling temperatures, and the composition of the vapor over two solvents.** A solution of a salt in two solvents often has pairs of an ion and a solvent without published values, which start at zero. The equation may then have no bubble point for some measurements, and they count as the `penalty`. Free the pairs of the second solvent: `free = (:k_water_methanol, :k_methanol_sodium, :k_methanol_chloride)`.
 - **Solubilities of the salts**, with `solid = SolidKs`:
 
 ```julia
@@ -514,16 +544,20 @@ The crystal of a salt has two parameters, `Gform_potassium_chloride` and `Hform_
 ### [A deviation for each property](@id property_deviations)
 
 Two choices say what a fit minimizes: the `deviation` is how the difference between a measured and a calculated value is
-taken, and the `loss` how much it counts ([`SquaredLoss`](@ref) or [`HuberLoss`](@ref)). Any loss goes with any
-deviation. The deviation is relative for every property but the activity coefficients, which take the logarithm: they
-go from 0.1 to more than 10000, and `ln(exp / calc)` weighs half and twice the value alike. A dictionary changes it for the
+taken, and the `loss` how much it counts ([`HuberLoss`](@ref) or [`SquaredLoss`](@ref)). Any loss goes with any
+deviation. The default is `HuberLoss(1.0)` with the logarithm `ln(exp / calc)`, in percent. The logarithm weighs half and twice the
+value alike and is the same as the relative deviation when both are small, and above 1 % the loss grows linearly, so a few points
+that the model cannot reach do not take over the fit. A property that can change sign, such as an excess enthalpy or a virial
+coefficient, takes the relative deviation. A dictionary changes the deviation of the
 properties that it names, and a [`DeviationSpec`](@ref) alone is that of all of them:
 
 ```julia
 fit_model(db, NRTL, names; puremodel = PR,
-    deviation = Dict("Bubble pressure" => :log, "Excess molar heat capacity" => :absolute),
-    loss = HuberLoss(1.0))
+    deviation = Dict("Bubble pressure" => :relative, "Excess molar heat capacity" => :absolute),
+    loss = HuberLoss(0.5))
 ```
+
+`loss = SquaredLoss(), deviation = DeviationSpec(:relative)` is plain least squares of the relative deviations.
 
 - An excess property crosses zero, where a relative deviation has no bound. `:absolute` avoids it, but it is in the SI unit
   of the property and not in percent, so give the group a weight in `group_weights` or use `balance = :auto`.

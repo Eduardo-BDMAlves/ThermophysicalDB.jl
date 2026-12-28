@@ -430,6 +430,29 @@ end
     end
     @test ForwardDiff.derivative(dual_pressure, k) ≈
           (pressure(k + 1e-4) - pressure(k - 1e-4)) / 2e-4 rtol = 1e-3
+    # the boiling temperature is the inverse of the vapour pressure, from any start
+    boiling(m; start...) =
+        X.solution_boiling(Dict{Vector{Float64},Any}(), m, p, z; start...)
+    @test evaluate(m, "Bubble temperature", p, z...) ≈ t rtol = 1e-7
+    @test boiling(m; guess = 350.0) ≈ t rtol = 1e-7
+    # the vapour is that of Clapeyron, at the temperature or at the pressure
+    y = last(bubble_pressure(m.model, t, n ./ sum(n)))
+    fraction(m, property, at) = evaluate(m, property, at, z..., 1; phase = "Gas")
+    @test fraction(m, X.VAPOUR_AT_TEMPERATURE, t) ≈ y[1] rtol = 1e-6
+    @test fraction(m, X.VAPOUR_AT_PRESSURE, p) ≈ y[1] rtol = 1e-6
+    @test isnan(evaluate(m, X.VAPOUR_AT_TEMPERATURE, t, z..., 3; phase = "Gas"))
+    for (property, at) in
+        (("Bubble temperature", p), (X.VAPOUR_AT_TEMPERATURE, t), (X.VAPOUR_AT_PRESSURE, p))
+        last_ = property == "Bubble temperature" ? () : ([1],)
+        function at_pair(k)
+            out = Vector{typeof(k)}(undef, 1)
+            args = ([at], [z[1]], [z[2]], [z[3]], last_...)
+            T.evaluate!(out, X.with_ions(m, [pair], [k]), property, args)
+            return only(out)
+        end
+        @test ForwardDiff.derivative(at_pair, k) ≈
+              (at_pair(k + 1e-4) - at_pair(k - 1e-4)) / 2e-4 rtol = 1e-3
+    end
     # and the solubility in the two solvents
     solubility =
         evaluate(m, T.SOLUBILITY, 1.0e5, 298.15, 0.8, 0.2, 0.0, 3; phase = "Liquid")

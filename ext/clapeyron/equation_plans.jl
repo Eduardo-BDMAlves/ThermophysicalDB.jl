@@ -328,7 +328,7 @@ function helmholtz_problem(plan, fit)
         plan.data,
         HelmholtzRecipe(fit.terms, fit.fluid),
         space;
-        loss = ThermophysicalDB.HuberLoss(1.0),
+        loss = HuberLoss(1.0),
         penalty = 10.0,
     )
 end
@@ -468,7 +468,7 @@ const MULTIFLUID_DEFAULTS = (;
     split = (0.5, 0.25, 0.25),
     split_by = :stratified,
     seed = 1,
-    loss = ThermophysicalDB.HuberLoss(1.0),
+    loss = HuberLoss(1.0),
     penalty = 10.0,
     ridge = 1.0e-3,
     structure = :gerg2008_generalized,

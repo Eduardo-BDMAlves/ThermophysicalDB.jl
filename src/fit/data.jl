@@ -530,10 +530,18 @@ function fit_data(
         component_keys === nothing ? component_keys_of(model) :
         model_compound_keys(components::Vector{String}, component_keys)
     amounts, fitted, component_column, ties = if mixture
-        described_amounts!(mixture_amounts(d, keys_), model),
-        mixture_properties(d, model),
+        described_amounts!(
+            solution_amounts!(
+                mixture_amounts(d, keys_),
+                d,
+                keys_,
+                () -> known_masses(model, keys_, source),
+            ),
+            model,
+        ),
+        mixture_properties(d, model, keys_, haskey(filters, :pressure)),
         property_components(d, keys_),
-        fitted_tie_lines(d, model, keys_)
+        fitted_tie_lines(d, model, keys_, () -> known_masses(model, keys_, source))
     else
         nothing, pure_targets(model, d, haskey(filters, :pressure)), nothing, nothing
     end
@@ -541,7 +549,9 @@ function fit_data(
         states === false ? nothing : state_density(d, Float64(state_molar_mass(model)))
     weighted = weights === :uncertainty
     names = if property === nothing
-        known = filter(n -> supports_property(model, n), properties(d))
+        known = filter(properties(d)) do n
+            supports_property(model, n) || mixture && supports_relative(model, n)
+        end
         isempty(known) && throw(
             ArgumentError(
                 "the model gives none of the properties of the data: $(join(repr.(properties(d)), ", "))",
@@ -579,15 +589,29 @@ function fit_data(
     values_ = (column(d, :value), column(d, :unit), column(d, :unc_k2))
     if mixture
         values_ = place_liquids!(fitted, component_column, conditions, d, amounts, values_)
+        masses = () -> known_masses(model, keys_, source)
+        values_ = place_mass_fractions!(fitted, component_column, d, ties, masses, values_)
         values_ = place_solubilities!(
             fitted,
             amounts,
             component_column,
             d,
             keys_,
-            () -> known_masses(model, keys_, source),
+            masses,
             values_,
         )
+        values_ = place_binodals!(
+            fitted,
+            amounts,
+            conditions,
+            d,
+            model,
+            keys_,
+            ties,
+            masses,
+            values_,
+        )
+        values_ = place_relative!(fitted, amounts, d, model, keys_, values_)
     end
     value_column, unit_column, uncertainty_column = values_
     condition(name) = get!(conditions, name) do
@@ -651,6 +675,15 @@ function fit_data(
     end
     isempty(entries) && throw(ArgumentError("there are no points to fit"))
     join_entries!(entries, SOLUBILITY)
+    # the mole and the mass fractions of one property of the model are one group
+    if mixture && MASS_FRACTION in names
+        of_mass = unique(fitted[findall(==(MASS_FRACTION), property_column)])
+        foreach(name -> join_entries!(entries, name), of_mass)
+    end
+    # and so are the values of a solution and those relative to its solvent
+    if mixture && any(is_relative, names)
+        foreach(name -> join_entries!(entries, name), values(RELATIVE_PROPERTIES))
+    end
     # the groups whose values come from the states that other groups solve go after them
     sort!(entries; by = e -> group_rank(model, e[1]), alg = Base.Sort.MergeSort)
     link =
@@ -868,6 +901,8 @@ end
 function region_groups(g::FitGroup, model, region, saturation, mean::Bool)
     it = findfirst(==(:temperature), g.args)
     (region === nothing || it === nothing) && return (g,)
+    # (a virial coefficient depends on the temperature alone and has nothing special at the critical point)
+    occursin("virial coefficient", g.property) && return (g,)
     ip = findfirst(==(:pressure), g.args)
     near = map(eachindex(g.y)) do i
         T = g.conditions[it][i]
@@ -1216,7 +1251,40 @@ end
 
 # The property of a model of a pure fluid that each point measures, `""` for a point that it does not describe and
 # `nothing` when each one measures the property of its name; `all_pressures` when the user chose the pressures.
-pure_targets(model, d, all_pressures::Bool) = sublimation_targets(d, model)
+pure_targets(model, d, all_pressures::Bool) =
+    described_targets(sublimation_targets(d, model), model, d, all_pressures)
+
+# The targets without the points that the model does not describe.
+function described_targets(targets, model, d, all_pressures::Bool)
+    described = described_points(model, d, nothing, all_pressures)
+    all(described) && return targets
+    out = targets === nothing ? String.(column(d, :property)) : targets
+    out[.!described] .= ""
+    return out
+end
+
+# Which points have a phase and a pressure that the model describes, with a notice of the others. `keys_` are the
+# compounds of a mixture (`nothing` for a pure fluid).
+function described_points(model, d, keys_, all_pressures::Bool)
+    phase, pressure = column(d, :phase), conditions_si(d, :pressure)
+    memo = Dict{String,Bool}()
+    phases = [get!(() -> describes_phase(model, p), memo, p) for p in phase]
+    n = count(!, phases)
+    n == 0 ||
+        @info "$n points stay out of the fit: the model does not describe their phase ($(join(sort!(unique(phase[.!phases])), ", ")))"
+    limit = all_pressures ? nothing : pressure_limit(model)
+    limit === nothing && return phases
+    amounts = keys_ === nothing ? Vector{Float64}[] : mixture_amounts(d, keys_)
+    # (a pressure that the data do not state is not above any)
+    temperature = conditions_si(d, :temperature)
+    pressures = map(eachindex(phase)) do i
+        !(pressure[i] > limit(phase[i], temperature[i], map(a -> a[i], amounts)))
+    end
+    n = count(phases .& .!pressures)
+    n == 0 ||
+        @info "$n points stay out of the fit: their pressure is above the range of the model; `pressure = (lowest, highest)` in kPa takes the points that you choose"
+    return phases .& pressures
+end
 
 # Whether a model of a pure fluid needs the phases that coexist in each point (`phases` of the table).
 needs_phases(model) = false
@@ -1232,7 +1300,12 @@ is_fluid_saturation(property::AbstractString) =
 # the phase of the point otherwise. A point whose system has a solid phase (the frost point of
 # carbon dioxide in a gas, which the archive gives as a vapor pressure of the mixture) is not a
 # bubble or a dew point, and is left out.
-function mixture_properties(d::PlotData, model)
+function mixture_properties(
+    d::PlotData,
+    model,
+    keys_ = component_keys_of(model),
+    all_pressures::Bool = false,
+)
     t = parent(d.table)
     property, phase = column(d, :property), column(d, :phase)
     temperature, pressure = column(d, :temperature), column(d, :pressure)
@@ -1240,13 +1313,19 @@ function mixture_properties(d::PlotData, model)
     system_phases = :phases in keys(t) ? t.phases : nothing
     memo = Dict{Tuple{String,String,String,Bool,Bool},String}()
     solubilities = supports_property(model, SOLUBILITY)
+    described = described_points(model, d, keys_, all_pressures)
+    # (the mass fractions of a binary are its mole fractions once they are converted)
+    measured(i) =
+        property[i] == MASS_FRACTION && isempty(t.compound3[i]) ? MOLE_FRACTION :
+        get(RELATIVE_PROPERTIES, property[i], property[i])
     return map(eachindex(property)) do i
+        described[i] || return ""
         j = findfirst(c -> !isempty(c[i]), xphase)
         where_ = j === nothing ? phase[i] : xphase[j][i]
         known_T, known_p = isfinite(temperature[i]), isfinite(pressure[i])
-        target = get!(memo, (property[i], where_, phase[i], known_T, known_p)) do
+        target = get!(memo, (measured(i), where_, phase[i], known_T, known_p)) do
             something(
-                mixture_property(model, property[i], where_, phase[i], known_T, known_p),
+                mixture_property(model, measured(i), where_, phase[i], known_T, known_p),
                 "",
             )
         end
@@ -1410,7 +1489,7 @@ abstract type AbstractLoss end
     SquaredLoss()
 
 The loss `r^2 / 2` of a deviation `r`: least squares, the maximum likelihood when the errors
-are Gaussian and the same for every point. The default.
+are Gaussian and the same for every point.
 """
 struct SquaredLoss <: AbstractLoss end
 
@@ -1420,7 +1499,7 @@ struct SquaredLoss <: AbstractLoss end
 The loss that is `r^2 / 2` for `abs(r) <= delta` and grows linearly after that, so that a point
 that is far from the others (a measurement that is a literature outlier, or a point that the
 model cannot reach) pulls the fit less than in least squares. `delta` is in the unit of the
-deviation (percent by default).
+deviation (percent by default). The default of a fit.
 """
 struct HuberLoss <: AbstractLoss
     delta::Float64
@@ -1541,7 +1620,7 @@ function group_loss(
 end
 
 """
-    fit_loss(data, model; loss = SquaredLoss(), subset = :train, deviation = PropertyDeviations(),
+    fit_loss(data, model; loss = HuberLoss(), subset = :train, deviation = PropertyDeviations(),
              penalty = 1e3, T = Float64) -> T
 
 The loss of `model` on the points of `subset` of `data`: the sum over the groups of the loss of
@@ -1556,7 +1635,7 @@ differentiate the loss.
 function fit_loss(
     data::FitData,
     model::AbstractModel;
-    loss::AbstractLoss = SquaredLoss(),
+    loss::AbstractLoss = HuberLoss(),
     subset::Symbol = :train,
     deviation = PropertyDeviations(),
     penalty::Real = 1.0e3,

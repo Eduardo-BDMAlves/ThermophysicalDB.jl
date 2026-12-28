@@ -262,7 +262,12 @@ ThermophysicalDB.pure_targets(m::ClapeyronModel, d, all_pressures::Bool) =
         targets = saturation ? ThermophysicalDB.sublimation_targets(d, m) : nothing
         correlation_targets(m, d, all_pressures, targets)
     else
-        ThermophysicalDB.sublimation_targets(d, m)
+        ThermophysicalDB.described_targets(
+            ThermophysicalDB.sublimation_targets(d, m),
+            m,
+            d,
+            all_pressures,
+        )
     end
 
 ThermophysicalDB.needs_phases(m::ClapeyronModel) =

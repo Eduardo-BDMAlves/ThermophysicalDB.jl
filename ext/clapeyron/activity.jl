@@ -63,6 +63,8 @@ end
 
 function ThermophysicalDB.component_masses(m::ClapeyronModel)
     masses = try
+        m.model isa Clapeyron.aspenNRTLModel ?
+        [1000 * Clapeyron.molecular_weight(pure) for pure in m.model.puremodel.pure] :
         Float64.(Clapeyron.mw(m.model))
     catch err
         err isa Union{MethodError,FieldError,ErrorException} || rethrow()

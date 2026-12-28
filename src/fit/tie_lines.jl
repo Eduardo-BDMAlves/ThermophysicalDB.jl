@@ -1,14 +1,17 @@
 # The tie lines of a selection: the measurements of two fluid phases in equilibrium whose compositions
-# are both complete. ThermoML stores every mole fraction as a point of its own, so the points of one
+# are both complete. ThermoML stores every mole or mass fraction as a point of its own, so the points of one
 # measurement have to be put together before a model can be compared with it.
 
 const MOLE_FRACTION = "Mole fraction"
-# what one measurement of two phases has: mole fractions, and the pressure or the temperature when
-# it was measured instead of being fixed
-const TIE_LINE_POINTS =
-    (MOLE_FRACTION, "Vapor or sublimation pressure", "Boiling temperature at pressure P")
+const MASS_FRACTION = "Mass fraction"
+const FRACTIONS = (MOLE_FRACTION, MASS_FRACTION)
+# what one measurement of two phases has: fractions, and the pressure or the temperature when it was
+# measured instead of being fixed
+const TIE_LINE_STATES =
+    ("Vapor or sublimation pressure", "Boiling temperature at pressure P")
+const TIE_LINE_POINTS = (FRACTIONS..., TIE_LINE_STATES...)
 
-# How far from 1 the mole fractions of a phase may add up to when the source gives all of them.
+# How far from 1 the fractions of a phase may add up to when the source gives all of them.
 const TIE_LINE_SUM_TOLERANCE = 0.01
 
 """
@@ -33,9 +36,14 @@ struct TieLines{V,NT<:NamedTuple}
     columns::NT
     # the positions in `view` of the points of each row
     rows::Vector{Vector{Int}}
-    # the measurements that are not here: with an incomplete phase, with three phases, and with more
-    # than one value for the same mole fraction
-    left_out::@NamedTuple{incomplete::Int, three_phases::Int, repeated::Int}
+    # the measurements that are not here: with an incomplete phase, with three phases, with more
+    # than one value for the same fraction, and in mass fractions without the molar masses
+    left_out::@NamedTuple{
+        incomplete::Int,
+        three_phases::Int,
+        repeated::Int,
+        no_molar_mass::Int,
+    }
 end
 
 """
@@ -48,9 +56,12 @@ those of [`points`](@ref).
 
 ThermoML stores each mole fraction that was measured as a point, so a tie line of a ternary is
 usually three points: the experiment fixes one mole fraction, and the last one of each phase is what
-is missing to 1. A measurement is left out, and counted in what the table shows, when one of its phases
-is not complete, when three phases are in equilibrium, or when it has two values for the same mole
-fraction. Nothing is interpolated: the rows are what the articles report. Equilibria with a solid are not
+is missing to 1. A measurement in mass fractions is completed in the same way and then converted to mole
+fractions, with the molar masses that the experiment states or those of the compound database.
+
+A measurement is left out, and counted in what the table shows, when one of its phases
+is not complete, when three phases are in equilibrium, when it has two values for the same
+fraction, or when it is in mass fractions and a molar mass is not known. Nothing is interpolated: the rows are what the articles report. Equilibria with a solid are not
 tie lines of two fluids and do not count.
 
 ```julia
@@ -69,10 +80,16 @@ function tie_lines(source::Union{DataView,DatabaseView}; filters...)
         view,
         tie_line_columns(nothing, empty_tie_lines()),
         Vector{Int}[],
-        (; incomplete = 0, three_phases = 0, repeated = 0),
+        (; incomplete = 0, three_phases = 0, repeated = 0, no_molar_mass = 0),
     )
     t = parent(table(view; mixture = true))
-    found = find_tie_lines(t, t.temperature, t.pressure .* 1.0e3)
+    masses = tie_line_masses(view)
+    found = find_tie_lines(
+        t,
+        t.temperature,
+        t.pressure .* 1.0e3,
+        compound -> get(masses, compound, NaN),
+    )
     return TieLines(view, tie_line_columns(t, found), found.rows, found.left_out)
 end
 
@@ -86,6 +103,21 @@ end
 tie_line_points(v::DatabaseView) =
     DatabaseView(v.database, v.index, map(tie_line_points, v.parts), v.repeats)
 
+# The molar masses (g/mol) of the compounds of the mass fractions of a selection, by their identity.
+tie_line_masses(v::DatabaseView) =
+    mapreduce(p -> tie_line_masses(p, compounds_of(v.database)), merge, v.parts)
+function tie_line_masses(v::DataView, compounds = nothing)
+    ds = v.dataset
+    ex, m = ds.experiments, ds.measurements
+    in_mass = [label == MASS_FRACTION for label in ds.properties.label]
+    any(in_mass) || return Dict{String,Float64}()
+    used = unique!(Int32[m.experiment[r] for r in v.rows if in_mass[m.property[r]]])
+    ids = unique!(Int32[ex.components[j][e] for e in used for j = 1:Int(ex.ncomp[e])])
+    isempty(ids) && return Dict{String,Float64}()
+    masses, _ = resolve_molar_masses(ds, sort!(ids), nothing, compounds, false)
+    return Dict(compound_identity(ds.compounds, c) => mass for (c, mass) in masses)
+end
+
 empty_tie_lines() = (;
     rows = Vector{Int}[],
     T = Float64[],
@@ -98,8 +130,9 @@ empty_tie_lines() = (;
 
 # The tie lines of the points of the table `t` (made with `mixture = true`), with the temperature `T`
 # in K and the pressure `p` in Pa of each point: for each one the points (`rows`), the state, the names of the
-# phases and the mole fractions in the order of the components of the system.
-function find_tie_lines(t::NamedTuple, T, p)
+# phases and the mole fractions in the order of the components of the system. `mass` gives the molar mass
+# of a compound (`NaN` when it is not known), for the measurements in mass fractions.
+function find_tie_lines(t::NamedTuple, T, p, mass::F = Returns(NaN)) where {F}
     database = haskey(t, :database) ? t.database : nothing
     given = (t.given1, t.given2, t.given3)
     index =
@@ -128,10 +161,10 @@ function find_tie_lines(t::NamedTuple, T, p)
     end
     measured = measured_states(t, T, p, given)
     out = empty_tie_lines()
-    incomplete = three_phases = repeated = 0
+    incomplete = three_phases = repeated = no_molar_mass = 0
     for rows in groups
-        any(i -> t.property[i] == MOLE_FRACTION, rows) || continue
-        status, line = tie_line(t, rows, T, p)
+        any(i -> t.property[i] in FRACTIONS, rows) || continue
+        status, line = tie_line(t, rows, T, p, mass)
         if status === :ok
             line = with_state!(rows, line, measured, state_key(t, first(rows), T, p, given))
             push!(out.rows, rows)
@@ -140,11 +173,13 @@ function find_tie_lines(t::NamedTuple, T, p)
             repeated += 1
         elseif status === :three_phases
             three_phases += 1
+        elseif status === :no_molar_mass
+            no_molar_mass += 1
         else
             incomplete += 1
         end
     end
-    return (; out..., left_out = (; incomplete, three_phases, repeated))
+    return (; out..., left_out = (; incomplete, three_phases, repeated, no_molar_mass))
 end
 
 # What tells one state of an article, in whichever of its experiments it is.
@@ -169,7 +204,7 @@ function measured_states(t, T, p, given)
     K = typeof(state_key(t, 1, T, p, given))
     out = Dict{K,Tuple{Float64,Int}}()
     for i in eachindex(T)
-        t.property[i] in TIE_LINE_POINTS[2:3] || continue
+        t.property[i] in TIE_LINE_STATES || continue
         value = t.value[i] * unit_si_factor(t.unit[i])
         key = state_key(t, i, T, p, given)
         out[key] = (haskey(out, key) && first(out[key]) != value ? NaN : value, i)
@@ -188,8 +223,10 @@ function with_state!(rows, line, measured, key)
 end
 
 # The tie line of the points `rows` of one measurement: `(:ok, line)`, or why it has none.
-function tie_line(t::NamedTuple, rows, T, p)
+function tie_line(t::NamedTuple, rows, T, p, mass::F) where {F}
     i = first(rows)
+    # the one scale of the measurement
+    scale = t.property[rows[findfirst(r -> t.property[r] in FRACTIONS, rows)]]
     compounds = (t.compound1[i], t.compound2[i], t.compound3[i])
     nc = count(!isempty, compounds)
     fractions = Dict{String,Vector{Float64}}()
@@ -197,21 +234,21 @@ function tie_line(t::NamedTuple, rows, T, p)
     for (j, (given, phase)) in
         enumerate(((t.given1, t.xphase1), (t.given2, t.xphase2), (t.given3, t.xphase3)))
         (j <= nc && isfinite(given[i])) || continue
-        t.given_kind[i] == MOLE_FRACTION && !isempty(phase[i]) ||
-            return :incomplete, nothing
+        t.given_kind[i] == scale && !isempty(phase[i]) || return :incomplete, nothing
         of_phase(phase[i])[j] = given[i]
     end
     temperature, pressure = T[i], p[i]
     for r in rows
         value = t.value[r]
         isfinite(value) || return :incomplete, nothing
-        if t.property[r] == MOLE_FRACTION
+        if t.property[r] in FRACTIONS
+            t.property[r] == scale || return :incomplete, nothing
             j = findfirst(==(t.property_compound[r]), compounds)
             (j === nothing || j > nc || isempty(t.phase[r])) && return :incomplete, nothing
             x = of_phase(t.phase[r])
             isnan(x[j]) || return :repeated, nothing
             x[j] = value
-        elseif t.property[r] == TIE_LINE_POINTS[2]
+        elseif t.property[r] == TIE_LINE_STATES[1]
             isnan(pressure) || return :repeated, nothing
             pressure = value * unit_si_factor(t.unit[r])
         else
@@ -222,6 +259,11 @@ function tie_line(t::NamedTuple, rows, T, p)
     (length(fractions) > 2 || count(';', t.phases[i]) > 1) && return :three_phases, nothing
     length(fractions) == 2 && all(complete_phase!, values(fractions)) ||
         return :incomplete, nothing
+    if scale == MASS_FRACTION
+        M = [mass(compounds[j]) for j = 1:nc]
+        all(m -> isfinite(m) && m > 0, M) || return :no_molar_mass, nothing
+        foreach(w -> mole_fractions!(w, M), values(fractions))
+    end
     first_, second_ = sort!(collect(keys(fractions)); by = f -> (is_gas_phase(f), f))
     padded(x) = ntuple(j -> j <= nc ? x[j] : NaN, 3)
     return :ok,
@@ -235,10 +277,17 @@ function tie_line(t::NamedTuple, rows, T, p)
     )
 end
 
+# The mole fractions of a phase from its mass fractions `w`, in place.
+function mole_fractions!(w::Vector{Float64}, M::Vector{Float64})
+    w ./= M
+    w ./= sum(w)
+    return w
+end
+
 is_gas_phase(phase::AbstractString) =
     startswith(phase, "Gas") || startswith(phase, "Vapor") || startswith(phase, "Air")
 
-# Fill the one mole fraction that a phase may lack, and say whether the phase is then complete.
+# Fill the one fraction that a phase may lack, and say whether the phase is then complete.
 function complete_phase!(x::Vector{Float64})
     all(v -> isnan(v) || 0 <= v <= 1, x) || return false
     missing_ = findall(isnan, x)
@@ -364,6 +413,7 @@ function Base.show(io::IO, ::MIME"text/plain", l::TieLines)
         "$(left.incomplete) with an incomplete phase" => left.incomplete,
         "$(left.three_phases) with three phases" => left.three_phases,
         "$(left.repeated) with repeated values" => left.repeated,
+        "$(left.no_molar_mass) without a molar mass" => left.no_molar_mass,
     ]
     shown = [text for (text, count) in notes if count > 0]
     isempty(shown) ||
@@ -409,10 +459,18 @@ other_arg(k::Integer) = Symbol(:other, k)
 
 # The tie lines of the points of `d` for a model with the compounds `keys_`: the number of the tie line of
 # each point (0 when it has none) and its conditions. `nothing` when the model or the table has none.
-function fitted_tie_lines(d::PlotData, model, keys_)
+# `masses()` gives the molar masses of the components, or `nothing`.
+function fitted_tie_lines(d::PlotData, model, keys_, masses = Returns(nothing))
     t = parent(d.table)
     (tie_line_property(model) === nothing || !haskey(t, :experiment)) && return nothing
-    found = find_tie_lines(t, conditions_si(d, :temperature), conditions_si(d, :pressure))
+    known = any(==(MASS_FRACTION), t.property) ? masses() : nothing
+    mass = known === nothing ? Dict{String,Float64}() : Dict(zip(keys_, known))
+    found = find_tie_lines(
+        t,
+        conditions_si(d, :temperature),
+        conditions_si(d, :pressure),
+        compound -> get(mass, compound, NaN),
+    )
     n, nc = length(d), length(keys_)
     number = zeros(Int32, n)
     T, p = fill(NaN, n), fill(NaN, n)
@@ -426,8 +484,8 @@ function fitted_tie_lines(d::PlotData, model, keys_)
         with_gas = is_gas_phase(found.phase2[l])
         tie_line_property(model, with_gas) === nothing && continue
         for r in rows
-            # a mole fraction of zero is in the state, but it has no relative deviation
-            t.property[r] == MOLE_FRACTION && t.value[r] > 0 || continue
+            # a fraction of zero is in the state, but it has no relative deviation
+            t.property[r] in FRACTIONS && t.value[r] > 0 || continue
             number[r] = l
             T[r], p[r] = found.T[l], found.p[l]
             gas[r] = !with_gas ? 0.0 : t.phase[r] == found.phase2[l] ? 1.0 : 2.0
@@ -466,6 +524,39 @@ function place_tie_lines!(fitted, conditions, d::PlotData, model, amounts, ties)
         conditions[other_arg(k)] = ties.other[k]
     end
     return fitted
+end
+
+# The mass fractions as mole fractions: those of a tie line, whose phase is complete, and those of a binary.
+# Returns the columns of the values, copied when they change.
+function place_mass_fractions!(fitted, components, d::PlotData, ties, masses, values_)
+    property = column(d, :property)
+    of_mass = findall(eachindex(fitted)) do i
+        property[i] == MASS_FRACTION && !(fitted[i] in ("", SOLUBILITY))
+    end
+    isempty(of_mass) && return values_
+    t = parent(d.table)
+    M = masses()
+    value, unit, unc = copy.(values_)
+    for i in of_mass
+        k = Int(components[i])
+        if M === nothing || k < 1
+            fitted[i] = ""
+            continue
+        end
+        # the molar mass of everything else in the phase
+        rest = if ties !== nothing && ties.number[i] > 0
+            own = map(c -> c[i], ties.own)
+            sum(own[j] * M[j] for j in eachindex(M) if j != k) / (1 - own[k])
+        else
+            length(M) == 2 ? M[3-k] : NaN
+        end
+        w, scale = value[i], unit_si_factor(unit[i])
+        x = solute_fraction(MASS_FRACTION, w * scale, M[k], rest)
+        # (the uncertainty of a small amount may be larger than what is left to 1)
+        slope = x * (1 - x) / (w * (1 - w * scale))
+        value[i], unit[i], unc[i] = 0 < x < 1 ? x : NaN, "1", unc[i] * slope
+    end
+    return value, unit, unc
 end
 
 # The points of one tie line are one measurement (see `equilibrium_links`).

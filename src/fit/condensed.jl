@@ -118,6 +118,48 @@ end
 
 reverse_moles(moles) = moles === nothing ? nothing : reverse(moles)
 
+# The scales of the amount of one solute, by the name of the composition.
+const SOLUTE_SCALES = Dict(
+    "Mole fraction" => "Mole fraction",
+    "Mass fraction" => "Mass fraction",
+    "Molality, mol/kg" => "Molality",
+)
+
+# The mole fractions of the solutions whose source gives the amount of one solute and, apart, the composition of the
+# solvent without it (a salt in two solvents), and of those in molalities, whose solvent is the one component without
+# an amount: the points that `mixture_amounts` leaves without them. `masses()` gives the molar masses, or `nothing`.
+function solution_amounts!(amounts, d::PlotData, keys_, masses)
+    t = parent(d.table)
+    :solvent_kind in keys(t) || return amounts
+    known = nothing
+    moles = zeros(length(keys_))
+    for i in eachindex(t.solvent_kind)
+        all(c -> isfinite(c[i]), amounts) && continue
+        by_molality = isempty(t.solvent_kind[i])
+        by_molality && t.given_kind[i] != MOLALITY_KIND && continue
+        known === nothing && (known = something(masses(), fill(NaN, length(keys_))))
+        if by_molality
+            amounts_of_molality!(amounts, t, i, keys_, known)
+            continue
+        end
+        scale = get(SOLUTE_SCALES, t.given_kind[i], nothing)
+        scale === nothing && continue
+        given = (t.given1[i], t.given2[i], t.given3[i])
+        count(isfinite, given) == 1 || continue
+        j = something(findfirst(isfinite, given))
+        solute = findfirst(==((t.compound1[i], t.compound2[i], t.compound3[i])[j]), keys_)
+        solute === nothing && continue
+        solvent_of_point!(moles, t, i, solute, keys_, known) || continue
+        Ms = scale == "Mole fraction" ? NaN : sum(moles .* known)
+        x = solute_fraction(scale, given[j], known[solute], Ms)
+        0 <= x < 1 || continue
+        for k in eachindex(amounts)
+            amounts[k][i] = k == solute ? x : (1 - x) * moles[k]
+        end
+    end
+    return amounts
+end
+
 # The solubilities as mole fractions of the solute, with the mole fractions of the solvent alone as their
 # composition. A point is left out when a compound is not of the model or its solvent is not known.
 # `masses()` gives the molar masses, or `nothing`. Returns the columns of the values, copied when they change.

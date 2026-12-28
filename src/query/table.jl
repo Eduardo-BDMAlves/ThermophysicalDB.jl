@@ -73,7 +73,8 @@ coexist in the system of the point, as the source lists them, joined by `"; "`, 
 number that the points of one experiment of a database share) and `given1`, `given2`, `given3` with
 `given_kind` (the amounts and their scale as the source gives them, also when `composition` converts
 `x1..x3`) and `standard_state` (what an activity or an activity coefficient is relative to, such as
-`"Pure compound"` or `"Infinite dilution solute"`; `""` when the source does not say), and `solvent1`,
+`"Pure compound"` or `"Infinite dilution solute"`; `""` when the source does not say), `reference_state` (what a
+difference is relative to, such as `"Pure solvent at the same temperature and pressure"`), and `solvent1`,
 `solvent2`, `solvent3` with `solvent_kind`, the composition of the solvent without the solute (in a solubility in
 two solvents, for example): the amount of each component of the system and the scale of the source, such as
 `"Mass fraction"`, `NaN` and `""` when it does not give one.
@@ -389,12 +390,14 @@ function mixture_columns(ds::Dataset, rows::AbstractVector{<:Integer})
     system_phases = extra_texts(ds, :experiment, "phases")
     component_of = extra_texts(ds, :measurement, "property_component")
     standard_of = extra_texts(ds, :measurement, "standard_state")
+    reference_of = extra_texts(ds, :measurement, "reference_state")
     n = length(rows)
     compound = ntuple(_ -> Vector{String}(undef, n), MAX_COMPONENTS)
     xphase = ntuple(_ -> Vector{String}(undef, n), MAX_COMPONENTS)
     property_component = Vector{String}(undef, n)
     property_compound = Vector{String}(undef, n)
     standard_state = Vector{String}(undef, n)
+    reference_state = Vector{String}(undef, n)
     phases = Vector{String}(undef, n)
     experiment = Vector{Int}(undef, n)
     given = ntuple(_ -> Vector{Float64}(undef, n), MAX_COMPONENTS)
@@ -416,6 +419,7 @@ function mixture_columns(ds::Dataset, rows::AbstractVector{<:Integer})
         property_component[i] = component_of[r]
         property_compound[i] = named_compound(ds, e, component_of[r])
         standard_state[i] = standard_of[r]
+        reference_state[i] = reference_of[r]
     end
     return (;
         compound1 = compound[1],
@@ -433,6 +437,7 @@ function mixture_columns(ds::Dataset, rows::AbstractVector{<:Integer})
         given3 = given[3],
         given_kind,
         standard_state,
+        reference_state,
         solvent_columns(ds, rows)...,
     )
 end

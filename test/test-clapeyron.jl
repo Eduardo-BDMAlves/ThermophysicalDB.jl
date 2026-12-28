@@ -186,8 +186,7 @@ end
     data = fit_data(points(db), m; split = nothing)
     @test length(data.groups) == 1 && data.groups[1].conditions == ()
     Tc = first(crit_pure(PCSAFT(["hexane"])))
-    @test fit_residuals(data, m)[1] ≈ 100 .* (([507.6, 507.4] .- Tc) ./ [507.6, 507.4]) rtol =
-        1e-3
+    @test fit_residuals(data, m)[1] ≈ 100 .* log.([507.6, 507.4] ./ Tc) rtol = 1e-3
 end
 
 @testitem "fit_data keeps the properties that the Clapeyron model gives" tags = [:clapeyron] begin

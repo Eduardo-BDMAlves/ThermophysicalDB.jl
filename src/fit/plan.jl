@@ -70,7 +70,7 @@ end
 """
     fit_plan(source, model; parameters = :auto, fixed = (), pairs = nothing,
              split = (0.7, 0.15, 0.15), critical_point = :auto, optimizer = SolverChain(),
-             loss = SquaredLoss(),
+             loss = HuberLoss(),
              deviation = PropertyDeviations(), penalty = :auto, filters...) -> FitPlan
     fit_plan(source, eos, components; mixing, activity, alpha, translation, idealmodel,
              pures = (), sites = (), groups = :auto, ideal = :auto,
@@ -261,7 +261,7 @@ function fit_plan(
     split = (0.7, 0.15, 0.15),
     critical_point::Union{Bool,Symbol} = :auto,
     optimizer::SolverChain = SolverChain(),
-    loss::AbstractLoss = SquaredLoss(),
+    loss::AbstractLoss = HuberLoss(),
     deviation = PropertyDeviations(),
     penalty = :auto,
     ideal::Symbol = :auto,
@@ -523,6 +523,7 @@ const CALORIC_PROPERTIES = (
     "Molar heat capacity at constant volume",
     "Specific heat capacity at constant pressure",
     "Specific heat capacity at constant volume",
+    "Molar heat capacity at saturation pressure",
     "Speed of sound",
     "Adiabatic compressibility",
     "Joule-Thomson coefficient",

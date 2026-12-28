@@ -20,6 +20,21 @@ function (c::PhaseComposition)(model, x, k, z)
     return component_fraction(state === nothing ? nothing : last(state), k)
 end
 
+# The composition of a binodal (`binodal.jl`).
+struct BinodalComposition <: Function end
+
+# The partial pressure of the component `k` over a liquid of composition `z` at `T`: its mole fraction in the vapor of the
+# bubble point times the pressure.
+struct PartialPressure <: Function end
+
+function (::PartialPressure)(model, T, k, z)
+    state = saturation_state(bubble_pressure, model, T, z, NaN)
+    return partial_pressure(state, k)
+end
+
+partial_pressure(state, k) =
+    state === nothing ? NaN : first(state) * component_fraction(last(state), k)
+
 # The mole fraction of the component `k` of a binary mixture in one phase (`phase = :liquid` or
 # `:vapour`) of the flash at the temperature `T` and the pressure `p`.
 struct FlashComposition <: Function end
@@ -69,6 +84,14 @@ function register_composition_properties!()
     end
     register_property!(
         MIXTURE,
+        "Partial pressure",
+        PartialPressure();
+        args = (:temperature, :component, :composition),
+        phased = false,
+        unit = "Pa",
+    )
+    register_property!(
+        MIXTURE,
         FLASH_PROPERTY,
         FlashComposition();
         args = (:temperature, :pressure, :component),
@@ -93,7 +116,14 @@ const MIXTURE_SATURATION_ARGS = Dict{Any,Tuple{Symbol,Symbol}}(
     dew_temperature => (:pressure, :composition),
 )
 
-is_composition(f) = f isa Union{PhaseComposition,FlashComposition,TieLineComposition}
+is_composition(f) =
+    f isa Union{
+        PhaseComposition,
+        FlashComposition,
+        TieLineComposition,
+        PartialPressure,
+        BinodalComposition,
+    }
 
 # The mole fraction of a component in a phase (the property "Mole fraction" of the archive) is the
 # composition of the other phase of a bubble or a dew point when the point gives the composition of
@@ -111,6 +141,7 @@ function ThermophysicalDB.mixture_property(
     property in ACTIVITY_DATA &&
         !(clapeyron_phase(phase) in (:liquid, :stable)) &&
         return nothing
+    property == ThermophysicalDB.MASS_FRACTION && return nothing
     property == "Mole fraction" ||
         return ThermophysicalDB.mixture_property(m, property, composition_phase)
     is_mixture(m) || return nothing
@@ -170,7 +201,7 @@ end
 function composition_evaluate!(
     out,
     m::ClapeyronModel,
-    f::PhaseComposition,
+    f::Union{PhaseComposition,PartialPressure},
     args::Tuple;
     guess = nothing,
     phase = :stable,
@@ -178,21 +209,24 @@ function composition_evaluate!(
     nc = length(m.components)
     states = model_states(m)
     nan = convert(eltype(out), NaN)
+    saturation = f isa PartialPressure ? bubble_pressure : f.saturation
     @inbounds for i in eachindex(out)
         x, k = args[1][i], args[2][i]
         z = [args[2+j][i] for j = 1:nc]
-        key = saturation_key(f.saturation, x, z)
+        key = saturation_key(saturation, x, z)
         state = states === nothing ? nothing : get(states, key, nothing)
         if state === nothing
             state = try
-                saturation_state(f.saturation, m.model, x, z, NaN)
+                saturation_state(saturation, m.model, x, z, NaN)
             catch err
                 numerical_failure(err) || rethrow()
                 nothing
             end
             state === nothing || states === nothing || (states[key] = state)
         end
-        value = component_fraction(state === nothing ? nothing : last(state), k)
+        value =
+            f isa PartialPressure ? partial_pressure(state, k) :
+            component_fraction(state === nothing ? nothing : last(state), k)
         out[i] = isfinite(value) ? value : nan
     end
     return out

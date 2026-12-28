@@ -125,3 +125,29 @@ function C.wilson_volume(model::twin(:Wilson), T)
     end
     return V
 end
+
+# The two virial equations of corresponding states (Virial/AbbottVirial/AbbottVirial.jl:72,
+# TsonopoulosVirial/TsonopoulosVirial.jl:74): `B Pc / (R Tc) = B0(τ) + ω B1(τ)` with `τ = Tc / T`, and the means
+# of the critical constants for the cross terms.
+virial_terms(::twin(:AbbottVirial), τ) = (0.083 - 0.422 * τ^1.6, 0.139 - 0.172 * τ^4.2)
+virial_terms(::twin(:TsonopoulosVirial), τ) = (
+    evalpoly(τ, (0.1445, -0.330, -0.1385, -0.0121)) - 0.000607 * τ^8,
+    evalpoly(τ, (0.0637, 0.0, 0.331, -0.423)) - 0.008 * τ^8,
+)
+
+function C.second_virial_coefficient_impl(
+    model::Union{twin(:AbbottVirial),twin(:TsonopoulosVirial)},
+    T,
+    z = C.SA[1.0],
+)
+    Tc, Pc, ω =
+        model.params.Tc.values, model.params.Pc.values, model.params.acentricfactor.values
+    B = zero(first(Tc) * first(Pc) * first(ω) * T * first(z))
+    for i in C.@comps, j = 1:i
+        T_ij = i == j ? Tc[i] : sqrt(Tc[i] * Tc[j])
+        B0, B1 = virial_terms(model, T_ij / T)
+        B_ij = (B0 + (ω[i] + ω[j]) / 2 * B1) * C.R̄ * T_ij / ((Pc[i] + Pc[j]) / 2)
+        B += (i == j ? 1 : 2) * z[i] * z[j] * B_ij
+    end
+    return B / sum(z)
+end

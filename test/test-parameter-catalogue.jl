@@ -48,6 +48,8 @@ end
     @test fitted_of(Wilson(TWO)) == [:g12, :g21]
     @test fitted_of(UNIQUAC(TWO)) == [:a12, :a21]
     @test fitted_of(Margules(TWO)) == [:A12, :A21]
+    # one parameter for both orders of a pair
+    @test fitted_of(FloryHuggins(TWO, [1.0, 1.0])) == [:a12, :b12]
     @test isempty(parameter_catalogue(wrap(UNIFAC(TWO))))
     @test_throws ArgumentError default_parameters(wrap(UNIFAC(TWO)))
     # `k12` does nothing in MHV1, and NRTL has none
@@ -177,4 +179,24 @@ end
             ) * (b - a) / 2
         @test integral ≈ f(b) - f(a) rtol = 1.0e-7
     end
+end
+
+@testitem "The density of an activity model without molar masses" tags = [:clapeyron] begin
+    using ThermophysicalDB, Clapeyron
+    names = ["ethanol", "water"]
+    aspen = ClapeyronModel(aspenNRTL(names; puremodel = PR); molar_mass = :clapeyron)
+    # without interaction both are the mixture of the pure fluids
+    nrtl = NRTL(names; puremodel = PR)
+    foreach(x -> x.values .= 0, (nrtl.params.a, nrtl.params.b))
+    foreach(
+        x -> x.values .= 0,
+        (getfield(aspen.model.params, k) for k in (:t0, :t1, :t2, :t3)),
+    )
+    plain = ClapeyronModel(nrtl; molar_mass = :clapeyron)
+    args = (101.325e3, 298.15, 0.3, 0.7)
+    density(m) = evaluate(m, "Mass density", args...; phase = "Liquid")
+    @test density(aspen) ≈ density(plain) rtol = 1.0e-10
+    @test ThermophysicalDB.component_masses(aspen) ≈
+          ThermophysicalDB.component_masses(plain) rtol = 1.0e-6
+    @test !supports_property(aspen, "Speed of sound")
 end

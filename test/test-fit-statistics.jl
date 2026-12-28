@@ -6,10 +6,15 @@
           positive_property("Molar heat capacity at constant volume")
     @test positive_property("Speed of sound") &&
           positive_property("Vapor or sublimation pressure")
-    @test !positive_property("Second virial coefficient") &&
+    @test !positive_property("2nd virial coefficient") &&
           !positive_property("Joule-Thomson coefficient")
+    @test positive_property("Boiling temperature at pressure P") &&
+          positive_property("Mole fraction")
+    # a part of the name is not enough
+    @test !positive_property("Excess molar volume") &&
+          !positive_property("Apparent molar heat capacity")
     @test auto_deviation("Mass density").kind === :log
-    @test auto_deviation("Second virial coefficient").kind === :absolute
+    @test auto_deviation("2nd virial coefficient").kind === :absolute
     @test auto_deviation("Mass density"; unit = :fraction).unit === :fraction
     # statistics of a vector of deviations
     st = deviation_stats([1.0, -1.0, 2.0, NaN, -2.0], 0.95)

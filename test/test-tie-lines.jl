@@ -37,7 +37,8 @@
         row = 0
         for (number, e) in enumerate(experiments)
             keys_ = get(e, :keys, KEYS)
-            ref = add_experiment!(r; components = keys_)
+            scale = get(e, :scale, nothing)
+            ref = add_experiment!(r; components = keys_, composition_scale = scale)
             push!(marks, (:experiment, number, "phases", join(e.phases, "; ")))
             for (j, phase) in enumerate(e.of)
                 isempty(phase) || push!(
@@ -58,7 +59,7 @@
                     phase = q.phase,
                 )
                 row += 1
-                property == "Mole fraction" && push!(
+                property in ("Mole fraction", "Mass fraction") && push!(
                     marks,
                     (:measurement, row, "property_component", keys_[q.component]),
                 )
@@ -232,6 +233,67 @@ end
     result = fit_parameters(problem; log = :quiet)
     @test result.parameters.k13 ≈ 0.4 atol = 1.0e-4
     @test result.parameters.k12 ≈ -0.1 atol = 1.0e-4
+end
+
+@testitem "Tie lines and binaries in mass fractions" tags = [:clapeyron] setup =
+    [TieLineData] begin
+    using ThermophysicalDB, Clapeyron
+    using .TieLineData: database, liquids, three_points, KEYS, LIQUIDS
+    M = [18.015, 46.069, 86.178]
+    mass(x) = Tuple(x .* M[1:length(x)] ./ sum(x .* M[1:length(x)]))
+    a, b = (0.9, 0.08, 0.02), (0.05, 0.15, 0.8)
+    in_mass(e) = merge(
+        e,
+        (;
+            scale = :mass_fraction,
+            points = [merge(q, (; property = "Mass fraction")) for q in e.points],
+        ),
+    )
+    moles = liquids(three_points(300.0, 100.0, a, b))
+    masses = in_mass(liquids(three_points(310.0, 100.0, mass(a), mass(b))))
+    db = database([moles, masses])
+    names = ["water", "ethanol", "hexane"]
+    m = ClapeyronModel(PR(names); molar_mass = :clapeyron)
+    data = fit_data(points(db), m; split = nothing, component_keys = KEYS)
+    # the two scales are in the same groups, with the same values
+    @test sort(length.(data.groups)) == [2, 4]
+    for g in data.groups
+        c = Dict(zip(g.args, g.conditions))
+        cold, warm =
+            findall(==(300.0), c[:temperature]), findall(==(310.0), c[:temperature])
+        @test sort(g.y[cold]) ≈ sort(g.y[warm]) rtol = 1.0e-3
+        for j = 1:3, of in (ThermophysicalDB.own_arg, ThermophysicalDB.other_arg)
+            @test c[of(j)][first(cold)] ≈ c[of(j)][first(warm)] rtol = 1.0e-3
+        end
+    end
+    # the fraction of a binary at a temperature and a pressure
+    x, y = (0.98, 0.02), (0.1, 0.9)
+    binary(f) = (;
+        phases = LIQUIDS,
+        of = ("", ""),
+        keys = KEYS[1:2],
+        points = [
+            (;
+                phase = LIQUIDS[k],
+                component = 1,
+                value = w[1],
+                T = 300.0,
+                p = 100.0,
+                x = (NaN, NaN),
+            ) for (k, w) in enumerate((f(x), f(y)))
+        ],
+    )
+    pair = ClapeyronModel(PR(names[1:2]); molar_mass = :clapeyron)
+    of(e) =
+        fit_data(points(database([e])), pair; split = nothing, component_keys = KEYS[1:2])
+    @test sort(reduce(vcat, [g.y for g in of(in_mass(binary(mass))).groups])) ≈ sort(reduce(vcat, [g.y for g in of(binary(identity)).groups])) rtol =
+        1.0e-3
+    # the table has the mole fractions too, or says that a molar mass is missing
+    lines = tie_lines(database([masses]))
+    left = getfield(lines, :left_out)
+    @test length(lines) == 1 ? lines[1].x1 ≈ a[1] : left.no_molar_mass == 1
+    mixed = merge(masses, (; scale = nothing))
+    @test getfield(tie_lines(database([mixed])), :left_out).incomplete == 1
 end
 
 @testitem "A tie line that the model does not have is estimated from the fugacities" tags =

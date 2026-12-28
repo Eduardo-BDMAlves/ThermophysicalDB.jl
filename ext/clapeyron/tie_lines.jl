@@ -87,14 +87,17 @@ function tie_line_state(model, T, p, x, y, gas::Int = 0)
     return far(a, b) <= far(b, a) ? (a, b) : (b, a)
 end
 
-# The result of the flash of Clapeyron, or `nothing` when it fails.
-clapeyron_flash(model, T, p, feed, method) =
+# The result of the flash of Clapeyron, or `nothing` when it fails. A feed of one component alone, which a search can
+# reach, has no composition to split, and Clapeyron asks for a saturation pressure that an activity model may not have.
+function clapeyron_flash(model, T, p, feed, method)
+    count(>(4 * eps(Float64)), feed) > 1 || return nothing
     try
-        Clapeyron.tp_flash2(model, p, T, feed, method)
+        return Clapeyron.tp_flash2(model, p, T, feed, method)
     catch err
         numerical_failure(err) || rethrow()
-        nothing
+        return nothing
     end
+end
 
 # The compositions of the two phases of a flash, that of the smaller molar volume first; `nothing` when it did not
 # find two different phases.

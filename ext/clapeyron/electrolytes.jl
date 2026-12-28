@@ -74,6 +74,11 @@ end
 const CRYSTAL_KEYWORDS = (:solid, :solid_userlocations, :hydrates)
 
 function ElectrolyteModel(eos, system::ElectrolyteSystem, compounds, molar_mass, options)
+    eos === Clapeyron.MeanIonicApproach && throw(
+        ArgumentError(
+            "MeanIonicApproach is another way to write the composition of an electrolyte model and has no parameters: fit its equation, such as ePCSAFT, and wrap the result",
+        ),
+    )
     crystals = salt_crystals(
         system;
         (k => v for (k, v) in pairs(options) if k in CRYSTAL_KEYWORDS)...,
@@ -335,6 +340,7 @@ function ion_amounts(s::ElectrolyteSystem, z)
     return n
 end
 
+const ATMOSPHERE = 101325.0
 liquid_volume(model, p, T, n) = Clapeyron.volume(model, p, T, n; phase = :liquid)
 
 # The residual chemical potentials over RT and the logarithm of the molar volume, of the liquid.
@@ -466,14 +472,18 @@ end
 
 const BUBBLE_TOLERANCE = 1.0e-4
 
-# The bubble point from the start of Clapeyron, and from the measured value when that fails.
+# The bubble point from the start of Clapeyron, from the measured value, and from an ideal vapour when that fails.
 function solved_bubble(model, T, x, ions, guess)
     fail = (NaN, NaN, NaN, x)
-    starts = isfinite(guess) && guess > 0 ? (nothing, guess) : (nothing,)
-    for p0 in starts
-        options =
-            p0 === nothing ? (;) : (; p0, y0 = ideal_vapour(model, T, x, length(ions)))
+    starts = isfinite(guess) && guess > 0 ? (nothing, guess, NaN) : (nothing, NaN)
+    for start in starts
         found = try
+            options = if start === nothing
+                (;)
+            else
+                p0, y0 = ideal_vapour(model, T, x, length(ions))
+                (; p0 = isnan(start) ? p0 : start, y0)
+            end
             method = Clapeyron.FugBubblePressure(; nonvolatiles = ions, options...)
             Clapeyron.bubble_pressure(model, T, x, method)
         catch err
@@ -485,12 +495,104 @@ function solved_bubble(model, T, x, ions, guess)
     return fail
 end
 
-# The vapour of Raoult's law.
+# The pressure and the composition of an ideal vapour over the solution: the fugacities of the solvents in the liquid,
+# `x RT / V exp(μ_res / RT)`, which hardly depend on the pressure. The salt can move them far from the law of Raoult.
 function ideal_vapour(model, T, x, ions)
     solvents = length(x) - ions
-    pures = Clapeyron.split_model(model.neutralmodel, [[i] for i = 1:solvents])
-    partial = [x[i] * first(Clapeyron.saturation_pressure(pures[i], T)) for i = 1:solvents]
-    return [partial ./ sum(partial); zeros(ions)]
+    RT = Clapeyron.Rgas(model) * T
+    V = liquid_volume(model, ATMOSPHERE, T, x)
+    mu = Clapeyron.VT_chemical_potential_res(model, V, T, x)
+    fugacity = [x[i] * RT / V * exp(mu[i] / RT) for i = 1:solvents]
+    return sum(fugacity), [fugacity ./ sum(fugacity); zeros(ions)]
+end
+
+# The boiling temperature of a solution at the pressure `p`: the temperature of that vapour pressure, by the secant
+# in ln p and 1/T, which are almost linear. The derivatives in the parameters come from one step of Newton with
+# the slope of the last two temperatures.
+const TEMPERATURE_STEPS = 20
+function solution_boiling(states, m, p, z; guess = NaN)
+    nan = convert(eltype(m.model), NaN)
+    isfinite(p) && p > 0 || return nan
+    primal = get!(() -> primal_electrolyte(m), states, [3.0])
+    plain = get!(() -> Dict{Vector{Float64},Any}(), states, [4.0])
+    excess(T) =
+        log(Clapeyron.primalval(solution_bubble(plain, primal, T, z; guess = p)) / p)
+    T0 = isfinite(guess) && guess > 0 ? Float64(guess) : solvent_boiling(primal, p, z)
+    f0 = excess(T0)
+    T1 = 1.001 * T0
+    f1 = excess(T1)
+    for _ = 1:TEMPERATURE_STEPS
+        slope = (f1 - f0) / (1 / T1 - 1 / T0)
+        isfinite(slope) && slope < 0 || return nan
+        if abs(f1) < 1.0e-9
+            f = log(solution_bubble(states, m, T1, z; guess = p) / p)
+            return inv(1 / T1 - f / slope)
+        end
+        step = clamp(-f1 / slope, -0.1 / T1, 0.1 / T1)
+        T0, f0 = T1, f1
+        T1 = inv(1 / T1 + step)
+        f1 = excess(T1)
+    end
+    return nan
+end
+
+# The mean of the boiling temperatures of the solvents, the start of a point without a measured one.
+function solvent_boiling(m, p, z)
+    n = length(m.system.solvents)
+    pures = Clapeyron.split_model(m.model.neutralmodel, [[i] for i = 1:n])
+    T = [Float64(first(Clapeyron.saturation_temperature(pure, p))) for pure in pures]
+    x = @view z[1:n]
+    return sum(x .* T) / sum(x)
+end
+
+# The mole fractions of the solvents in the vapour of a solution at its bubble point `(T, p)`. Clapeyron gives them;
+# with the parameters of a fit, the equality of the chemical potentials is repeated from them until the derivatives stay
+# too (the vapour hardly changes its own coefficients, so a few times are enough).
+const VAPOUR_STEPS = 30
+function solution_vapour(states, m, T, p, z)
+    solvents = length(m.system.solvents)
+    n = ion_amounts(m.system, z)
+    x = n ./ sum(n)
+    isfinite(T) && isfinite(p) || return fill(T * p, solvents)
+    # (these two are in `states` after the bubble point)
+    primal, vapour = states[[1.0]], states[[2.0]]
+    ions = primal.components[(solvents+1):end]
+    y = last(solved_bubble(primal, Clapeyron.primalval(T), x, ions, Clapeyron.primalval(p)))
+    RT = Clapeyron.Rgas(m.model) * T
+    VL = liquid_volume(m.model, p, T, x)
+    muL = Clapeyron.VT_chemical_potential_res(m.model, VL, T, x)
+    w = y[1:solvents] .* one(muL[1])
+    for _ = 1:VAPOUR_STEPS
+        VV = Clapeyron.volume(vapour, p, T, w; phase = :vapour)
+        muV = Clapeyron.VT_chemical_potential_res(vapour, VV, T, w)
+        next = [x[i] * VV / VL * exp((muL[i] - muV[i]) / RT) for i in eachindex(w)]
+        next ./= sum(next)
+        change = maximum(i -> largest_part(next[i] - w[i]), eachindex(w))
+        w = next
+        change < 1.0e-9 && break
+    end
+    return w
+end
+
+largest_part(x::Real) = abs(x)
+largest_part(x::ForwardDiff.Dual) =
+    max(largest_part(ForwardDiff.value(x)), maximum(largest_part, ForwardDiff.partials(x)))
+
+# The mole fraction of one solvent in the vapour, at a temperature or at a pressure. The points of one state
+# (a mole fraction for each solvent) share it.
+function vapour_fraction(states, m, T, z, component)
+    k = Int(component)
+    k <= length(m.system.solvents) || return convert(eltype(m.model), NaN)
+    return get!(states, [5.0; T; z]) do
+        solution_vapour(states, m, T, solution_bubble(states, m, T, z), z)
+    end[k]
+end
+function boiling_vapour_fraction(states, m, p, z, component)
+    k = Int(component)
+    k <= length(m.system.solvents) || return convert(eltype(m.model), NaN)
+    return get!(states, [6.0; p; z]) do
+        solution_vapour(states, m, solution_boiling(states, m, p, z), p, z)
+    end[k]
 end
 
 # ---- heat capacities and speed of sound ----------------------------------------------------------
@@ -714,6 +816,10 @@ function with_measured_crystals(m::ElectrolyteModel, source)
     return ElectrolyteModel(m.model, m.constructor, m.system, options, crystals)
 end
 
+const VAPOUR_AT_TEMPERATURE = COMPOSITION_PROPERTIES[1][1]
+const VAPOUR_AT_PRESSURE = COMPOSITION_PROPERTIES[2][1]
+const VAPOUR_FRACTIONS = (VAPOUR_AT_TEMPERATURE, VAPOUR_AT_PRESSURE)
+
 # What each property takes: the function, its conditions before the composition, whether it is of one
 # component, whether it needs a single solvent, and its unit.
 const SOLUTION_REGISTRY = Dict(
@@ -724,6 +830,9 @@ const SOLUTION_REGISTRY = Dict(
     "Osmotic coefficient" => (osmotic, (:pressure, :temperature), false, true),
     "(Relative) activity" => (solvent_activity, (:pressure, :temperature), true, true),
     "Bubble pressure" => (solution_bubble, (:temperature,), false, false),
+    "Bubble temperature" => (solution_boiling, (:pressure,), false, false),
+    VAPOUR_AT_TEMPERATURE => (vapour_fraction, (:temperature,), true, false),
+    VAPOUR_AT_PRESSURE => (boiling_vapour_fraction, (:pressure,), true, false),
     "Speed of sound" => (solution_sound, (:pressure, :temperature), false, false),
     "Molar heat capacity at constant pressure" =>
         (solution_heat_capacity, (:pressure, :temperature), false, false),
@@ -732,6 +841,10 @@ const SOLUTION_REGISTRY = Dict(
     SOLUBILITY => (salt_solubility, (:pressure, :temperature), true, false),
 )
 const SOLUTION_VAPOUR = "Vapor or sublimation pressure"
+const SOLUTION_BOILING = "Boiling temperature at pressure P"
+# the names of the archive for the bubble points
+const SOLUTION_BUBBLE =
+    Dict(SOLUTION_VAPOUR => "Bubble pressure", SOLUTION_BOILING => "Bubble temperature")
 
 function solution_spec(m::ElectrolyteModel, property::AbstractString)
     spec = get(SOLUTION_REGISTRY, property, nothing)
@@ -759,7 +872,11 @@ function solution_spec(m::ElectrolyteModel, property::AbstractString)
 end
 
 function ThermophysicalDB.supports_property(m::ElectrolyteModel, property::AbstractString)
-    property == SOLUTION_VAPOUR && (property = "Bubble pressure")
+    property = get(SOLUTION_BUBBLE, property, property)
+    # (the vapour of a single solvent has nothing to compare)
+    several = length(m.system.solvents) > 1
+    property in VAPOUR_FRACTIONS && return several
+    property == ThermophysicalDB.MOLE_FRACTION && several && return true
     property == SOLUBILITY && return m.crystals !== nothing
     property in ThermophysicalDB.SOLUBILITY_SCALES && return m.crystals !== nothing
     property in CALORIC_PROPERTIES && !has_caloric(m) && return false
@@ -782,7 +899,7 @@ function ThermophysicalDB.mixture_property(
     property in ThermophysicalDB.SOLUBILITY_SCALES && return nothing
     ThermophysicalDB.supports_property(m, property) || return nothing
     clapeyron_phase(composition_phase) in (:liquid, :stable) || return nothing
-    return property == SOLUTION_VAPOUR ? "Bubble pressure" : String(property)
+    return get(SOLUTION_BUBBLE, property, String(property))
 end
 
 function ThermophysicalDB.mixture_property(
@@ -790,11 +907,17 @@ function ThermophysicalDB.mixture_property(
     property::AbstractString,
     composition_phase::AbstractString,
     phase::AbstractString,
-    ::Bool,
-    ::Bool,
+    has_temperature::Bool,
+    has_pressure::Bool,
 )
+    if property == ThermophysicalDB.MOLE_FRACTION && clapeyron_phase(phase) === :vapour
+        length(m.system.solvents) > 1 && clapeyron_phase(composition_phase) === :liquid ||
+            return nothing
+        return has_temperature ? VAPOUR_AT_TEMPERATURE :
+               has_pressure ? VAPOUR_AT_PRESSURE : nothing
+    end
     # a density of the vapour or of the crystal is not one of the solution
-    property == SOLUTION_VAPOUR ||
+    haskey(SOLUTION_BUBBLE, property) ||
         clapeyron_phase(phase) in (:liquid, :stable) ||
         return nothing
     return ThermophysicalDB.mixture_property(m, property, composition_phase)
@@ -805,7 +928,6 @@ end
 # above its boiling point. A mean coefficient is of a salt and an activity of the solvent.
 const ACTIVITY_PROPERTIES =
     ("Mean ionic activity coefficient", "Osmotic coefficient", "(Relative) activity")
-const ATMOSPHERE = 101325.0
 function ThermophysicalDB.adapt_condition(
     m::ElectrolyteModel,
     property::AbstractString,
@@ -813,6 +935,9 @@ function ThermophysicalDB.adapt_condition(
     column,
     temperature,
 )
+    if property in VAPOUR_FRACTIONS && name === :component
+        return [c <= length(m.system.solvents) ? c : NaN for c in column]
+    end
     property in ACTIVITY_PROPERTIES || property == SOLUBILITY || return column
     solvents = length(m.system.solvents)
     if name === :component
@@ -856,11 +981,13 @@ function solution_values!(out, m::ElectrolyteModel, property, args, guess, phase
             "$(repr(property)) takes $expected conditions of $(length(out)) values, got $(map(length, args))",
         ),
     )
-    clapeyron_phase(phase) in (:liquid, :stable) || return fill!(out, NaN)
+    clapeyron_phase(phase) in (:liquid, :stable) ||
+        property in VAPOUR_FRACTIONS ||
+        return fill!(out, NaN)
     k = length(conditions)
     z = args[(k+1):(k+length(m.system.keys))]
     component = of_component ? last(args) : nothing
-    guess = f === solution_bubble ? guess : nothing
+    guess = f in (solution_bubble, solution_boiling) ? guess : nothing
     return solution_loop!(out, f, m, args[1:k], z, component, guess)
 end
 
@@ -1172,7 +1299,11 @@ function electrolyte_start(source, eos, components, ions, submodels)
     measured = collect(eachindex(system.salts))
     if source isa ThermophysicalDB.Database
         properties = collect(String, ThermophysicalDB.SOLUTION_PROPERTIES)
+        # (the model leaves out those that it does not give)
+        append!(properties, keys(ThermophysicalDB.RELATIVE_PROPERTIES))
         haskey(submodels, :solid) && append!(properties, ThermophysicalDB.SOLUBILITY_SCALES)
+        n > 1 && push!(properties, ThermophysicalDB.MOLE_FRACTION)
+        unique!(properties)
         source = ThermophysicalDB.solution_points(source, system, properties)
         found = ThermophysicalDB.measured_salts(source, system)
         isempty(found) && throw(

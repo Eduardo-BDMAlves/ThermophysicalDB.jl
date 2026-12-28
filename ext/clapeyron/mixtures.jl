@@ -23,14 +23,19 @@ const SATURATION_TARGETS = Dict{String,NTuple{2,String}}(
 mixture_supports(property::AbstractString) =
     haskey(get(ThermophysicalDB.PROPERTY_REGISTRY, MIXTURE, ()), property) ||
     haskey(SATURATION_TARGETS, property) ||
-    property == "Mole fraction"
+    property in ThermophysicalDB.FRACTIONS
 
 # The properties that depend on the kind of the model: an activity model has no temperature of two liquids
 # (the composition takes its place) and no fugacity of a solute, and a crystal needs a solid.
 function mixture_supports(m::ClapeyronModel, property::AbstractString)
+    is_virial(m) && return virial_supports(MIXTURE, property)
+    # (an activity model is one of the liquid)
+    property == SECOND_VIRIAL && return !(m.model isa Clapeyron.ActivityModel)
     # a solubility, in any of its scales
     property in ThermophysicalDB.SOLUBILITY_SCALES && solid_of(m) !== nothing && return true
     mixture_supports(property) || return false
+    # (Clapeyron takes the molar masses of the model for it, and this one has none)
+    property == "Speed of sound" && m.model isa Clapeyron.aspenNRTLModel && return false
     property in (SOLID_LIQUID, SOLUBILITY) && return solid_of(m) !== nothing
     return !(property in ThermophysicalDB.HENRY_CONSTANTS) ||
            !(m.model isa Clapeyron.ActivityModel)
@@ -95,7 +100,7 @@ function mixture_evaluate(
             "$(repr(property)) of a mixture of $n components takes $(length(spec.args) - 1 + n) conditions, got $(length(args))",
         ),
     )
-    ph = spec.phased ? clapeyron_phase(phase) : :stable
+    ph = spec.phased ? phase_of(m, phase) : :stable
     ph === nothing && return NaN
     return mixture_point(spec.f, model_of(m, spec.f), spec.phased, ph, args, n)
 end
@@ -120,7 +125,7 @@ function mixture_evaluate!(
             "the conditions have $(join(map(length, args), ", ")) values and the output has $n",
         ),
     )
-    ph = spec.phased ? clapeyron_phase(phase) : :stable
+    ph = spec.phased ? phase_of(m, phase) : :stable
     if ph === nothing
         fill!(out, NaN)
         return out
@@ -162,7 +167,7 @@ end
 # The model that a property is calculated with: the fluid, with the solid when the property is of a crystal.
 model_of(m::ClapeyronModel, f) =
     f in (solid_liquid_temperature, crystal_solubility) && solid_of(m) !== nothing ?
-    with_solid(m.model, m.components, solid_of(m)) : m.model
+    with_solid(m.model, m.components, solid_of(m)) : calculated(m)
 
 # The stability test of Clapeyron (`phase = :stable`) has no value for a multifluid model when a
 # component is absent (the second derivatives in its amount are infinite), so an edge of the
@@ -387,6 +392,18 @@ mixture_mass_density(model, p, T, z; phase = :unknown, guess::Real = NaN) =
         Clapeyron.molecular_weight(model, z) / guess,
         phase,
     )
+# `aspenNRTL` has no molar masses, and Clapeyron asks for them: they are those of its pure fluids.
+mixture_mass_density(
+    model::Clapeyron.aspenNRTLModel,
+    p,
+    T,
+    z;
+    phase = :unknown,
+    guess::Real = NaN,
+) = begin
+    M = mixture_molar_mass(model, z) / sum(z)
+    M * mixture_molar_density(model, p, T, z; phase, guess = guess / M)
+end
 mixture_molar_density(model, p, T, z; phase = :unknown, guess::Real = NaN) =
     isnan(guess) ? Clapeyron.molar_density(model, p, T, z; phase) :
     near_volume(Clapeyron.molar_density, model, p, T, z, inv(guess), phase)
@@ -540,7 +557,41 @@ function mixing_property(model, p, T, z, property; phase = :unknown)
     return value
 end
 
+# The critical point `(T, p, V)` of the mixture `z`, by Clapeyron. The derivatives in the parameters of a fit come from
+# one step of Newton in the two conditions of the point (Heidemann and Khalil, AIChE J. 26 (1980) 769).
+function mixture_critical_point(model, z)
+    failed = (NaN, NaN, NaN)
+    present = findall(>(0), z)
+    primal = Clapeyron.Solvers.primalval(model)
+    found = try
+        Clapeyron.crit_mix(primal, z)
+    catch err
+        numerical_failure(err) || rethrow()
+        failed
+    end
+    all(isfinite, found) && found[2] > 0 || return failed
+    primal === model && return found
+    # a pure fluid
+    length(present) > 1 ||
+        return Clapeyron.crit_pure(Clapeyron.split_pure_model(model)[only(present)])
+    T, _, V = Float64.(found)
+    reduced, _ = Clapeyron.index_reduction(model, z)
+    plain, _ = Clapeyron.index_reduction(primal, z)
+    x = z[present] ./ sum(z)
+    conditions(m, y) =
+        collect(Clapeyron.scaled_mixture_critical_constraint(m, y[1], y[2], x))
+    J = ForwardDiff.jacobian(y -> conditions(plain, y), [V, T])
+    step = J \ conditions(reduced, [V, T])
+    V, T = V - step[1], T - step[2]
+    return T, Clapeyron.pressure(reduced, V, T, x), V
+end
+mixture_critical_temperature(model, z) = mixture_critical_point(model, z)[1]
+mixture_critical_pressure(model, z) = mixture_critical_point(model, z)[2]
+mixture_critical_volume(model, z) = mixture_critical_point(model, z)[3]
+
 mixture_molar_mass(model, z) = Clapeyron.molecular_weight(model, z)
+mixture_molar_mass(model::Clapeyron.aspenNRTLModel, z) =
+    sum(Clapeyron.molecular_weight(pure) * n for (pure, n) in zip(model.puremodel.pure, z))
 
 function register_mixture_properties!()
     primitives = (
@@ -579,6 +630,9 @@ function register_mixture_properties!()
         ("Dew pressure", dew_pressure, (:temperature, :composition), "Pa"),
         ("Bubble temperature", bubble_temperature, (:pressure, :composition), "K"),
         ("Dew temperature", dew_temperature, (:pressure, :composition), "K"),
+        ("Critical temperature", mixture_critical_temperature, (:composition,), "K"),
+        ("Critical pressure", mixture_critical_pressure, (:composition,), "Pa"),
+        ("Critical molar volume", mixture_critical_volume, (:composition,), "m3/mol"),
     )
         register_property!(MIXTURE, name, f; args, phased = false, unit)
     end
@@ -629,6 +683,12 @@ function has_upstream(model, alias::Symbol)
         return true
     catch err
         err isa Union{ArgumentError,MethodError} && return false
+        # a name that Clapeyron 0.6.32 misses in the association terms of a pair
+        err isa UndefVarError && throw(
+            ArgumentError(
+                "Clapeyron $(pkgversion(Clapeyron)) cannot change the parameters of $(nameof(typeof(model))) for a mixture of associating components ($(sprint(showerror, err; context = :limit => true))); take another equation, such as `PCSAFT`",
+            ),
+        )
         rethrow()
     end
 end
@@ -817,7 +877,7 @@ function mixture_problem(
     model::ClapeyronModel,
     parameters;
     fixed = (),
-    loss = SquaredLoss(),
+    loss = HuberLoss(),
     deviation = PropertyDeviations(),
     penalty::Real = 1.0e3,
 )
@@ -1058,18 +1118,35 @@ end
 function default_pair_kinds(model)
     has_asymmetric_mixing(model) && return (:beta_T, :gamma_T, :beta_v, :gamma_v)
     activity = activity_of(model)
-    activity === nothing && return (:k,)
-    return activity_parameters_or_throw(activity).fitted
+    activity === nothing || return activity_parameters_or_throw(activity).fitted
+    hasproperty(model, :mixing) &&
+        model.mixing isa Clapeyron.PPR78RuleModel &&
+        throw(
+            ArgumentError(
+                predictive_message(
+                    model,
+                    "PPR78Rule takes the `k` of each pair from groups",
+                ),
+            ),
+        )
+    return (:k,)
 end
 
 # The pairs (i, j) that a kind has: both orders for the parameters of an activity model, which are
 # not symmetric.
 function pairs_of_kind(activity, kind::Symbol, n::Int)
-    both = activity !== nothing && !(kind in (:k, :l)) && !(kind in ASSOCIATION_KINDS)
+    both =
+        activity !== nothing &&
+        !(activity isa Clapeyron.FloryHugginsModel) &&
+        !(kind in (:k, :l)) &&
+        !(kind in ASSOCIATION_KINDS)
     return [(i, j) for i = 1:n for j = 1:n if i < j || (both && i != j)]
 end
 
 function mixture_default_parameters(m::ClapeyronModel; pairs = nothing)
+    pairs === nothing &&
+        m.model isa Clapeyron.SecondVirialModel &&
+        return virial_mixture_defaults(m)
     kinds =
         pairs === nothing ? default_pair_kinds(m.model) :
         pairs isa Symbol ? (pairs,) : Tuple(Symbol.(pairs))

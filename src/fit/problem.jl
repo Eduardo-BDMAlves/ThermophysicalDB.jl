@@ -176,7 +176,7 @@ function Base.show(io::IO, s::ParameterSpace)
 end
 
 """
-    FitProblem(data, build, space; loss = SquaredLoss(), deviation = PropertyDeviations(),
+    FitProblem(data, build, space; loss = HuberLoss(), deviation = PropertyDeviations(),
                penalty = 1e3)
 
 A fit: the points ([`fit_data`](@ref)), the function `build` that makes a model from the
@@ -219,7 +219,7 @@ FitProblem(
     data::FitData,
     build,
     space::ParameterSpace;
-    loss::AbstractLoss = SquaredLoss(),
+    loss::AbstractLoss = HuberLoss(),
     deviation = PropertyDeviations(),
     penalty::Real = 1.0e3,
 ) = FitProblem(

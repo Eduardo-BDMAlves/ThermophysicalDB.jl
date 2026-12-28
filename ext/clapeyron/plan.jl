@@ -5,6 +5,7 @@
 # the parameters (`userlocations`).
 const SOLID_KEYWORDS = (:solid, :solid_userlocations)
 const PLAN_SUBMODELS = (
+    :model,
     :mixing,
     :activity,
     :alpha,
@@ -74,6 +75,24 @@ function plan_model(
             predictive_message(:SPUNG, "it is predictive, from a reference fluid"),
         ),
     )
+    # the equation whose second virial coefficient `EoSVirial2` takes
+    if eos === Clapeyron.EoSVirial2
+        equation = get(submodels, :model, nothing)
+        needs_equation(equation)
+        rest = Base.structdiff(submodels, (; model = nothing))
+        return virial_of(
+            plan_model(
+                equation,
+                components,
+                rest;
+                pures,
+                sites,
+                groups,
+                source,
+                check_ideal,
+            ),
+        )
+    end
     solid = plan_solid(components, submodels)
     chosen = (;
         (

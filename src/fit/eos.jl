@@ -371,6 +371,10 @@ Clapeyron for each family of equations:
     gives those (`alpha_M`, `alpha_N`, ...) and a translation with a shift of its own
     `translation_v_shift`.
 
+An equation whose only parameters are the critical constants (`vdW`, `RK`, `LKP`) has them free, within the bounds.
+The virial equations `AbbottVirial` and `TsonopoulosVirial` give the critical constants and the acentric factor of each
+component, also in a mixture, whose cross terms follow from them.
+
 The parameters of the ideal gas are not fitted by default: [`parameter_catalogue`](@ref) has every
 parameter that a model can fit, with its bounds.
 

@@ -164,7 +164,13 @@ function probe_volume(model)
     model isa Clapeyron.ActivityModel && return NaN
     n = length(model)
     z = [Float64(i) for i = 1:n] ./ (n * (n + 1) / 2)
-    return 3 * Float64(Clapeyron.lb_volume(model, probe_temperature(model), z))
+    return 3 * least_volume(model, probe_temperature(model), z)
+end
+
+# The covolume of the equation. A virial equation has none, and takes a volume of the order of that of a liquid.
+function least_volume(model, T, z)
+    b = Float64(Clapeyron.lb_volume(model, T, z))
+    return iszero(b) ? 1.0e-4 * sum(z) : b
 end
 
 function probe_temperature(model)
@@ -196,13 +202,8 @@ function own_acts(model, own::OwnParameter)
 end
 
 # The covolume of an equimolar mixture (m3/mol).
-volume_scale(model) = Float64(
-    Clapeyron.lb_volume(
-        model,
-        probe_temperature(model),
-        fill(1 / length(model), length(model)),
-    ),
-)
+volume_scale(model) =
+    least_volume(model, probe_temperature(model), fill(1 / length(model), length(model)))
 
 # The check is for the equations whose mixing rule decides it, the cubics; the cross terms of the
 # others always enter the equation.
@@ -242,6 +243,9 @@ activity_parameters(::Clapeyron.UNIQUACModel) =
     ActivityParameters((:a,), (), Dict(), Dict(:a => 2000.0))
 activity_parameters(::Clapeyron.MargulesModel) =
     ActivityParameters((:A,), (), Dict(), Dict(:A => 5.0))
+# chi = a + b/T, the same for both orders of a pair: Clapeyron reads the one of the first component
+activity_parameters(::Clapeyron.FloryHugginsModel) =
+    ActivityParameters((:a, :b), (), Dict(), Dict(:a => 5.0, :b => 2000.0))
 # van Laar is 0/0 at A12 = A21 = 0 and has a pole between two values of opposite signs, so its
 # bounds stay on the side of the start (see `activity_spec`)
 activity_parameters(::Clapeyron.VanLaarModel) =

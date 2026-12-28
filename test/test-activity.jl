@@ -3,10 +3,17 @@
     using ThermophysicalDB: deviation_of, deviation_text, pooled_groups, property_deviations
     gamma, dilute = "Activity coefficient", "Activity coefficient at infinite dilution"
     rho = "Mass density"
-    # the logarithm for the activity coefficients and the relative deviation for the others
+    # the logarithm for a positive property and the relative deviation for one that changes sign
     d = property_deviations(PropertyDeviations())
     @test deviation_of(d, gamma).kind === :log && deviation_of(d, dilute).kind === :log
-    @test deviation_of(d, rho).kind === :relative
+    @test deviation_of(d, rho).kind === :log
+    @test deviation_of(d, "Excess molar enthalpy (molar enthalpy of mixing)").kind ===
+          :relative
+    @test deviation_of(d, "2nd virial coefficient").kind === :relative
+    # with a default of the user, the activity coefficients keep the logarithm
+    relative = PropertyDeviations(; default = :relative)
+    @test deviation_of(relative, rho).kind === :relative
+    @test deviation_of(relative, gamma).kind === :log
     # one deviation given by the user is that of every property
     one_ = property_deviations(DeviationSpec(:smape))
     @test deviation_of(one_, gamma).kind === :smape &&
@@ -27,7 +34,7 @@
     @test pooled_groups(some, [rho, gamma]) == [false, true]
     @test pooled_groups(property_deviations(DeviationSpec(:absolute)), [rho, gamma]) ==
           [true, true]
-    @test deviation_text(d, [rho]) == ("(exp - calc) / exp", "%")
+    @test deviation_text(d, [rho]) == ("ln(exp / calc)", "%")
     text, unit = deviation_text(some, [rho, gamma])
     @test occursin("exp - calc in unit of the property (Mass density)", text) && unit == "%"
 end
@@ -47,7 +54,7 @@ end
         calc = [
             evaluate(model, g.property, map(c -> c[i], g.conditions)...) for i = 1:length(g)
         ]
-        expected = g.property == "Viscosity" ? g.y .- calc : 100 .* (g.y .- calc) ./ g.y
+        expected = g.property == "Viscosity" ? g.y .- calc : 100 .* log.(g.y ./ calc)
         @test r ≈ expected
     end
     # the loss of the fit is the sum of the losses of the groups, each with its deviation

@@ -35,7 +35,7 @@ function helmholtz_row_spec(property::AbstractString)
     property == "Speed of sound" && return (:w2, :direct)
     property == "Isothermal compressibility" && return (:kappaT, :direct)
     property == "Adiabatic compressibility" && return (:kappaS, :direct)
-    startswith(property, "Second virial coefficient") && return (:B, :direct)
+    property == SECOND_VIRIAL && return (:B, :direct)
     property == "Vapor or sublimation pressure" && return (:satp, :direct)
     return nothing
 end

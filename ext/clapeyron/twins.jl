@@ -44,6 +44,7 @@ const TWIN_NAMES = (
     :ConstantTranslation,
     # activity models
     :NRTL,
+    :aspenNRTL,
     :UNIQUAC,
     :Wilson,
     :Margules,
@@ -62,6 +63,9 @@ const TWIN_NAMES = (
     :SAFTVRSW,
     :SAFTVRSMie,
     :SAFTVRQMie,
+    # virials
+    :AbbottVirial,
+    :TsonopoulosVirial,
     # ideal gases
     :ReidIdeal,
     :AlyLeeIdeal,

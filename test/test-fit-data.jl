@@ -120,9 +120,9 @@ end
     data = fit_data(points(db), exact; split = nothing)
     @test fit_loss(data, exact) == 0.0
     @test all(all(iszero, r) for r in fit_residuals(data, exact))
-    # A model that is 1 % too high for the density: the deviation is (e - c)/e = -1 %.
+    # A model that is 1 % too high for the density: the deviation is ln(e / c) = -1 %.
     high = FunctionModel(
-        "Mass density" => ((p, T) -> 1.01 * (1000.0 - T / 2)),
+        "Mass density" => ((p, T) -> exp(0.01) * (1000.0 - T / 2)),
         "Viscosity" => ((p, T) -> 3.0),
     )
     res = fit_residuals(data, high)

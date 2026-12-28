@@ -93,7 +93,8 @@ end
     model = HistoryFixture.build((a = 1000.0, b = 0.5, c = 1.0))
     data = fit_data(points(db), model; split = (0.7, 0.3, 0.0))
     space = ParameterSpace(a = 900.0, b = 0.3, c = 1.1)
-    prob = FitProblem(data, ExactBuild(), space)
+    # the residuals of the system above are those of a sum of squares
+    prob = FitProblem(data, ExactBuild(), space; loss = SquaredLoss())
     fit = fit_parameters(prob; backend = :least_squares)
     h = fit.history
     @test fit.retcode === :Success

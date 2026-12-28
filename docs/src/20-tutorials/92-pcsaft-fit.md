@@ -112,7 +112,7 @@ Each time the solver asks for the loss at some parameters, this is what runs:
 Main.FlowDiagrams.objective_evaluation() # hide
 ```
 
-The deviation of a point is ``r_i = 100\,(y_i - \hat y_i)/y_i``, in percent, with ``y_i`` the measured value and ``\hat y_i`` the calculated one: a relative deviation, so that a density in kg/m³ and a speed of sound in m/s weigh in the same unit. The loss of the point is the Huber loss ``\rho_\delta(r)``, which is ``r^2/2`` for ``|r| \le \delta`` and grows linearly after that (here ``\delta = 1\,\%``). The loss of a group ``g`` (a property in a phase, with ``n_g`` training points) and the objective are
+The deviation of a point is ``r_i = 100\,\ln(y_i/\hat y_i)``, in percent, with ``y_i`` the measured value and ``\hat y_i`` the calculated one: the same as a relative deviation when it is small, so that a density in kg/m³ and a speed of sound in m/s weigh in the same unit. The loss of the point is the Huber loss ``\rho_\delta(r)``, which is ``r^2/2`` for ``|r| \le \delta`` and grows linearly after that (here ``\delta = 1\,\%``). The loss of a group ``g`` (a property in a phase, with ``n_g`` training points) and the objective are
 
 ```math
 L_g(\theta) = m_g\, b_g\, \frac{1}{n_g}\sum_{i \in g} w_i\,\rho_\delta\bigl(r_i(\theta)\bigr),

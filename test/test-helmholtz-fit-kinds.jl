@@ -70,7 +70,7 @@
     Tb = 300.0 .+ 400.0 .* rand(rng, 40)
     Bref(T) = Clapeyron.second_virial_coefficient(water, T)
     B = group(
-        "Second virial coefficient",
+        "2nd virial coefficient",
         "Gas",
         fill(1.0e5, 40),
         Tb,
@@ -96,7 +96,7 @@
         "Molar heat capacity at constant volume",
         "Isothermal compressibility",
         "Adiabatic compressibility",
-        "Second virial coefficient",
+        "2nd virial coefficient",
     )
         @test groups[name].rms < 3
     end

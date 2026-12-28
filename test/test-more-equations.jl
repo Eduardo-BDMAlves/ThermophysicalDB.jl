@@ -136,6 +136,7 @@ end
         ClapeyronModel(HeterogcPCPSAFT(["ethanol"]); molar_mass = :clapeyron),
     )
     @test_throws "predictive" X.plan_model(SPUNG, ["ethane"], (;))
+    @test_throws "no parameters to fit" check(TillnerRothFriend())
     # an equation that gives no number, whatever the reason
     broken = PR(["ethanol"])
     broken.params.a.values .= NaN

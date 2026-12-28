@@ -131,6 +131,14 @@ composition_options(::AbstractModel) = (;)
 # point out of a fit (a pure solvent, in a model of its solutions).
 takes_composition(::AbstractModel, x) = true
 
+# Whether `model` describes the phase of a point (a name of ThermoML, `""` when the source gives none): `false` leaves
+# the point out of a fit (a liquid, for an equation of the gas).
+describes_phase(::AbstractModel, phase) = true
+
+# The highest pressure (Pa) that `model` describes, as a function of the phase, the temperature and the mole fractions
+# (empty for a pure fluid), or `nothing` without a limit. The points above it stay out of a fit, unless the user chose the pressures.
+pressure_limit(::AbstractModel) = nothing
+
 # Whether the solubility of a crystal in a fluid of this phase is one of the model.
 takes_solubility(::AbstractModel, phase) = true
 

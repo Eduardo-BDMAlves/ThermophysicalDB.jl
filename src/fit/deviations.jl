@@ -7,17 +7,20 @@ const ACTIVITY_COEFFICIENT = "Activity coefficient"
 const INFINITE_DILUTION = "Activity coefficient at infinite dilution"
 const RELATIVE_ACTIVITY = "(Relative) activity"
 
-# The properties whose default is the logarithm: `ln(exp / calc)` of an activity coefficient is the
-# difference of the excess chemical potentials over RT, and it weighs half and twice the value alike.
+# The properties that take the logarithm even next to a `default` of the user: `ln(exp / calc)` of an activity coefficient is the
+# difference of the excess chemical potentials over RT.
 const LOG_PROPERTIES = (ACTIVITY_COEFFICIENT, INFINITE_DILUTION)
 
 """
-    PropertyDeviations(property => deviation, ...; default = DeviationSpec())
+    PropertyDeviations(property => deviation, ...; default = :auto)
 
 The deviation of each property of a fit: a [`DeviationSpec`](@ref) (or its kind, `:log`) for each
-property named, and `default` for the others. The activity coefficients take `:log` unless they are named:
-they go from 0.1 to more than 10000, and a relative deviation `(exp - calc) / exp` has no bound where
-the model is above the data but never passes 100 % where it is below, so it pulls the model down.
+property named, and `default` for the others. `default = :auto` is the logarithm `ln(exp / calc)` for a positive
+property ([`positive_property`](@ref ThermophysicalDB.positive_property)) and the relative deviation for one that can
+change sign, such as an excess enthalpy or a virial coefficient, which may have no logarithm. The relative deviation
+`(exp - calc) / exp` has no bound where the model is above the data but never passes 100 % where it is below, so it
+pulls the model down; the logarithm weighs half and twice the value alike, and both are the same for small deviations.
+With another `default`, the activity coefficients still take `:log` unless they are named.
 
 It is what the keyword `deviation` of a fit ([`fit_plan`](@ref), [`fit_model`](@ref),
 [`FitProblem`](@ref)) becomes. The keyword takes any of these:
@@ -29,18 +32,19 @@ deviation = Dict("Mass density" => :smape, "Bubble pressure" => :log)
 deviation = PropertyDeviations("Mass density" => :smape; default = DeviationSpec(:log))
 ```
 
-How much a deviation counts is another choice, the `loss` ([`SquaredLoss`](@ref) or
-[`HuberLoss`](@ref)), and any loss goes with any deviation. The deviations are added in their unit,
+How much a deviation counts is another choice, the `loss` ([`HuberLoss`](@ref) by default, or
+[`SquaredLoss`](@ref)), and any loss goes with any deviation. The deviations are added in their unit,
 percent by default. An `:absolute` one has the unit of the property in SI instead, so in a fit of several properties give its
 group a weight (`group_weights`, or `balance = :auto`).
 """
 struct PropertyDeviations
-    default::DeviationSpec
+    # (`nothing` is the automatic one of each property)
+    default::Union{Nothing,DeviationSpec}
     of::Dict{String,DeviationSpec}
 end
 
-PropertyDeviations(entries::Pair...; default = DeviationSpec()) = PropertyDeviations(
-    deviation_entry(default),
+PropertyDeviations(entries::Pair...; default = :auto) = PropertyDeviations(
+    default === :auto ? nothing : deviation_entry(default),
     merge(
         Dict{String,DeviationSpec}(p => DeviationSpec(:log) for p in LOG_PROPERTIES),
         Dict{String,DeviationSpec}(
@@ -80,8 +84,11 @@ end
 
 # The deviation of the group of a property. Asked once for each group, before the loop over its points.
 deviation_of(d::DeviationSpec, ::AbstractString) = d
-deviation_of(d::PropertyDeviations, property::AbstractString) =
-    get(d.of, property, d.default)
+function deviation_of(d::PropertyDeviations, property::AbstractString)
+    haskey(d.of, property) && return d.of[property]
+    d.default === nothing || return d.default
+    return DeviationSpec(positive_property(property) ? :log : :relative)
+end
 
 # The names of the user that no group of the data has: a mistake that would otherwise do nothing.
 function unknown_deviations(d::PropertyDeviations, data)

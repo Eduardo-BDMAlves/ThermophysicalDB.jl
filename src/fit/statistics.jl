@@ -22,6 +22,46 @@ const POSITIVE_PROPERTIES = (
     "volume",
     "boiling",
     "melting",
+    "temperature",
+    "pressure",
+    "fraction",
+    "activity",
+    "osmotic coefficient",
+    "solubility",
+    "henry",
+    "volatility",
+    "diffusion coefficient",
+    "conductivity",
+    "diffusivity",
+    "refractive index",
+    "permittivity",
+    "interfacial tension",
+    "concentration",
+    "molality",
+    "ratio of",
+    "ostwald coefficient",
+    "fugacity coefficient",
+)
+
+# Names (parts) of those that change sign, although they have one of the parts above: an excess volume, an apparent
+# heat capacity, a difference to a reference, the pressure coefficient of water below 4 °C.
+const SIGNED_PROPERTIES = (
+    "excess",
+    "difference",
+    "apparent",
+    "partial molar",
+    "mixing",
+    "change",
+    "transition",
+    "enthalpy",
+    "entropy",
+    "energy",
+    "virial",
+    "joule-thomson",
+    "expansion",
+    "pressure coefficient",
+    "derivative",
+    "volume of ",
 )
 
 """
@@ -29,10 +69,13 @@ const POSITIVE_PROPERTIES = (
 
 Whether the property named `name` (a ThermoML name) is positive by nature (a density, a heat capacity, the speed
 of sound, a compressibility, a vapor pressure, a viscosity...). Properties that change sign or have a reference
-(a virial coefficient, an enthalpy, a Joule-Thomson coefficient) are not.
+(a virial coefficient, an enthalpy, an excess volume, a Joule-Thomson coefficient) are not.
 """
-positive_property(name::AbstractString) =
-    any(p -> occursin(p, lowercase(name)), POSITIVE_PROPERTIES)
+function positive_property(name::AbstractString)
+    lower = lowercase(name)
+    has(parts) = any(p -> occursin(p, lower), parts)
+    return has(POSITIVE_PROPERTIES) && !has(SIGNED_PROPERTIES)
+end
 
 """
     auto_deviation(property; unit = :percent) -> DeviationSpec
