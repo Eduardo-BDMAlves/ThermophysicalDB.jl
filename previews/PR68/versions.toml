@@ -30,6 +30,6 @@ Unitful = "1.30.0"
 XLSX = "0.13.5"
 
 [thermophysicaldb]
-commit = "3010cb64f2737f5e1f522bf2b43abd86c281ab32"
+commit = "0ce2802250627b3b2d6fdaf15453e0f9f27029b9"
 uncommitted_changes = false
 version = "0.1.4"
