@@ -208,7 +208,7 @@ end
     plan = @test_logs (
         :info,
         r"near the critical point, within 0\.05.*points, weight 0\.2.*edit_plan"s,
-    ) match_mode = :any fit_plan(rows, model; split = nothing)
+    ) match_mode = :any fit_plan(rows, model; split = nothing, group_weights = :mean)
     @test occursin("weight 0.2", sprint(show, MIME("text/plain"), plan))
     edited = edit_plan(plan; critical_region = CriticalRegion(weight = 1.0))
     @test sum(g -> g.scale, edited.data.groups) ≈ 1.0

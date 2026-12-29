@@ -399,6 +399,7 @@ HelmholtzPlan
 MultifluidPlan
 fit_plan
 edit_plan
+ThermophysicalDB.PROPERTY_WEIGHTS
 fit_problem
 fit_model
 FitLog

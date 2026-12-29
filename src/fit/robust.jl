@@ -215,6 +215,17 @@ function note!(g::GuardedLoss, θ::AbstractVector, l::Real)
     return g
 end
 
+# Keep the solved points at the best parameters as the starts of the next ones.
+keep_starts!(::GuardedLoss{<:FunctionTarget}) = nothing
+function keep_starts!(g::GuardedLoss{<:FitProblem})
+    # (without a loss there the model may not exist)
+    isfinite(g.best) || return nothing
+    return keep_starts!(
+        g.problem.build,
+        evaluation!(g.memo, g.problem, g.θ, g.subset).model,
+    )
+end
+
 # The deviations of each group at `θ` (or of a model), `nothing` where the model cannot be calculated.
 function deviation_rows(problem::FitProblem, θ, subset::Symbol)
     return try
@@ -276,8 +287,6 @@ mutable struct RobustSearch{G<:GuardedLoss}
     const maxiters::Int
     const stages::Vector{eltype(fieldtype(RobustSolution, :stages))}
     stopped::Bool                       # by the caller
-    # the points without a value at the best point (-1: not known)
-    lost::Int
     # the parameters of the last table of the log
     const shown::Vector{Float64}
     const log::Union{Nothing,FitLog}
@@ -362,8 +371,8 @@ function run_stage!(
     g, r = s.loss, s.recorder
     log_stage_start!(s.log, stage_name(stage))
     log_columns!(s.log, iteration_columns(s))
-    before, θ_before = g.best, copy(g.θ)
-    s.lost < 0 && (s.lost = unsolved_points(g, g.θ))
+    before, lost_before = g.best, unsolved_points(g, g.θ)
+    keep_starts!(g)
     counted = r.monitor.iterations
     # the solvers of NLopt and the stages of the chain end by their own tolerances
     r.monitor = with_window(r.monitor, stage_kind(stage) === :first ? STAGNATION_WINDOW : 0)
@@ -381,16 +390,11 @@ function run_stage!(
     improved = improves(before, g.best)
     status = improved ? :improved : isempty(message) ? :confirmed : :failed
     if improved
-        # a lower loss with more points without a value is not better: those points count by their
-        # estimate, so a stage would trade the points for it
-        lost = unsolved_points(g, g.θ)
-        if lost > s.lost
-            message = "it left $(lost - s.lost) more points without a value"
-            g.θ, g.best = θ_before, before
-            improved, status = false, :lost
-        else
-            s.lost = lost
-        end
+        # The loss alone judges a result. Points that the model no longer solves count in it by their estimate or
+        # by the penalty. They are said and not undone: where they are lost depends on the equation and on its
+        # solvers, and one of them among a thousand would hold the whole fit.
+        lost = unsolved_points(g, g.θ) - lost_before
+        lost > 0 && (message = "$lost more points without a value")
     end
     push_stage!(
         s,
@@ -445,7 +449,6 @@ function run_candidates!(s::RobustSearch, method::Symbol, candidates)
     for θ in candidates
         g(θ ./ g.scale)
     end
-    s.lost = -1
     improved = improves(before, g.best)
     push_stage!(
         s,
@@ -467,26 +470,22 @@ run_grid!(s::RobustSearch, lo, hi, θ0, m::Int) =
     run_candidates!(s, :grid, start_candidates(lo, hi, θ0, m))
 
 # Both sides of each parameter at some distances of the result. The loss has a step where a point
-# loses its solution, and a solver stops in front of it although the loss is lower behind. A lower
-# loss with fewer points that have a value is not better: the points that are lost count by their
-# estimate, so the search would trade the points for it.
+# loses its solution, and a solver stops in front of it although the loss is lower behind.
 function run_probes!(s::RobustSearch, lo, hi)
     g = s.loss
     θ, before = copy(g.θ), g.best
-    lost = unsolved_points(g, θ)
     trial = GuardedLoss(g.problem, g.scale, g.subset, θ; g.memo)
-    better = Tuple{Float64,Vector{Float64}}[]
+    best = (before, θ)
     for j in eachindex(θ), δ in ROBUST_PROBES, side in (-1, 1)
         x = θ[j] + side * δ * (hi[j] - lo[j])
         lo[j] <= x <= hi[j] || continue
         candidate = copy(θ)
         candidate[j] = x
         l = trial(candidate ./ g.scale)
-        improves(before, l) && push!(better, (l, candidate))
+        improves(before, l) && !(l >= first(best)) && (best = (l, candidate))
     end
-    sort!(better; by = first)
-    k = findfirst(c -> unsolved_points(g, c[2]) <= lost, better)
-    k === nothing || (note!(g, better[k][2], better[k][1]); s.lost = -1)
+    improved = improves(before, first(best))
+    improved && note!(g, last(best), first(best))
     push_stage!(
         s,
         (;
@@ -494,31 +493,21 @@ function run_probes!(s::RobustSearch, lo, hi)
             before,
             loss = g.best,
             evaluations = trial.evaluations,
-            status = k === nothing ? :confirmed : :improved,
+            status = improved ? :improved : :confirmed,
             message = "",
         ),
     )
-    return k !== nothing
+    return improved
 end
 
-# The chain, again from each better point that the probes find; a chain that loses points on the way
-# is undone.
+# The chain, again from each better point that the probes find.
 function run_probed_chain!(s::RobustSearch, lo, hi; step = nothing)
     g = s.loss
     confirmed = run_chain!(s; step)
     for _ = 1:ROBUST_CROSSINGS
         finished(s) && break
         run_probes!(s, lo, hi) || break
-        θ, best = copy(g.θ), g.best
-        lost = unsolved_points(g, θ)
         confirmed = run_chain!(s; step = ROBUST_CHECK_STEP)
-        if unsolved_points(g, g.θ) > lost
-            g.θ, g.best = θ, best
-            s.lost = lost
-            log_note(s.log, "these stages left more points without a value: undone")
-            log_state!(s, "the parameters from before these stages", g.θ)
-            break
-        end
     end
     return confirmed
 end
@@ -619,7 +608,6 @@ function start_from!(
         maxiters,
         empty(s.stages),
         false,
-        -1,
         copy(θ0),
         s.log,
     )
@@ -631,7 +619,6 @@ function start_from!(
     s.log === nothing || (s.log.inner = false)
     before = g.best
     g(inner.θ ./ g.scale)
-    s.lost = -1
     evaluations = inner.evaluations
     push_stage!(
         s,
@@ -656,12 +643,10 @@ function run_from_start!(s::RobustSearch, θ0::Vector{Float64}, lo, hi, confirme
     log_note(s.log, "again from the start of the problem")
     copyto!(s.shown, θ0)
     g(θ0 ./ g.scale)
-    s.lost = -1
     from_start = g.best
     again = run_probed_chain!(s, lo, hi)
     kept = g.best < best
     kept || ((g.θ, g.best) = (θ, best))
-    s.lost = -1
     push_stage!(
         s,
         (;
@@ -703,7 +688,6 @@ function run_from_search!(
     again = run_probed_chain!(s, lo, hi; step = ROBUST_CHECK_STEP)
     kept = g.best < best
     kept || ((g.θ, g.best) = (θ, best))
-    s.lost = -1
     push_stage!(
         s,
         (;
@@ -789,7 +773,6 @@ function robust_fit(
         Int(maxiters),
         empty(eltype(fieldtype(RobustSolution, :stages))[]),
         false,
-        -1,
         copy(θ0),
         fit_log(log),
     )
@@ -884,6 +867,7 @@ function robust_fit(
         end
     end
 
+    keep_starts!(guarded)
     θ = guarded.θ
     monitor = recorder.monitor
     if keep_best === :validation && monitor.best !== nothing

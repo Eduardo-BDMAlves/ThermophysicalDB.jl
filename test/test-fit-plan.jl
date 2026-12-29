@@ -63,6 +63,7 @@ end
     @test occursin("after levenberg_marquardt: the deviation from the training", text)
     @test occursin(r"parameter +start +final +change \[%\] +lower +upper\n +b0 +60.0", text)
     @test occursin(r"property +phase +points +AAD before +AAD", text)
+    @test !occursin("problems of the fit", text)
     # the file has the lines of the screen, with the time, and every iteration of the solvers
     lines = readlines(file)
     @test occursin("iteration          loss            b0", join(lines, "\n"))
@@ -96,6 +97,42 @@ end
     @test isempty(take!(quiet)) && r.retcode === :MaxIters
     @test_throws ArgumentError FitLog(; level = :loud)
     @test_throws ArgumentError fit_model(F.db(), F.build; parameters = space, log = 1)
+end
+
+@testitem "The default weights of the properties in a plan" setup = [HistoryFixture] tags =
+    [:unit] begin
+    using ThermophysicalDB
+    T = ThermophysicalDB
+    stub = HistoryFixture.build((a = 900.0, b = 0.3, c = 1.1))
+    rows = points(
+        HistoryFixture.history_db();
+        component = "LFQSCWFLJHTTHZ-UHFFFAOYSA-N",
+        exact = true,
+    )
+    parameters = (a = (900.0, 500.0, 1500.0), b = (0.3, 0.0, 1.0), c = (1.1, 0.0, 2.0))
+    plan(; kwargs...) = fit_plan(
+        rows,
+        stub;
+        parameters,
+        property = ["Mass density", "Viscosity"],
+        split = nothing,
+        kwargs...,
+    )
+    weights(p) = Dict(r.property => r.weight for r in T.data_summary(p.data))
+    default = plan()
+    @test weights(default) == Dict("Mass density" => 10.0, "Viscosity" => 1.0)
+    # the user changes only what is named
+    named = Dict("Viscosity" => 0.5)
+    @test weights(plan(; group_weights = named)) ==
+          Dict("Mass density" => 10.0, "Viscosity" => 0.5)
+    @test weights(edit_plan(default; group_weights = named)) ==
+          Dict("Mass density" => 10.0, "Viscosity" => 0.5)
+    @test all(==(1.0), values(weights(plan(; group_weights = :mean))))
+    @test all(==(1.0), values(weights(edit_plan(default; group_weights = :mean))))
+    @test T.PROPERTY_WEIGHTS["Mass density"] == 10.0      # the table of the package stays as it is
+    # the data that the user makes have no weights of the package
+    data = fit_data(rows, stub; property = "Mass density", split = nothing)
+    @test isempty(data.group_weights)
 end
 
 @testitem "data_summary: the statistics of the data that a fit uses" setup =

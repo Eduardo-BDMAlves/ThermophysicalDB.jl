@@ -449,10 +449,6 @@ function loss_third(g, z::Vector{Float64}, s::Vector{Float64})
     return all(isfinite, T) ? T : nothing
 end
 
-# Whether the model has a value at the scaled parameters `z` for as many points as at the best point
-# before the stage: a step that loses points is shortened, as one that raises the loss.
-keeps_points(s, z) = s.lost < 0 || unsolved_points(s.loss, z .* s.loss.scale) <= s.lost
-
 # The loss fell by less than the tolerance (relative) at an iteration: the stage has converged. A
 # loss from iterative solvers has noise in its last digits.
 converged(previous, current, s) =
@@ -572,7 +568,7 @@ function stage_solve!(
             for d in steps
                 trial = clamp.(z .+ d, lower, upper)
                 l = g(trial)
-                if improves(current, l) && keeps_points(s, trial)
+                if improves(current, l)
                     remember!(memory, z, gr, H)
                     previous, current, z = current, l, trial
                     accepted = true
@@ -917,7 +913,7 @@ function stage_solve!(
             end
             trial = clamp.(z .+ d, lower, upper)
             l = g(trial)
-            taken = improves(current, l) && keeps_points(s, trial)
+            taken = improves(current, l)
             # the model that was closer to this loss gives the next steps
             isfinite(l) && (active = abs(bent - l) < abs(plain - l))
             # (the curvature already bends the step)
@@ -927,7 +923,7 @@ function stage_solve!(
                 second = accelerated_step(system, μ, z, d, linear, bend, l, lower, upper)
                 if second !== nothing && improves(taken ? l : current, second.expected)
                     l2 = g(second.z)
-                    if improves(taken ? l : current, l2) && keeps_points(s, second.z)
+                    if improves(taken ? l : current, l2)
                         trial, l, taken = second.z, l2, true
                     end
                 end
@@ -935,6 +931,7 @@ function stage_solve!(
             if taken
                 old = (; z, J, roots, gradient, now.deviations)
                 previous, current, z = current, l, trial
+                keep_starts!(g)
                 accepted = true
                 μ = max(μ / DAMPING_DOWN, DAMPING_MIN)
                 break
@@ -1011,7 +1008,6 @@ function SciMLBase.__solve(
         budget,
         empty(eltype(fieldtype(RobustSolution, :stages))[]),
         false,
-        -1,
         copy(θ0),
         nothing,
     )

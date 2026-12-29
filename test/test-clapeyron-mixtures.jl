@@ -396,6 +396,65 @@ end
     @test abs(near - upper) < 0.05 * upper
 end
 
+@testitem "The dew temperature of a vapor with two, on the measured side" tags =
+    [:clapeyron] begin
+    using Clapeyron, ForwardDiff
+    const X = Base.get_extension(ThermophysicalDB, :ThermophysicalDBClapeyronExt)
+    model = PR(["carbon dioxide", "heptane"])
+    T, z = 353.15, [0.9, 0.1]        # below the highest dew pressure, near 375 K
+    p = X.dew_pressure(model, T, z; guess = 11.0e6)
+    dew(guess, q = p) = X.dew_temperature(model, q, z; guess)
+    # the temperature of the upper dew pressure, from measured values around it
+    for guess in (0.97T, T, 1.03T)
+        @test dew(guess) ≈ T rtol = 1.0e-6
+    end
+    # the same root when the measured value or the pressure change in the last digits
+    @test all(
+        δ -> isapprox(dew(0.97T * (1 + δ), p * (1 - δ)), T; rtol = 1.0e-6),
+        (1.0e-12, 1.0e-10, 1.0e-8),
+    )
+    # the derivative is the inverse of the one of the upper dew pressure
+    slope = ForwardDiff.derivative(t -> X.dew_pressure(model, t, z; guess = p), T)
+    @test ForwardDiff.derivative(q -> dew(T, q), p) ≈ 1 / slope rtol = 1.0e-4
+    # the lower side stays as it was
+    low = X.dew_pressure(model, T, z)
+    @test dew(1.01T, low) ≈ T rtol = 1.0e-6
+    @test abs(X.measured_dew_temperature(model, p, z; guess = 1.03T) - T) < 0.05T
+end
+
+@testitem "The bubble and dew points of a fit start from their last solutions" tags =
+    [:clapeyron] setup = [MixtureData] begin
+    const F, X = ThermophysicalDB,
+    Base.get_extension(ThermophysicalDB, :ThermophysicalDBClapeyronExt)
+    model = ClapeyronModel(pr(0.0); molar_mass = :clapeyron)
+    db = mixture_database(pr(0.1))
+    data = fit_data(points(db), model; split = nothing, component_keys = [CO2, CH4])
+    problem = FitProblem(data, model, (; k12 = (0.0, -0.3, 0.3)))
+    @test isempty(problem.build.starts)
+    e = F.FitEvaluation(problem, [0.05], :train)
+    F.keep_starts!(problem.build, e.model)
+    starts = problem.build.starts
+    @test length(starts) ==
+          count(k -> X.is_saturation(first(k)), keys(e.model.options.states)) >
+          10
+    # the same solutions from the kept starts, at the same parameters and at others
+    known = F.fresh_starts(problem)
+    @test isempty(known.build.starts) && !isempty(starts)
+    for k in (0.05, 0.06, 0.1, -0.05)
+        @test objective(problem, [k]) ≈ objective(known, [k]) rtol = 1.0e-6 atol = 1.0e-10
+    end
+    # each point is solved from its own start
+    (f, x, z), start = first(starts)
+    state = X.continued_state(f, pr(0.05), x, z, starts, (f, x, z))
+    @test first(state) ≈ start.value rtol = 1.0e-8
+    @test X.continued_state(f, pr(0.05), x, z, Dict(), (f, x, z)) === nothing
+    # a fit keeps its starts in its own problem, and does it the same way each time
+    r = fit_parameters(problem)
+    @test r.parameters.k12 ≈ 0.1 atol = 1.0e-4
+    @test r.problem.build.starts !== starts && !isempty(r.problem.build.starts)
+    @test fit_parameters(problem).θ == r.θ
+end
+
 @testitem "Pair parameters of a multifluid model: beta, gamma and F" tags = [:clapeyron] setup =
     [MixtureData] begin
     using Optimization, OptimizationOptimJL

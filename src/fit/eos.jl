@@ -324,7 +324,12 @@ struct ClapeyronRecipe{T<:ClapeyronModel,E}
     # The `k` and `l` of the template, set again when a parameter of a component changes: Clapeyron
     # calculates the cross terms from the components without them.
     kept::Vector{Tuple{PairParameter,Float64}}
+    # The last solution of each bubble and dew point of a fit, the start of the next one (`keep_starts!`).
+    starts::Dict{Any,Any}
 end
+
+ClapeyronRecipe(template, estimation, names, own, pairs, kept) =
+    ClapeyronRecipe(template, estimation, names, own, pairs, kept, Dict{Any,Any}())
 
 ClapeyronRecipe(template, estimation, names) =
     ClapeyronRecipe(template, estimation, names, Pair{Symbol,OwnParameter}[])

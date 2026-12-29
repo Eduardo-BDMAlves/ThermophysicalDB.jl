@@ -143,7 +143,16 @@ function mixture_evaluate!(
     states !== nothing &&
         is_saturation(spec.f) &&
         vle_mode(m) === :solve &&
-        return saturation_loop!(out, spec.f, m.model, args, nc, guess, states)
+        return saturation_loop!(
+            out,
+            spec.f,
+            m.model,
+            args,
+            nc,
+            guess,
+            states,
+            model_starts(m),
+        )
     model = model_of(m, spec.f)
     (guess === nothing || !takes_guess(spec.f)) &&
         return mixture_loop!(out, spec.f, model, spec.phased, ph, args, nc)
@@ -398,17 +407,68 @@ end
 
 function search_upper_side(model, T, p, z)
     (isfinite(p) && p > 0) || return nothing
-    h = 1.0e-3
     for _ = 1:SIDE_STEPS
         a = heavy_liquid(model, T, p, z)
         if a !== nothing
-            b = settled_liquid(model, T, p * (1 + h), z, copy(a.w))
-            if b !== nothing
-                slope = log(b.S / a.S) / log1p(h)
-                return slope < 0 ? (; p, slope, a.S, a.w, a.Vo, a.Vk) : nothing
-            end
+            slope = liquid_slope(model, T, p, z, a)
+            isnan(slope) || return slope < 0 ? (; p, slope, a.S, a.w, a.Vo, a.Vk) : nothing
         end
         p *= SIDE_STEP
+    end
+    return nothing
+end
+
+# The slope of ln S with ln p from the settled liquid `a` at `(T, p)`: negative next to the upper dew pressure. NaN when
+# there is no liquid at a slightly higher pressure.
+function liquid_slope(model, T, p, z, a)
+    h = 1.0e-3
+    b = settled_liquid(model, T, p * (1 + h), z, copy(a.w))
+    return b === nothing ? NaN : log(b.S / a.S) / log1p(h)
+end
+
+# The same choice for a dew temperature. A line of constant pressure crosses the dew curve twice in the retrograde
+# region, and the solver of Clapeyron, which starts from the composition of the lower branch, goes to one root
+# or to the other when the parameters change in the last digits: the value jumps by tens of kelvins, and the loss of a
+# fit with it. The solver finds the root next to a measured point of the upper side only from a start
+# very close to it, which the upper dew pressures at a few temperatures give (`upper_dew_start`).
+const LNP_SLOPE = 10.0               # of ln p with ln T along a saturation line, about
+
+function same_branch_temperature(state, model, p, z, T::Float64)
+    found = state === nothing ? NaN : Float64(Clapeyron.primalval(first(state)))
+    abs(log(found / T)) <= SAME_ROOT / LNP_SLOPE && return state
+    numbers = Clapeyron.primalval(model)
+    upper_side(numbers, T, p, z) === nothing && return state
+    start = upper_dew_start(numbers, p, z, T)
+    start === nothing && return nothing
+    method = Clapeyron.ChemPotDewTemperature(;
+        T0 = start.T,
+        x0 = start.x,
+        vol0 = start.volumes,
+        max_iters = FIT_ITERATIONS,
+    )
+    upper = state_or_nothing(Clapeyron.dew_temperature, model, p, z, method)
+    upper === nothing && return nothing
+    root = Float64(Clapeyron.primalval(first(upper)))
+    return abs(log(root / start.T)) <= SAME_ROOT / LNP_SLOPE ? upper : nothing
+end
+
+# The temperature next to `T` where the upper dew pressure is `p`, with the liquid and the volumes there, by a few steps of
+# the secant in ln p and ln T; `nothing` when the upper branch does not reach that pressure.
+const START_STEPS = 12
+const START_CHANGE = 0.02            # the largest step in ln T
+const START_PRESSURE = 1.0e-3        # the distance in ln p from which the solver of the temperature takes over
+
+function upper_dew_start(model, p, z, T)
+    before = nothing
+    for _ = 1:START_STEPS
+        state = saturation_state(dew_pressure, model, T, z, p)
+        state === nothing && return nothing
+        f = log(first(state) / p)
+        abs(f) <= START_PRESSURE &&
+            return (; T, x = collect(Float64, state[4]), volumes = (state[2], state[3]))
+        slope = before === nothing ? LNP_SLOPE : (f - before.f) / (log(T) - before.lnT)
+        before = (; f, lnT = log(T))
+        T *= exp(clamp(-f / slope, -START_CHANGE, START_CHANGE))
     end
     return nothing
 end
@@ -461,18 +521,22 @@ saturation_state(::typeof(bubble_temperature), model, p, z, guess::Real) = satur
 )
 dew_temperature(model, p, z; guess::Real = NaN) =
     state_value(saturation_state(dew_temperature, model, p, z, guess))
-saturation_state(::typeof(dew_temperature), model, p, z, guess::Real) = saturation_state(
-    Clapeyron.dew_temperature,
-    measured_dew_temperature,
-    (; start...) ->
-        Clapeyron.ChemPotDewTemperature(; start..., max_iters = FIT_ITERATIONS),
-    :T0,
-    model,
-    p,
-    z,
-    guess,
-    Clapeyron.FugDewTemperature(; max_iters = FIT_ITERATIONS),
-)
+function saturation_state(::typeof(dew_temperature), model, p, z, guess::Real)
+    state = saturation_state(
+        Clapeyron.dew_temperature,
+        measured_dew_temperature,
+        (; start...) ->
+            Clapeyron.ChemPotDewTemperature(; start..., max_iters = FIT_ITERATIONS),
+        :T0,
+        model,
+        p,
+        z,
+        guess,
+        Clapeyron.FugDewTemperature(; max_iters = FIT_ITERATIONS),
+    )
+    return isfinite(guess) && guess > 0 ?
+           same_branch_temperature(state, model, p, z, Float64(guess)) : state
+end
 
 # The density of a mixture, started from the measured value of a point. Without a phase the volume
 # solver of Clapeyron finds the liquid and the vapour roots and keeps the stable one; at some states
@@ -634,8 +698,14 @@ function measured_dew_pressure(model, T, z; guess::Real = NaN)
 end
 measured_bubble_temperature(model, p, z; guess::Real = NaN) =
     measured_temperature(model, p, guess, z, true)
-measured_dew_temperature(model, p, z; guess::Real = NaN) =
-    measured_temperature(model, p, guess, z, false)
+# Next to the largest temperature or pressure of the dew curve the upper dew pressure changes little, or too much, with
+# the temperature, so the distance in ln p gives the one in ln T with the usual slope of a saturation line.
+function measured_dew_temperature(model, p, z; guess::Real = NaN)
+    (isfinite(guess) && guess > 0) || return NaN
+    side = upper_side(Clapeyron.primalval(model), Float64(guess), Float64(p), z)
+    side === nothing && return measured_temperature(model, p, guess, z, false)
+    return guess * (p / upper_dew_estimate(model, guess, z, side))^(1 / LNP_SLOPE)
+end
 
 # The bubble and dew points of a fit that the solver does not find get the estimate of the measured
 # state (`measured_pressure`), marked in `estimated`. A point outside the phase envelope of the model
@@ -1128,7 +1198,7 @@ function with_pairs(r::ClapeyronRecipe, template::ClapeyronModel, model, θ::Abs
         model,
         template.constructor,
         template.components,
-        merge(template.options, (; states = States())),
+        merge(template.options, (; states = States(), r.starts)),
     )
 end
 

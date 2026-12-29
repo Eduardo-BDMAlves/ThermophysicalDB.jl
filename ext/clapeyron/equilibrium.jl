@@ -187,21 +187,107 @@ saturation_key(f, x, z) = (f, Float64(x), Float64[Float64(v) for v in z])
 flash_key(T, p, phase = :liquid) =
     (phase === ONE_OF_TWO_LIQUIDS ? :two_liquids : :flash, Float64(T), Float64(p))
 
+# The last solutions of the points in the fit of the model, which start the solver at other parameters.
+model_starts(m::ClapeyronModel) = get(m.options, :starts, nothing)
+
+function ThermophysicalDB.keep_starts!(r::ClapeyronRecipe, m::ClapeyronModel)
+    states = model_states(m)
+    states === nothing && return nothing
+    for (key, state) in states
+        is_saturation(first(key)) || continue
+        value, liquid, vapour, w = state
+        r.starts[key] = (;
+            value = Float64(value),
+            volumes = (Float64(liquid), Float64(vapour)),
+            w = collect(Float64, w),
+        )
+    end
+    return nothing
+end
+
+# The bubble or dew point `x`, `z` from its last solution in `starts`, or `nothing`: without one, when the solver does
+# not converge from it, and when it goes to another branch (far from the start, or two equal phases).
+const CONTINUED = (p0 = 0.5, T0 = 0.05)      # the largest change of ln p and of ln T
+
+function continued_state(f::F, model, x, z, starts, key) where {F}
+    start = starts === nothing ? nothing : get(starts, key, nothing)
+    start === nothing && return nothing
+    solve, method, name = continuation(f, start)
+    state = state_or_nothing(solve, model, x, z, method)
+    state === nothing && return nothing
+    root = Float64(Clapeyron.primalval(first(state)))
+    abs(log(root / start.value)) <= getproperty(CONTINUED, name) || return nothing
+    return same_phase(Clapeyron.primalval(last(state)), z) ? nothing : state
+end
+
+# The solver of Clapeyron of a bubble or a dew point with its start.
+continuation(::typeof(bubble_pressure), s) = (
+    Clapeyron.bubble_pressure,
+    Clapeyron.ChemPotBubblePressure(;
+        p0 = s.value,
+        y0 = s.w,
+        vol0 = s.volumes,
+        max_iters = FIT_ITERATIONS,
+    ),
+    :p0,
+)
+continuation(::typeof(dew_pressure), s) = (
+    Clapeyron.dew_pressure,
+    Clapeyron.ChemPotDewPressure(;
+        p0 = s.value,
+        x0 = s.w,
+        vol0 = s.volumes,
+        max_iters = FIT_ITERATIONS,
+    ),
+    :p0,
+)
+continuation(::typeof(bubble_temperature), s) = (
+    Clapeyron.bubble_temperature,
+    Clapeyron.ChemPotBubbleTemperature(;
+        T0 = s.value,
+        y0 = s.w,
+        vol0 = s.volumes,
+        max_iters = FIT_ITERATIONS,
+    ),
+    :T0,
+)
+continuation(::typeof(dew_temperature), s) = (
+    Clapeyron.dew_temperature,
+    Clapeyron.ChemPotDewTemperature(;
+        T0 = s.value,
+        x0 = s.w,
+        vol0 = s.volumes,
+        max_iters = FIT_ITERATIONS,
+    ),
+    :T0,
+)
+
 # The bubble or dew points of a fit, solved as `mixture_loop!` does, with their states kept.
-function saturation_loop!(out, f, model, args::Tuple, nc::Int, guess, states::States)
+function saturation_loop!(
+    out,
+    f,
+    model,
+    args::Tuple,
+    nc::Int,
+    guess,
+    states::States,
+    starts = nothing,
+)
     nan = convert(eltype(out), NaN)
     @inbounds for i in eachindex(out)
         point = map(c -> c[i], args)
         x = point[1]
         z = [point[1+j] for j = 1:nc]
         start = guess === nothing ? NaN : Float64(guess[i])
-        state = try
+        key = saturation_key(f, x, z)
+        state = continued_state(f, model, x, z, starts, key)
+        state === nothing && (state = try
             saturation_state(f, model, x, z, start)
         catch err
             numerical_failure(err) || rethrow()
             nothing
-        end
-        state === nothing || (states[saturation_key(f, x, z)] = state)
+        end)
+        state === nothing || (states[key] = state)
         out[i] = state === nothing ? nan : first(state)
     end
     return out
@@ -225,6 +311,8 @@ function composition_evaluate!(
         z = [args[2+j][i] for j = 1:nc]
         key = saturation_key(saturation, x, z)
         state = states === nothing ? nothing : get(states, key, nothing)
+        state === nothing &&
+            (state = continued_state(saturation, m.model, x, z, model_starts(m), key))
         if state === nothing
             state = try
                 saturation_state(saturation, m.model, x, z, NaN)

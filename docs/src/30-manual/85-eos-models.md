@@ -139,6 +139,20 @@ plan = edit_plan(plan; drop = "Bubble pressure" => "Gas", fix = :b21)
 result = fit_model(plan)
 ```
 
+The plan weights the properties, so that a call needs no weights: the variables that bound the vapor-liquid equilibrium count the most.
+
+| property | weight |
+| --- | --- |
+| bubble and dew pressure | 100 |
+| bubble and dew temperature | 30 |
+| mass density, molar heat capacity at constant pressure and at saturation pressure | 10 |
+| vapor pressure of a pure fluid | 5 |
+| compositions and all the others | 1 |
+| speed of sound | 0.3 |
+| isobaric coefficient of expansion | 0.1 |
+
+These weights are a choice of the package. `group_weights = Dict("Speed of sound" => 1.0)` changes the property that it names and leaves the others, `group_weights = :mean` gives 1 to all, and the balance of the groups multiplies the weights. [`fit_data`](@ref) alone has no weights, and [`fit_helmholtz`](@ref) has its own.
+
 An equation without an `idealmodel` of yours takes `ReidIdeal` when the data have heat capacities or speeds of sound: the default of Clapeyron, `BasicIdeal`, has the heat capacity of a monatomic gas. Its coefficients are fitted to the heat capacities of the ideal gas alone when the data have them, and with the equation otherwise. `idealmodel = BasicIdeal` keeps the default of Clapeyron.
 
 Some equations stop the fit before it starts, with a message that says why: those of group contributions (`HeterogcPCPSAFT`, `SAFTgammaMie`) and `SPUNG`, which are predictive, and those that the installed version of Clapeyron cannot calculate for the components (`YFR` for mixtures, `TVTPR` and `pharmaPCSAFT` in 0.6.32).
@@ -245,6 +259,8 @@ bound_report(result)                                  # which parameters are at 
 ```
 
 [`group_report`](@ref) gives, for each property and phase, the number of points, the loss, the signed mean deviation (`bias`), the mean and the largest absolute deviation and the points without a value; `subset = :validation` or `:test` judges the parameters on the points that the fit did not use. [`bound_report`](@ref) says which parameters ended within `1e-3` of the width of their bounds from one of them, and [`fit_parameters`](@ref) warns when it happens: the data ask for more than the bounds allow, or the model is being forced to a compromise that a single parameter cannot give. Widen the bound to see which.
+
+The result in the REPL and the end of the log finish with the *problems of the fit*, a table with one problem in each row: the points without a value of the model and their conditions, the parameters at a bound, the solvers that failed and a search that ended too early. A fit without problems has no such table. The loss alone judges a result, so a fit takes parameters that lose a few points when the whole loss is lower. A lost point counts by an estimate from the measured state or by the `penalty`; its deviation is not in the table. These points show where the equation has no solution, or where the solver of Clapeyron does not find it, often next to the critical point of a mixture. When they matter, try another start (`initial`), other bounds, another solver or a larger weight of the property.
 
 These keywords of [`fit_data`](@ref) steer the compromise, all of them acting on the loss and not on the search, so they work with both backends:
 

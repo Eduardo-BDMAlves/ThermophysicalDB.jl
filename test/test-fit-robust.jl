@@ -439,3 +439,52 @@ end
     # residuals that do not depend on the parameters
     @test T.block_jacobian(x -> [1.0, 2.0], ones(3)) == zeros(2, 3)
 end
+
+@testitem "A fit may lose points, and says which with the other problems" setup =
+    [RobustFixture] tags = [:unit] begin
+    using ThermophysicalDB
+    F = RobustFixture
+    data = F.data()
+    # the model loses the point at 380 K and 60 MPa on the way from the start to the true parameters
+    build(q) = FunctionModel(
+        "Mass density" => (
+            (P, T) ->
+                q.c < 0.12 && T > 370 && P > 50.0e6 ? oftype(q.c, NaN) : F.tait(P, T, q)
+        ),
+    )
+    problem = FitProblem(data, build, F.space(); penalty = 1.0e-4)
+    r = fit_parameters(problem)
+    @test r.parameters.c ≈ F.TRUTH.c rtol = 1.0e-3
+    @test r.solution.unsolved_start == 0 && r.solution.unsolved == 1
+    @test any(x -> occursin("1 more points without a value", x.message), r.solution.stages)
+    lines = ThermophysicalDB.problem_lines(r.problem, r.θ; r.solution, r.retcode)
+    @test occursin(r"problem +where +details +points", lines[2])
+    @test occursin(
+        r"without a value +Mass density, Liquid +p 60000 kPa, T 380 K +1 of 15",
+        lines[3],
+    )
+    @test occursin(join(lines, "\n"), repr(MIME("text/plain"), r))
+    # no table for a fit without problems; the other problems, each in its line
+    clean = fit_parameters(FitProblem(data, F.build, F.space()))
+    @test !occursin("problems of the fit", repr(MIME("text/plain"), clean))
+    failed = (;
+        method = :nomad,
+        before = 1.0,
+        loss = 1.0,
+        evaluations = 0,
+        status = :failed,
+        message = "no licence",
+    )
+    text = join(
+        ThermophysicalDB.problem_lines(
+            clean.problem,
+            [clean.θ[1], 0.0, clean.θ[3]];
+            solution = ThermophysicalDB.RobustSolution([failed], 0, 0),
+            retcode = :MaxIters,
+        ),
+        "\n",
+    )
+    @test occursin(r"at a bound +b1 +upper bound, 0", text)
+    @test occursin(r"solver failed +nomad +no licence", text)
+    @test occursin(r"search not confirmed +whole fit +it ended as :MaxIters", text)
+end

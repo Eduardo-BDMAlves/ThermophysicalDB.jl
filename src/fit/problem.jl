@@ -594,10 +594,8 @@ It is slower than one solver that works, and finds a result where one solver fai
     again. Parameters where the model has no value or throws an error of its
     equations (`DomainError`, ...) get a loss higher than any seen, so that a solver goes back.
  3. The probes. Where a point loses its solution the loss has a step, and a local solver stops in
-    front of it. Both sides of each parameter are tried at 2 %, 5 % and 10 % of its bounds; a lower
-    loss that leaves more points without a value is not taken (those points would count only by
-    their estimate). From a better point the chain runs again, at most three times, and is undone
-    if it loses points.
+    front of it. Both sides of each parameter are tried at 2 %, 5 % and 10 % of its bounds. From a better
+    point the chain runs again, at most three times.
  4. The global search. When nothing moved from the start, or more than 2 % of the points still have
     no value, DIRECT-L of NLopt looks over the whole box (`60` evaluations per parameter, without
     random numbers: a fit gives one result), and the chain runs from what it finds.
@@ -614,8 +612,27 @@ change of `1e-7` in the loss or `1e-5` in the parameters, and its history is `:b
 all the iterations and evaluations of the chain; a solver without derivatives takes at most `50`
 evaluations per parameter at a time, and starts again from where it stopped. `result.solution` is a
 [`RobustSolution`](@ref) with what each stage did, and the number of points without a value at the
-start and at the end (a warning says so when the fit lost points). The options `fallback`,
+start and at the end. The options `fallback`,
 `restarts` and `stagnation` belong to a solver given as `optimizer`.
+
+# The start of each bubble and dew point
+
+The solver of a bubble or a dew point starts from the measured value the first time. Then it starts from the
+last solution of the same point (its value, volumes and composition) at the parameters that the fit took, and goes back
+to the measured value when that has no solution. The point stays on its branch and is solved in fewer tries.
+
+# Points without a value of the model
+
+The loss alone judges a result. A point that the model cannot solve counts by an estimate from the
+measured state (bubble and dew points) or by the `penalty`, so parameters that lose some points are
+taken when the whole loss is lower. The points are lost where the equation has no solution, or where the
+solver of Clapeyron does not find it (next to the critical point of a mixture, for instance), and the
+search only went through parameters that lead there. A fit says it and does not undo it: the result in the
+REPL and the end of the log have a table of the *problems of the fit*, with the number of these points in each group
+and their conditions, the parameters at a bound, the solvers that failed and a search that ended too
+early; a warning comes when more than 2 % of the points were lost. When they matter, try another start
+(`initial`), other bounds, another solver, or a larger weight of the property (`group_weights` of
+[`fit_data`](@ref)). The deviations of [`group_report`](@ref) are those of the points with a value.
 
 # The `:optimization` backend with a solver
 
@@ -677,6 +694,7 @@ parameters (`stderror`), the number of `points` and how many of them the model g
 ([`bound_report`](@ref) has them; [`compare_fits`](@ref) uses it and counts them in its table).
 """
 function fit_parameters(problem::FitProblem; log = nothing, kwargs...)
+    problem = fresh_starts(problem)
     log === nothing && return fit_in_rounds(problem; kwargs...)
     return with_fit_log(l -> fit_in_rounds(problem; log = l, kwargs...), log)
 end

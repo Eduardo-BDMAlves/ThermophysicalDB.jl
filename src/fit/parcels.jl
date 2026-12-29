@@ -74,7 +74,7 @@ function parcel_problem(p::FitProblem, subset::Symbol, n::Int, k::Int)
     end
     return FitProblem(
         with_fields(p.data; groups = parcel),
-        p.build,
+        fresh_starts(p.build),       # the starts of the whole problem stay as they are
         p.space,
         p.loss,
         p.deviation,
@@ -130,7 +130,6 @@ function short_fit(s::RobustSearch, problem::FitProblem, θ0, subset::Symbol, ma
         maxiters,
         empty(s.stages),
         false,
-        -1,
         copy(θ0),
         nothing,
     )
@@ -143,9 +142,9 @@ end
 # parcel leads to a lower loss.
 function start_from_parcels!(s::RobustSearch, θ0::Vector{Float64}, lo, hi, count::Int)
     g = s.loss
-    before, lost = g.best, unsolved_points(g, θ0)
+    before = g.best
     n = parcel_size(length(θ0))
-    # (apart from the loss of the search, which takes a result only when it does not lose points)
+    # (apart from the loss of the search, which keeps its best parameters)
     trial = GuardedLoss(g.problem, g.scale, g.subset, θ0; g.memo)
     found = map(1:count) do k
         small = parcel_problem(g.problem, g.subset, n, k)
@@ -161,10 +160,8 @@ function start_from_parcels!(s::RobustSearch, θ0::Vector{Float64}, lo, hi, coun
     )
     for f in Iterators.take(found, PARCEL_FINALISTS)
         finalist = short_fit(s, g.problem, f.θ, g.subset, PARCEL_POLISH)
-        improves(g.best, finalist.loss) || continue
-        unsolved_points(g, finalist.θ) <= lost && note!(g, finalist.θ, finalist.loss)
+        improves(g.best, finalist.loss) && note!(g, finalist.θ, finalist.loss)
     end
-    s.lost = -1
     push_stage!(
         s,
         (;

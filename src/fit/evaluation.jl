@@ -21,6 +21,8 @@ struct FitEvaluation
     weights::Vector{Float64}
     group_losses::Vector{Float64}
     missing::Int
+    # the model, with the states that it solved for the points
+    model::Any
 end
 
 function FitEvaluation(p::FitProblem, θ::Vector{Float64}, subset::Symbol)
@@ -64,6 +66,7 @@ function FitEvaluation(p::FitProblem, θ::Vector{Float64}, subset::Symbol)
         weights,
         group_losses,
         lost,
+        model,
     )
 end
 
@@ -100,6 +103,38 @@ function loss_weight(l::AbstractLoss, v::Float64)
     x = abs(v) < 1.0e-8 ? 1.0e-8 : v
     return max(ForwardDiff.derivative(y -> loss_value(l, y), x) / x, 0.0)
 end
+
+"""
+    keep_starts!(build, model)
+
+Keep the bubble and dew points that the `model` of a fit solved, in the function `build` that makes its models, as
+the starts of the solver for the same points at other parameters. The solver then stays on the branch of the
+last solution, needs fewer tries, and loses fewer points between two steps. Nothing by default: a model without
+iterative states has nothing to keep.
+
+The starts change only at the parameters that a solver takes, never at a trial, so that the loss is
+one function of the parameters in the search of a step.
+"""
+keep_starts!(build, model) = nothing
+
+"""
+    fresh_starts(problem)
+
+The same problem without the starts of an earlier fit, so that a fit gives the same result each time.
+"""
+fresh_starts(p::FitProblem) = FitProblem(
+    p.data,
+    fresh_starts(p.build),
+    p.space,
+    p.loss,
+    p.deviation,
+    p.penalty,
+    p.balance,
+    p.lagrangian,
+)
+fresh_starts(build) = build
+fresh_starts(r::ClapeyronRecipe) =
+    ClapeyronRecipe(r.template, r.estimation, r.names, r.own, r.pairs, r.kept)
 
 # The last evaluations of one problem, so that the solver, its history and the count of the points without a
 # value share them.

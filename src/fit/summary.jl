@@ -209,12 +209,13 @@ function log_round(before::FitResult, after::FitResult, round::Int)
 end
 
 """
-    log_result(log, problem, θ, start, rows; title)
+    log_result(log, problem, θ, start, rows; title, solution = nothing, retcode = :Success)
 
 Write in the `log` what a fit did to the `problem`: its free parameters, from `start` to `θ`, with their
 bounds (nothing without a `start`), and the deviations of each group before (`rows`, those of the
 initial model that [`log_summary`](@ref) returns) and after the fit, `θ` or a model. The deviations are
-those of the training points; the validation and the test points have their mean.
+those of the training points; the validation and the test points have their mean. The problems of the
+fit come last ([`problem_lines`](@ref)), with those that the `solution` and the `retcode` tell.
 """
 function log_result(
     log,
@@ -223,6 +224,8 @@ function log_result(
     start,
     rows;
     title::AbstractString = "result",
+    solution = nothing,
+    retcode::Symbol = :Success,
 )
     log isa FitLog || return nothing
     takes_lines(log) || return nothing
@@ -248,7 +251,109 @@ function log_result(
     log_line(log, "$title: the deviations before and after the fit")
     lines = result_lines(problem, rows, after...)
     foreach(l -> log_line(log, "  " * l), lines)
+    log_section(log)
+    problems = problem_lines(problem, θ; rows, solution, retcode)
+    foreach(l -> log_line(log, l), problems)
     return log_section(log)
+end
+
+# ---- the problems of a fit ---------------------------------------------------------------------
+
+# The training points of a group that the `model` has no value for, by their place in the group: those that count by
+# an estimate, and those whose deviation is not a number.
+function points_without_value(problem::FitProblem, g::FitGroup, model)
+    range = subset_range(g, :train)
+    estimated = Vector{Bool}(undef, length(range))
+    calc = group_calculated(g, model, range, Float64; estimated)
+    spec = deviation_of(problem.deviation, g.property)
+    dev = deviation!(Vector{Float64}(undef, length(range)), view(g.y, range), calc, spec)
+    return [q for (j, q) in enumerate(range) if estimated[j] || !isfinite(dev[j])]
+end
+
+# Where the points `lost` of a group are: the ranges of its conditions.
+function conditions_text(g::FitGroup, lost)
+    texts = map(g.args, g.conditions) do name, values
+        range = value_range(view(values, lost))
+        name === :temperature ? string("T ", interval_text(range), " K") :
+        name === :pressure ? string("p ", interval_text(range, 1.0e-3), " kPa") :
+        string(name, " ", interval_text(range))
+    end
+    return join(texts, ", ")
+end
+
+"""
+    problem_lines(problem, θ; rows = nothing, solution = nothing, retcode = :Success) -> Vector{String}
+
+What did not go well in a fit, as the table that its log and the result in the REPL show under the
+deviations, one problem in each row: the training points without a value of the model, for each group and
+with their conditions; the parameters at a bound; the solvers that failed; and a search that ended before
+it was confirmed. A fit without problems has no lines. `θ` are the free parameters of the result, or its model, and `rows` the
+[`group_report`](@ref) of the start.
+"""
+function problem_lines(
+    problem::FitProblem,
+    θ;
+    rows = nothing,
+    solution = nothing,
+    retcode::Symbol = :Success,
+)
+    table = missing_rows(problem, θ, rows)
+    lost = !isempty(table)
+    if θ isa AbstractVector
+        for r in bound_report(problem, θ)
+            r.status === :inside && continue
+            bound = short(r.status === :lower ? r.lower : r.upper)
+            push!(
+                table,
+                ["at a bound", string(r.name), "$(r.status) bound, $bound", "-", "-"],
+            )
+        end
+    end
+    if solution isa RobustSolution
+        failed =
+            unique(r.method => r.message for r in solution.stages if r.status === :failed)
+        for (name, message) in failed
+            push!(table, ["solver failed", string(name), brief_message(message), "-", "-"])
+        end
+    end
+    retcode === :Success || push!(
+        table,
+        ["search not confirmed", "whole fit", "it ended as :$retcode", "-", "-"],
+    )
+    isempty(table) && return String[]
+    lines = ["problems of the fit"]
+    header = ["problem", "where", "details", "points", "at the start"]
+    append!(lines, "  " .* aligned(header, table, 3))
+    lost && push!(
+        lines,
+        "  a point without a value counts by an estimate or by the penalty: the equation, or its solver, has no solution there",
+    )
+    return lines
+end
+
+# The first line of an error, short enough for a table.
+brief_message(message::AbstractString) = first(first(eachsplit(message, '\n')), 80)
+
+# The points without a value, one row of the table of the problems for each group that has some.
+function missing_rows(problem::FitProblem, θ, rows)
+    model = θ isa AbstractVector ? build_model(problem, θ) : θ
+    table = Vector{String}[]
+    for (i, g) in enumerate(problem.data.groups)
+        lost = points_without_value(problem, g, model)
+        isempty(lost) && continue
+        n = length(subset_range(g, :train))
+        push!(
+            table,
+            [
+                "without a value",
+                "$(g.property), $(brief_phase(g))",
+                conditions_text(g, lost),
+                "$(length(lost)) of $n",
+                rows === nothing ? "-" : string(rows[i].missing),
+            ],
+        )
+    end
+    return table
 end
 
 result_lines(::FitProblem, rows, ::Nothing, validation, test) =

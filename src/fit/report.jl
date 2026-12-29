@@ -337,5 +337,7 @@ function Base.show(io::IO, ::MIME"text/plain", r::FitResult)
     end
     println(io)
     show(io, MIME("text/plain"), fit_report(r))
+    problems = problem_lines(r.problem, r.θ; r.solution, r.retcode)
+    isempty(problems) || print(io, "\n\n", join(problems, "\n"))
     return nothing
 end

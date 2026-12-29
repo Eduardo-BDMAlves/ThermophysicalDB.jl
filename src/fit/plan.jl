@@ -68,6 +68,31 @@ function compound_points(view::DatabaseView, components)
 end
 
 """
+    PROPERTY_WEIGHTS
+
+The weights of the properties in a [`fit_plan`](@ref) when the user gives none for them; a property that is not
+here counts 1. The variables that bound the vapor-liquid equilibrium weigh the most: the pressures of the bubble and
+dew points, then their temperatures. An equation of state seldom reproduces the speed of sound and the expansion
+coefficient with the parameters of the other properties, so they weigh little. The weights are a choice of this package, not values from
+the literature. The balance of the groups multiplies them.
+"""
+const PROPERTY_WEIGHTS = Dict{String,Float64}(
+    "Bubble pressure" => 100.0,
+    "Dew pressure" => 100.0,
+    "Bubble temperature" => 30.0,
+    "Dew temperature" => 30.0,
+    "Mass density" => 10.0,
+    "Molar heat capacity at constant pressure" => 10.0,
+    "Molar heat capacity at saturation pressure" => 10.0,
+    "Vapor or sublimation pressure" => 5.0,
+    "Speed of sound" => 0.3,
+    "Isobaric coefficient of expansion" => 0.1,
+)
+
+# The weights `given` by the user on top of the `known` ones; `:mean` and `:sum` have no weights by property.
+merged_weights(known, given) = given isa AbstractDict ? merge(known, given) : given
+
+"""
     fit_plan(source, model; parameters = :auto, fixed = (), pairs = nothing,
              split = (0.7, 0.15, 0.15), critical_point = :auto, optimizer = SolverChain(),
              loss = HuberLoss(),
@@ -101,6 +126,11 @@ model, with `parameters` given) to the points of `source` (a database or a selec
     initial value.
   - the solver: the default chain ([`SolverChain`](@ref)), which picks its stages by what the model
     can differentiate.
+  - `group_weights`: the weights of the properties, those of [`ThermophysicalDB.PROPERTY_WEIGHTS`](@ref) by
+    default (100 for bubble and dew pressures, 30 for their temperatures, 10 for densities and heat
+    capacities, 5 for the vapor pressure of a pure fluid, 0.3 for the speed of sound, 0.1 for the expansion
+    coefficient, 1 for the others). A dictionary changes only the properties that it names, and
+    `:mean` gives 1 to all.
   - `penalty = :auto` is `100` (percent) for a mixture, whose bubble and dew points may have no
     value, and `1000` otherwise.
 
@@ -287,7 +317,11 @@ function fit_plan(
             ),
         )
     log_step("preparing the data")
-    data = fit_data(selected, model; split, filters...)
+    group_weights = merged_weights(
+        PROPERTY_WEIGHTS,
+        get(filters, :group_weights, Dict{String,Float64}()),
+    )
+    data = fit_data(selected, model; split, filters..., group_weights)
     log_step("choosing the parameters")
     keep_critical =
         critical_point === :auto ?
@@ -701,7 +735,8 @@ function weighted_plan_data(plan, drop, group_weights, critical_region)
             "critical_region is a CriticalRegion or nothing, got $(repr(critical_region))",
         ),
     )
-    return with_weights(data, plan.model, group_weights, critical_region)
+    weights = merged_weights(data.group_weights, group_weights)
+    return with_weights(data, plan.model, weights, critical_region)
 end
 
 """
@@ -711,8 +746,8 @@ A copy of `plan` with some changes:
 
   - `drop`: the properties whose groups leave the data (`"Bubble pressure"`), or `property =>
     phase` pairs for one phase only, or `property => :near_critical` for the points near the critical point.
-  - `group_weights`: the weights of the groups, as in [`fit_data`](@ref) and in place of those of the plan:
-    `Dict("Speed of sound" => 2.0)`.
+  - `group_weights`: other weights of the properties, `Dict("Speed of sound" => 2.0)`; those that it does not name
+    keep the weight of the plan. `:mean` gives 1 to all.
   - `critical_region`: another [`CriticalRegion`](@ref), or `nothing` to leave the points near the critical
     point with the others. Without a `point` it keeps the one of the plan.
   - `fix`: names of parameters (any of [`parameter_catalogue`](@ref)) that keep their initial value, or `name => value` to fix one at
@@ -910,7 +945,15 @@ function fit_model(plan::FitPlan; log = :normal, kwargs...)
         names = free_names(problem.space)
         kept =
             [something(findfirst(==(n), names)) for n in free_names(result.problem.space)]
-        log_result(l, result.problem, result.θ, start[kept], rows)
+        log_result(
+            l,
+            result.problem,
+            result.θ,
+            start[kept],
+            rows;
+            result.solution,
+            result.retcode,
+        )
         result
     end
 end
