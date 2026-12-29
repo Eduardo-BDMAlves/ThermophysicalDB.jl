@@ -234,7 +234,7 @@ end
     k0 = first(defaults.parameters.k12)
     @test k0 ≈ Clapeyron.get_k(PCSAFT(COMPONENTS))[1, 2]
     defaults = default_parameters(m; pairs = (:k, :l))
-    @test defaults.parameters == (k12 = (0.0, -0.5, 0.5), l12 = (0.0, -0.5, 0.5))
+    @test defaults.parameters == (k12 = (0.0, -0.9, 0.9), l12 = (0.0, -0.9, 0.9))
 end
 
 @testitem "fit_data of a mixture: the order of the model, the phase of the composition" tags =
@@ -367,6 +367,35 @@ end
     ) == ThermophysicalDB.evaluate!(zeros(1), pure, "Vapor or sublimation pressure", (T2,))
 end
 
+@testitem "The upper dew pressure of a vapor with two" tags = [:clapeyron] begin
+    using Clapeyron, ForwardDiff
+    const X = Base.get_extension(ThermophysicalDB, :ThermophysicalDBClapeyronExt)
+    model = PR(["carbon dioxide", "heptane"])
+    T, z = 373.15, [0.9, 0.1]
+    dew(guess, t = T) = X.dew_pressure(model, t, z; guess)
+    lower, upper = X.dew_pressure(model, T, z), dew(11.0e6)
+    @test upper > 5 * lower
+    # a guess on the side of the lower root still gives it
+    @test dew(1.05 * lower) ≈ lower rtol = 1.0e-6
+    # both are equilibria: the same fugacity of each component in the two phases
+    for guess in (lower, 11.0e6)
+        p, _, _, x = X.saturation_state(X.dew_pressure, model, T, z, guess)
+        fugacity(w, phase) = w .* fugacity_coefficient(model, p, T, w; phase)
+        @test fugacity(x, :liquid) ≈ fugacity(z, :vapour) rtol = 1.0e-5
+        @test maximum(abs, x .- z) > 1.0e-3
+    end
+    # the stability of the vapor tells the two sides, and the derivative follows the upper branch
+    @test X.upper_side(model, T, lower, z) === nothing
+    @test X.upper_side(model, T, upper, z).slope < 0
+    # a measured pressure where the vapor of the model is already stable, without any other phase
+    @test dew(1.2 * upper) ≈ upper rtol = 1.0e-6
+    @test ForwardDiff.derivative(t -> dew(upper, t), T) ≈
+          (dew(upper, T + 0.05) - dew(upper, T - 0.05)) / 0.1 rtol = 1.0e-3
+    # the estimate of the measured state is next to the upper root, also from far above it
+    near = X.measured_dew_pressure(model, T, z; guess = 1.2 * upper)
+    @test abs(near - upper) < 0.05 * upper
+end
+
 @testitem "Pair parameters of a multifluid model: beta, gamma and F" tags = [:clapeyron] setup =
     [MixtureData] begin
     using Optimization, OptimizationOptimJL
@@ -376,7 +405,7 @@ end
     # the defaults are the four parameters of the reducing functions, at the published values
     d = default_parameters(m).parameters
     @test keys(d) == (:beta_T12, :gamma_T12, :beta_v12, :gamma_v12)
-    @test d.beta_T12[1] == mixing.beta_T.values[1, 2] && d.beta_T12[2:3] == (0.5, 2.0)
+    @test d.beta_T12[1] == mixing.beta_T.values[1, 2] && d.beta_T12[2:3] == (0.25, 4.0)
     @test d.gamma_v12[1] == mixing.gamma_v.values[1, 2]
     # carbon dioxide + methane has a departure function in GERG-2008, so its F can be fitted
     @test default_parameters(m; pairs = :F).parameters.F12[1] == 1.0
@@ -862,6 +891,10 @@ end
     @test origin(:a_1) === :fitted
     @test origin(:a_2) === :fitted
     @test isfinite(first(bubble_pressure(mix, 323.15, [0.01, 0.99])))
+    # carbon dioxide is not in the files of the CPA: without `sites` it has none
+    alone = X.plan_model(CPA, components, parts; pures = (co2, water)).model
+    @test all(iszero, alone.sites.n_sites[1]) && !all(iszero, alone.sites.n_sites[2])
+    @test alone.params.a.values[1, 1] == 0.385
     # the fits must have the submodels of the mixture
     @test_throws ArgumentError X.plan_model(
         CPA,
@@ -894,11 +927,9 @@ end
         db,
         PR,
         COMPONENTS;
-        stages = :pures_then_pairs,
         pures = (methane,),
         pure_options = (
-            "carbon dioxide" =>
-                (; component_keys = [CO2], free = (:acentricfactor,), split = nothing),
+            "carbon dioxide" => (; free = (:acentricfactor,), split = nothing),
         ),
         component_keys = [CO2, CH4],
         property = ["Vapor or sublimation pressure"],
@@ -918,7 +949,7 @@ end
           co2.parameters.acentricfactor
     @test r.mixture.parameters.k12 ≈ 0.1 atol = 0.02
     io = IOBuffer()
-    together = staged(; joint = true, log = FitLog(; io)).joint
+    together = staged(; stages = :recombine, log = FitLog(; io)).joint
     # each fit has its title in the log
     text = String(take!(io))
     @test occursin("=== fit 1 of 3: carbon dioxide ===", text)
@@ -927,8 +958,19 @@ end
     @test count("result: the parameters before and after the fit", text) == 3
     @test free(together) == [:k12, :acentricfactor_1]
     @test together.losses.train <= r.mixture.losses.train * (1 + 1e-8)
-    @test_throws ArgumentError fit_model(db, PR, COMPONENTS; stages = :pairs)
+    # everything in one fit, from the values of Clapeyron, and only the pairs
+    joint = staged(; stages = :joint)
+    @test joint isa FitResult
+    @test Set(free(joint)) == Set([:k12, :acentricfactor_1])
+    @test joint.parameters.k12 ≈ 0.1 atol = 0.02
+    pairs_only = staged(; stages = :pairs, pure_options = (;))
+    @test free(pairs_only) == [:k12]
+    # the last fit has the points of the pure fluid too
+    @test length(joint.problem.data) > length(pairs_only.problem.data)
+    @test_throws ArgumentError staged(; stages = :pairs)
+    @test_throws ArgumentError fit_model(db, PR, COMPONENTS; stages = :together)
     @test_throws ArgumentError fit_model(db, PR, COMPONENTS; joint = true)
+    @test_throws ArgumentError fit_model(db, PR, ["methane"]; stages = :pairs)
 end
 
 @testitem "The compositions of the phases in equilibrium" tags = [:clapeyron] setup =

@@ -295,18 +295,19 @@ end
 
 # The coefficients of a regression are strongly correlated, so their values say little about how far they can go.
 function correlation_spec(part, name::Symbol, x::Float64)
-    name === :Tc && return around(x, 0.1)
-    name === :Pc && return around(x, 0.3)
+    name === :Tc && return around(x, TC_SPREAD)
+    name === :Pc && return around(x, PC_SPREAD)
     name === :Zc && return (x, 0.1, 0.5)
-    name === :Vc && return around(x, 0.5)
-    name === :acentricfactor && return (x, -0.5, 1.5)
-    name === :Tm && return around(x, 0.2)
-    name === :Hfus && return around(x, 0.9)
-    part isa Clapeyron.DIPPR105LiquidModel && return around(x, name === :C ? 0.1 : 0.8)
+    name === :Vc && return around(x, 1.0)
+    name === :acentricfactor && return (x, -1.0, 2.0)
+    name === :Tm && return around(x, 0.4)
+    name === :Hfus && return around(x, SPREAD)
+    part isa Clapeyron.DIPPR105LiquidModel &&
+        return around(x, name === :C ? TC_SPREAD : SPREAD)
     part isa Clapeyron.AntoineEqSatModel &&
-        return name === :B ? around(x, 0.8; upper = 4x) : around(x, 0.8)
+        return name === :B ? around(x, SPREAD; upper = 8x) : around(x, SPREAD)
     iszero(x) && return (0.0, -Inf, Inf)
-    return (x, x - 5abs(x), x + 5abs(x))
+    return (x, x - 10abs(x), x + 10abs(x))
 end
 
 correlation_specs(m::ClapeyronModel) = [

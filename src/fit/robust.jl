@@ -77,6 +77,10 @@ const ROBUST_CROSSINGS = 3
 const ROBUST_EVALUATIONS = 50
 # Evaluations of the global search for each free parameter.
 const ROBUST_GLOBAL = 60
+# the longest global search (s, estimated) that a fit starts by itself
+const ROBUST_GLOBAL_TIME = 600.0
+# how far the parameters move to see whether they change the loss (shares of their box)
+const ROBUST_EFFECT = (0.1, 0.37)
 
 """
     search_problem(problem; penalty) -> Union{Nothing,FitProblem}
@@ -168,10 +172,11 @@ mutable struct GuardedLoss{P}
     θ::Vector{Float64}
     worst::Float64
     evaluations::Int
+    const memo::FitMemo
 end
 
-GuardedLoss(problem, scale, subset, θ0) =
-    GuardedLoss(problem, scale, subset, Inf, copy(θ0), 0.0, 0)
+GuardedLoss(problem, scale, subset, θ0; memo = FitMemo()) =
+    GuardedLoss(problem, scale, subset, Inf, copy(θ0), 0.0, 0, memo)
 
 function (g::GuardedLoss)(z::AbstractVector{T}, _ = nothing) where {T}
     l = raw_loss(g, z)
@@ -184,7 +189,7 @@ function raw_loss(g::GuardedLoss, z::AbstractVector{T}) where {T}
     θ = z .* g.scale
     g.evaluations += 1
     l = try
-        target_loss(g.problem, θ, g.subset)
+        target_loss(g, θ)
     catch err
         is_numerical_error(err) || rethrow()
         T(NaN)
@@ -193,6 +198,11 @@ function raw_loss(g::GuardedLoss, z::AbstractVector{T}) where {T}
     T === Float64 && isfinite(l) && note!(g, θ, l)
     return l
 end
+
+target_loss(g::GuardedLoss, θ) = target_loss(g.problem, θ, g.subset)
+# the residuals, the points without a value and the losses of the groups at `θ` come with it
+target_loss(g::GuardedLoss{<:FitProblem}, θ::Vector{Float64}) =
+    evaluation!(g.memo, g.problem, θ, g.subset).loss
 
 ceiling(g::GuardedLoss) = 10 * max(g.worst, 1.0)
 
@@ -217,14 +227,16 @@ end
 
 deviation_rows(::FunctionTarget, θ, ::Symbol) = nothing
 
-# The number of points of the subset that the model has no value for at `θ`, from its deviations.
-unsolved_points(problem::FitProblem, rows, subset::Symbol) =
-    rows === nothing ? npoints(problem.data, subset) : sum(r -> r.missing, rows; init = 0)
-unsolved_points(problem::FitProblem, θ::Vector{Float64}, subset::Symbol) =
-    unsolved_points(problem, deviation_rows(problem, θ, subset), subset)
-unsolved_points(::FunctionTarget, ::Nothing, ::Symbol) = 0
-
-unsolved_points(::FunctionTarget, θ::Vector{Float64}, ::Symbol) = 0
+# The number of points of the subset that the model has no value for at `θ`.
+unsolved_points(::GuardedLoss{<:FunctionTarget}, θ::Vector{Float64}) = 0
+function unsolved_points(g::GuardedLoss{<:FitProblem}, θ::Vector{Float64})
+    return try
+        evaluation!(g.memo, g.problem, θ, g.subset).missing
+    catch err
+        is_numerical_error(err) || rethrow()
+        npoints(g.problem.data, g.subset)
+    end
+end
 
 const NLOPT_METHODS = (;
     bobyqa = NLopt.LN_BOBYQA,
@@ -274,24 +286,24 @@ end
 remaining(s::RobustSearch) = s.maxiters - s.recorder.monitor.iterations
 
 # A row of the stages, in the log as well, with the parameters and the deviations when they are not
-# those of the last table. `rows` are the deviations at the best point, when they are known.
-function push_stage!(s::RobustSearch, row; rows = nothing)
+# those of the last table.
+function push_stage!(s::RobustSearch, row)
     push!(s.stages, row)
     log_stage_end!(s.log, row)
-    log_state!(s, "after $(row.method)", s.loss.θ; rows)
+    log_state!(s, "after $(row.method)", s.loss.θ)
     return s.stages
 end
 
 const SHOWN_CHANGE = 1.0e-5
 
-function log_state!(s::RobustSearch, title::String, θ::Vector{Float64}; rows = nothing)
+function log_state!(s::RobustSearch, title::String, θ::Vector{Float64})
     log, problem = s.log, s.loss.problem
     log isa FitLog || return nothing
     problem isa FitProblem || return nothing
     (takes_lines(log) && !log.inner) || return nothing
     # the last digits, which a stage that confirms the result changes, are not worth a table
     all(((x, y),) -> isapprox(x, y; rtol = SHOWN_CHANGE), zip(θ, s.shown)) && return nothing
-    rows === nothing && (rows = deviation_rows(problem, θ, s.loss.subset))
+    rows = deviation_rows(problem, θ, s.loss.subset)
     log_tables(log, problem, title, θ, s.shown, rows, s.loss.subset)
     copyto!(s.shown, θ)
     return nothing
@@ -351,7 +363,7 @@ function run_stage!(
     log_stage_start!(s.log, stage_name(stage))
     log_columns!(s.log, iteration_columns(s))
     before, θ_before = g.best, copy(g.θ)
-    s.lost < 0 && (s.lost = unsolved_points(g.problem, g.θ, g.subset))
+    s.lost < 0 && (s.lost = unsolved_points(g, g.θ))
     counted = r.monitor.iterations
     # the solvers of NLopt and the stages of the chain end by their own tolerances
     r.monitor = with_window(r.monitor, stage_kind(stage) === :first ? STAGNATION_WINDOW : 0)
@@ -368,12 +380,10 @@ function run_stage!(
     r.segment += 1
     improved = improves(before, g.best)
     status = improved ? :improved : isempty(message) ? :confirmed : :failed
-    rows = nothing
     if improved
         # a lower loss with more points without a value is not better: those points count by their
         # estimate, so a stage would trade the points for it
-        rows = deviation_rows(g.problem, g.θ, g.subset)
-        lost = unsolved_points(g.problem, rows, g.subset)
+        lost = unsolved_points(g, g.θ)
         if lost > s.lost
             message = "it left $(lost - s.lost) more points without a value"
             g.θ, g.best = θ_before, before
@@ -391,8 +401,7 @@ function run_stage!(
             evaluations = r.monitor.iterations - counted,
             status,
             message,
-        );
-        rows,
+        ),
     )
     return improved
 end
@@ -464,8 +473,8 @@ run_grid!(s::RobustSearch, lo, hi, θ0, m::Int) =
 function run_probes!(s::RobustSearch, lo, hi)
     g = s.loss
     θ, before = copy(g.θ), g.best
-    lost = unsolved_points(g.problem, θ, g.subset)
-    trial = GuardedLoss(g.problem, g.scale, g.subset, θ)
+    lost = unsolved_points(g, θ)
+    trial = GuardedLoss(g.problem, g.scale, g.subset, θ; g.memo)
     better = Tuple{Float64,Vector{Float64}}[]
     for j in eachindex(θ), δ in ROBUST_PROBES, side in (-1, 1)
         x = θ[j] + side * δ * (hi[j] - lo[j])
@@ -476,7 +485,7 @@ function run_probes!(s::RobustSearch, lo, hi)
         improves(before, l) && push!(better, (l, candidate))
     end
     sort!(better; by = first)
-    k = findfirst(c -> unsolved_points(g.problem, c[2], g.subset) <= lost, better)
+    k = findfirst(c -> unsolved_points(g, c[2]) <= lost, better)
     k === nothing || (note!(g, better[k][2], better[k][1]); s.lost = -1)
     push_stage!(
         s,
@@ -501,9 +510,9 @@ function run_probed_chain!(s::RobustSearch, lo, hi; step = nothing)
         finished(s) && break
         run_probes!(s, lo, hi) || break
         θ, best = copy(g.θ), g.best
-        lost = unsolved_points(g.problem, θ, g.subset)
+        lost = unsolved_points(g, θ)
         confirmed = run_chain!(s; step = ROBUST_CHECK_STEP)
-        if unsolved_points(g.problem, g.θ, g.subset) > lost
+        if unsolved_points(g, g.θ) > lost
             g.θ, g.best = θ, best
             s.lost = lost
             log_note(s.log, "these stages left more points without a value: undone")
@@ -604,6 +613,7 @@ function start_from!(
             nothing,
             1,
             FitMonitor(StopRules(; maxiters)),
+            inner.memo,
         ),
         default_stages(:finite, length(θ0)),
         maxiters,
@@ -727,6 +737,7 @@ function robust_fit(
     global_search::Symbol = chain.global_search,
     grid::Integer = chain.grid,
     search_penalty::Real = 100.0,
+    global_time::Real = ROBUST_GLOBAL_TIME,
 )
     # `:full` evaluates the model twice at each iteration, too much for solved points
     history === :auto &&
@@ -740,6 +751,8 @@ function robust_fit(
         ),
     )
     grid >= 1 || throw(ArgumentError("grid is at least 1, got $grid"))
+    global_time >= 0 ||
+        throw(ArgumentError("global_time is a time in seconds, got $global_time"))
     θ0 = start_values(problem, initial)
     n = length(θ0)
     n > 0 || throw(ArgumentError("every parameter of the problem is fixed"))
@@ -762,6 +775,7 @@ function robust_fit(
         nothing,
         1,
         FitMonitor(rules),
+        guarded.memo,
     )
     search = RobustSearch(
         guarded,
@@ -788,13 +802,31 @@ function robust_fit(
     initial === nothing && log_step("preparing the solver (a new session compiles it here)")
     # A mistake in the model or in the data shows here, where it is not taken as a failure of a solver.
     guarded(θ0 ./ s)
-    lost_start = unsolved_points(problem, θ0, subset)
+    lost_start = unsolved_points(guarded, θ0)
     log_start!(search.log, problem, Int(maxiters), lost_start)
+    # (a start without any value says nothing of the parameters)
+    if initial === nothing &&
+       lost_start < npoints(problem.data, subset) &&
+       !has_effect(problem, s, subset, θ0, lo, hi, guarded.best)
+        @warn "no free parameter changes the loss ($(join(free_names(problem.space), ", "))), so there is nothing to fit: the model does not use them for these data, and `parameter_catalogue(model)` has the ones that it uses"
+        log_finish!(search.log, :NoEffect, guarded.best, lost_start)
+        return FitResult(
+            problem,
+            θ0,
+            :NoEffect,
+            RobustSolution(search.stages, lost_start, lost_start);
+            history = recorder.history,
+        )
+    end
     in_trouble(lost) = lost > ROBUST_UNSOLVED * npoints(problem.data, subset)
+    # (a chain with stages of the user runs only those, unless it asks for the parcels)
+    asked = chain.stages === nothing || chain.parcels isa Int ? chain.parcels : 0
+    count = initial === nothing ? parcel_count(asked, problem, subset, search.hint) : 0
+    count > 0 && start_from_parcels!(search, θ0, lo, hi, count)
     if quick !== nothing && search.hint === :forward
         # with derivatives: the start of the problem first, the search only when needed
         confirmed = run_probed_chain!(search, lo, hi)
-        lost = unsolved_points(problem, guarded.θ, subset)
+        lost = unsolved_points(guarded, guarded.θ)
         if (!confirmed || in_trouble(lost)) && !finished(search)
             confirmed = run_from_search!(
                 search,
@@ -828,7 +860,7 @@ function robust_fit(
     end
 
     # Nothing moved from the start, or points are still lost: look at the whole box once.
-    lost = unsolved_points(problem, guarded.θ, subset)
+    lost = unsolved_points(guarded, guarded.θ)
     needed =
         global_search === :always || (
             global_search === :auto &&
@@ -837,7 +869,10 @@ function robust_fit(
         )
     if needed && !finished(search)
         budget = min(remaining(search), ROBUST_GLOBAL * (n + 1))
-        if run_stage!(
+        affordable =
+            global_search === :always ||
+            affordable_global(problem, guarded.θ, subset, budget, global_time)
+        if affordable && run_stage!(
             search,
             SolverStage(:global_direct);
             maxiters = budget,
@@ -845,7 +880,7 @@ function robust_fit(
             upper = hi ./ s,
         )
             confirmed = run_probed_chain!(search, lo, hi; step = ROBUST_CHECK_STEP)
-            lost = unsolved_points(problem, guarded.θ, subset)
+            lost = unsolved_points(guarded, guarded.θ)
         end
     end
 
@@ -853,7 +888,7 @@ function robust_fit(
     monitor = recorder.monitor
     if keep_best === :validation && monitor.best !== nothing
         θ = monitor.best
-        lost = unsolved_points(problem, θ, subset)
+        lost = unsolved_points(guarded, θ)
     end
     in_trouble(lost - lost_start) &&
         @warn "the model has no value for $lost of $(npoints(problem.data, subset)) points at the fitted parameters ($lost_start at the start); they count in the loss by their estimate or by the `penalty`: `group_report(result)` says in which properties"
@@ -870,6 +905,29 @@ function robust_fit(
         RobustSolution(search.stages, lost_start, lost);
         history = recorder.history,
     )
+end
+
+# Whether the free parameters change the loss at all: it is compared with `reference`, the loss at `θ0`, at
+# states where all of them moved. The first one that differs is enough, so this costs one evaluation.
+function has_effect(problem, scale, subset, θ0::Vector{Float64}, lo, hi, reference)
+    trial = GuardedLoss(problem, scale, subset, θ0)
+    for share in ROBUST_EFFECT
+        # to the side with more room
+        θ = map(θ0, lo, hi) do x, l, h
+            x + (h - x >= x - l ? share : -share) * (h - l)
+        end
+        trial(θ ./ scale) == reference || return true
+    end
+    return false
+end
+
+# Whether the global search fits in `limit` seconds, from the time of one evaluation; a warning when not.
+function affordable_global(problem, θ, subset, evaluations::Int, limit::Real)
+    seconds_each = @elapsed objective(problem, θ; subset)
+    expected = evaluations * seconds_each
+    expected <= limit && return true
+    @warn "the global search was skipped: its $evaluations evaluations would take about $(max(1, round(Int, expected / 60))) min, more than the $(round(Int, limit / 60)) min of `global_time`; `global_search = :always` runs it"
+    return false
 end
 
 any_gain(s::RobustSearch) = any(r -> r.status === :improved, s.stages)

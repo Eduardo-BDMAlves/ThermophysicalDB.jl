@@ -26,7 +26,7 @@ const IDEAL_TEMPERATURE = 500.0
 ideal_heat_capacity(ideal, T) = Clapeyron.VT_isobaric_heat_capacity(ideal, 1.0, T)
 
 # (initial, lower, upper) of a coefficient of a pure ideal gas: the bounds change the heat capacity
-# by its own value. A share of the coefficient, as for the other parameters, says little here: the
+# by `SPREAD` times its own value. A share of the coefficient, as for the other parameters, says little here: the
 # terms of a polynomial cancel each other. `nothing` for a coefficient without an effect.
 function ideal_spec(ideal, param::Symbol)
     own = OwnParameter(Symbol[], param, 1, 1.0)
@@ -37,7 +37,7 @@ function ideal_spec(ideal, param::Symbol)
     Clapeyron.recombine!(changed)
     before = ideal_heat_capacity(ideal, IDEAL_TEMPERATURE)
     slope = abs(ideal_heat_capacity(changed, IDEAL_TEMPERATURE) - before) / step
-    width = abs(before) / slope
+    width = SPREAD * abs(before) / slope
     return isfinite(width) ? (x, x - width, x + width) : nothing
 end
 

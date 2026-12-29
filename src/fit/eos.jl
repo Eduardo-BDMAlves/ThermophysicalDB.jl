@@ -353,7 +353,7 @@ differentiation_hint(build) = :forward
 fits_critical_point(model) = true
 
 """
-    default_parameters(model; critical = nothing, free_critical = false, spread = 0.5, free = (), pairs = nothing)
+    default_parameters(model; critical = nothing, free_critical = false, spread = 3.0, free = (), pairs = nothing)
 
 The parameters to fit of an equation of state, as a `NamedTuple` `(; parameters, fixed)` to give
 to `FitProblem(data, model, parameters; fixed)`; the methods are added by the extension of
@@ -369,7 +369,7 @@ Clapeyron for each family of equations:
     equation has a Peneloux translation, the critical volume that sets its shift. The last two are
     set by this package and not by Clapeyron (see `FitProblem`). An alpha function with parameters of its own (Twu, Mathias-Copeman, ...)
     gives those (`alpha_M`, `alpha_N`, ...) and a translation with a shift of its own
-    `translation_v_shift`.
+    `translation_v_shift`, which is fitted by default with `ConstantTranslation`.
 
 An equation whose only parameters are the critical constants (`vdW`, `RK`, `LKP`) has them free, within the bounds.
 The virial equations `AbbottVirial` and `TsonopoulosVirial` give the critical constants and the acentric factor of each
@@ -380,14 +380,15 @@ parameter that a model can fit, with its bounds.
 
 `critical` is a [`CriticalConstants`](@ref) (from [`critical_constants`](@ref)); with
 `free_critical = true` the critical constants start at its values but are fitted. `spread` is the
-width of the bounds around the initial value (`0.5` is from half to one and a half of it).
+width of the bounds around the initial value (`3.0` is from a quarter of it to four times it; a
+parameter that can change sign goes three times its size to each side).
 `free` names parameters that are fixed by default (`:Tc`, `:Pc`, `:acentricfactor`) and that the
 fit may change.
 
 A model of a mixture gives the parameters of its pairs instead (see [`pair_parameter`](@ref)), at
 the values that the model has: the `k` of every pair, or for a multifluid model (GERG-2008,
 EOS-CG-2021) the four parameters of its reducing functions, `beta_T`, `gamma_T`, `beta_v` and
-`gamma_v`, bounded to ``[0.5, 2]``. An activity model, alone or inside the mixing rule of a cubic
+`gamma_v`, bounded to ``[0.25, 4]``. An activity model, alone or inside the mixing rule of a cubic
 (Huron-Vidal, MHV1, Wong-Sandler, ...), gives its own parameters in both orders of each pair: `a12`,
 `a21`, `b12`, `b21` of NRTL, `g` of Wilson, `a` of UNIQUAC, `A` of Margules and van Laar (whose bounds keep the sign of the start, positive for
 a pair without values: give negative ones for negative deviations from ideality). `pairs` names the kinds (`pairs = (:k, :l)`,

@@ -100,6 +100,22 @@ end
     @test distance(m.model) < 0.1 * ideal
     @test origins(m)[:a12] === :unifac && origins(m)[:b21] === :unifac
     @test origins(m)[:c12] === :package
+    # the non-randomness that the package gave is fitted, one value for both orders of the pair
+    @test (:c12 in keys(default_parameters(m).parameters)) &&
+          !(:c21 in keys(default_parameters(m).parameters))
+    # also in a pair that UNIFAC does not have; Clapeyron leaves it at zero
+    gas = plan_model(NRTL, ["carbon dioxide", "heptane"], pure)
+    @test gas.model.params.c.values == [0.0 0.3; 0.3 0.0]
+    @test default_parameters(gas).parameters.c12[1] == 0.3
+    # a published one is not, and a zero of the user stays
+    @test !(
+        :c12 in
+        keys(default_parameters(plan_model(NRTL, ["ethanol", "water"], pure)).parameters)
+    )
+    zero_c = (; a = [0.0 1.0; 1.0 0.0], b = zeros(2, 2), c = zeros(2, 2))
+    user =
+        plan_model(NRTL, ["carbon dioxide", "heptane"], (; pure..., userlocations = zero_c))
+    @test iszero(user.model.params.c.values)
     # the origin is of each component: Clapeyron has hexane and not 1-heptanol
     m = plan_model(SAFTVRMie, names)
     @test origins(m)[:epsilon_1] === :clapeyron && origins(m)[:epsilon_2] === :groups

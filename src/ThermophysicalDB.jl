@@ -18,21 +18,22 @@ using JLD2: JLD2
 using JSON: JSON
 using LaTeXStrings: LaTeXStrings
 using LinearAlgebra:
+    ColumnNorm,
     Diagonal,
     I,
     LAPACK,
     PosDefException,
     SingularException,
-    dot,
     Symmetric,
-    ColumnNorm,
     UpperTriangular,
     cholesky!,
     diag,
+    dot,
     issuccess,
     lu,
     norm,
     qr,
+    qr!,
     svd,
     svdvals
 using Optimization: Optimization
@@ -183,10 +184,12 @@ include("fit/constraints.jl")
 include("fit/problem.jl")
 include("fit/lagrangian.jl")
 include("fit/balance.jl")
+include("fit/evaluation.jl")
 include("fit/optimization.jl")
 include("fit/log.jl")
 include("fit/chain.jl")
 include("fit/robust.jl")
+include("fit/parcels.jl")
 include("fit/derivative_free.jl")
 include("fit/least_squares.jl")
 include("fit/compare.jl")
@@ -238,6 +241,7 @@ export AbstractLoss,
     fit_model,
     ChainStage,
     LevenbergMarquardtStage,
+    TensorGaussNewtonStage,
     NewtonStage,
     ChebyshevStage,
     InterpolatedGaussNewtonStage,

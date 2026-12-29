@@ -285,6 +285,7 @@ state_value(state) = state === nothing ? NaN : first(state)
 # The iterations of each try at a bubble or a dew point in a fit. Clapeyron allows 1000, which a
 # point that the model does not have spends in full (80 ms): for carbon dioxide + methane with
 # Peng-Robinson 20 of them already find every point that 1000 find.
+# The fugacity methods allow 10,000, which took 2 s and 500 MB for one point of ethanol + water with a CPA.
 const FIT_ITERATIONS = 100
 
 function state_or_nothing(solve::F, model, conditions...) where {F}
@@ -318,22 +319,132 @@ saturation_state(::typeof(bubble_pressure), model, T, z, guess::Real) = saturati
     T,
     z,
     guess,
-    Clapeyron.FugBubblePressure(),
+    Clapeyron.FugBubblePressure(; max_iters = FIT_ITERATIONS),
 )
 dew_pressure(model, T, z; guess::Real = NaN) =
     state_value(saturation_state(dew_pressure, model, T, z, guess))
-saturation_state(::typeof(dew_pressure), model, T, z, guess::Real) = saturation_state(
-    Clapeyron.dew_pressure,
-    measured_dew_pressure,
-    (; start...) ->
-        Clapeyron.ChemPotDewPressure(; start..., max_iters = FIT_ITERATIONS),
-    :p0,
-    model,
-    T,
-    z,
-    guess,
-    Clapeyron.FugDewPressure(),
-)
+function saturation_state(::typeof(dew_pressure), model, T, z, guess::Real)
+    state = saturation_state(
+        Clapeyron.dew_pressure,
+        measured_dew_pressure,
+        (; start...) ->
+            Clapeyron.ChemPotDewPressure(; start..., max_iters = FIT_ITERATIONS),
+        :p0,
+        model,
+        T,
+        z,
+        guess,
+        Clapeyron.FugDewPressure(; max_iters = FIT_ITERATIONS),
+    )
+    return isfinite(guess) && guess > 0 ? same_branch(state, model, T, z, Float64(guess)) :
+           state
+end
+
+# A vapor can have two dew pressures at one temperature (the retrograde region of a gas with a heavier
+# component): it begins to condense at the lower one and is a single phase again above the upper one. The solver
+# of Clapeyron takes the composition of its first liquid from the lower branch, also when it gets the measured
+# pressure, so it gives the lower root. Both roots are equilibria, at different pressures: the smallest Gibbs energy
+# does not choose between them. The stability of the vapor does (`upper_side`). A point of the upper branch is
+# solved again from the liquid and the volumes of its side. When that has no root, a state of the lower
+# branch is not the measured point and is left out, and the point takes the estimate of `measured_dew_pressure`.
+const SAME_ROOT = 0.05               # roots closer than this (in ln p) to the measured pressure stay
+const SAME_PHASE = 1.0e-3            # a liquid as close as this to the vapor (mole fractions) is the same phase
+
+function same_branch(state, model, T, z, p::Float64)
+    found = state === nothing ? NaN : Float64(Clapeyron.primalval(first(state)))
+    abs(log(found / p)) <= SAME_ROOT && return state
+    side = upper_side(Clapeyron.primalval(model), T, p, z)   # a start is made of numbers, not of dual numbers
+    side === nothing && return state
+    method = Clapeyron.ChemPotDewPressure(;
+        p0 = side.p,
+        x0 = side.w,
+        vol0 = (side.Vo, side.Vk),
+        max_iters = FIT_ITERATIONS,
+    )
+    upper = state_or_nothing(Clapeyron.dew_pressure, model, T, z, method)
+    upper = near_guess(:p0, upper, p)
+    if upper !== nothing && !same_phase(Clapeyron.primalval(upper[4]), z)
+        # the solver can still go down to the lower root
+        root = Float64(Clapeyron.primalval(first(upper)))
+        abs(log(root / found)) <= SAME_ROOT || return upper
+    end
+    # the first search can have given the upper root by itself, farther from the measured pressure
+    return found >= side.p ? state : nothing
+end
+
+same_phase(w, z) = maximum(k -> abs(w[k] - z[k] / sum(z)), eachindex(z)) <= SAME_PHASE
+
+# The state of the vapor `z` at `(T, p)`, or at the first lower pressure where a liquid can form, when it is on the
+# side of the upper dew pressure, and `nothing` when it is on that of the lower one. With the sum S of
+# `other_phase`, which is one at both roots and larger between them (a liquid would form), S increases with the
+# pressure at the lower root (it is proportional to p for ideal phases) and decreases at the upper one. Above the
+# upper root the vapor is stable and soon has no other phase at all, so the pressure goes down in small steps.
+const SIDE_STEP = 0.93
+const SIDE_STEPS = 15                # down to a third of the measured pressure
+# The substitutions go on until the composition does not change: next to the upper root they move slowly, also when
+# they are on the way to the phase of the vapor itself, and S has no meaning before the end.
+const LIQUID_ITERATIONS = 10
+const LIQUID_ROUNDS = 15
+const LIQUID_CHANGE = 1.0e-6
+
+function upper_side(model, T, p, z)
+    return try
+        search_upper_side(model, T, p, z)
+    catch err
+        numerical_failure(err) || rethrow()
+        nothing
+    end
+end
+
+function search_upper_side(model, T, p, z)
+    (isfinite(p) && p > 0) || return nothing
+    h = 1.0e-3
+    for _ = 1:SIDE_STEPS
+        a = heavy_liquid(model, T, p, z)
+        if a !== nothing
+            b = settled_liquid(model, T, p * (1 + h), z, copy(a.w))
+            if b !== nothing
+                slope = log(b.S / a.S) / log1p(h)
+                return slope < 0 ? (; p, slope, a.S, a.w, a.Vo, a.Vk) : nothing
+            end
+        end
+        p *= SIDE_STEP
+    end
+    return nothing
+end
+
+# The liquid that the vapor `z` can form at `(T, p)`, from one of the pure liquids (almost pure: the coefficients
+# need an amount of each component): the composition that the vapor gives by itself is close to `z`, and the
+# substitutions end in the same phase.
+function heavy_liquid(model, T, p, z)
+    n = length(z)
+    trace = 1.0e-3
+    Vk = Clapeyron.volume(model, p, T, z; phase = :vapour)
+    isfinite(Vk) || return nothing
+    w = z .* Clapeyron.VT_fugacity_coefficient(model, Vk, T, z, p)
+    for k = 1:n
+        x = fill(trace / (n - 1), n)
+        x[k] = 1 - trace
+        V = Clapeyron.volume(model, p, T, x; phase = :liquid)
+        isfinite(V) || return nothing
+        w[k] /= Clapeyron.VT_fugacity_coefficient(model, V, T, x, p)[k]
+    end
+    all(isfinite, w) || return nothing
+    w ./= sum(w)
+    return settled_liquid(model, T, p, z, w)
+end
+
+# `other_phase` for a liquid from the start `w`, `nothing` when it is the phase of the vapor or does not settle.
+function settled_liquid(model, T, p, z, w)
+    for _ = 1:LIQUID_ROUNDS
+        found = other_phase(model, T, p, z, false; inner = LIQUID_ITERATIONS, w)
+        (found === nothing || same_phase(found.w, z)) && return nothing
+        change = maximum(k -> abs(found.w[k] - w[k]), eachindex(w))
+        w = found.w
+        change <= LIQUID_CHANGE && return found
+    end
+    return nothing
+end
 bubble_temperature(model, p, z; guess::Real = NaN) =
     state_value(saturation_state(bubble_temperature, model, p, z, guess))
 saturation_state(::typeof(bubble_temperature), model, p, z, guess::Real) = saturation_state(
@@ -346,7 +457,7 @@ saturation_state(::typeof(bubble_temperature), model, p, z, guess::Real) = satur
     p,
     z,
     guess,
-    Clapeyron.FugBubbleTemperature(),
+    Clapeyron.FugBubbleTemperature(; max_iters = FIT_ITERATIONS),
 )
 dew_temperature(model, p, z; guess::Real = NaN) =
     state_value(saturation_state(dew_temperature, model, p, z, guess))
@@ -360,7 +471,7 @@ saturation_state(::typeof(dew_temperature), model, p, z, guess::Real) = saturati
     p,
     z,
     guess,
-    Clapeyron.FugDewTemperature(),
+    Clapeyron.FugDewTemperature(; max_iters = FIT_ITERATIONS),
 )
 
 # The density of a mixture, started from the measured value of a point. Without a phase the volume
@@ -448,35 +559,55 @@ end
 # density where it should divide.
 function measured_pressure(model, T, p, z, bubble::Bool; steps::Int = 3, inner::Int = 5)
     (isfinite(p) && p > 0) || return NaN
-    known, other = bubble ? (:liquid, :vapour) : (:vapour, :liquid)
     # The estimate of the last step that gave one: far from the equilibrium of the model (a point
     # outside its phase envelope) the first step moves the pressure so far that the next one finds
     # no root of the other phase, and the first estimate is the measure of how far the model is.
     estimate = NaN
     for _ = 1:steps
-        Vk = Clapeyron.volume(model, p, T, z; phase = known)
-        isfinite(Vk) || return estimate
-        φk = Clapeyron.VT_fugacity_coefficient(model, Vk, T, z, p)
-        # the other phase starts from the composition that φ of the known phase alone gives (of the
-        # element type of the model: dual numbers in a fit with a gradient)
-        w = bubble ? z .* φk : z ./ φk
-        w ./= sum(w)
-        S = oftype(first(w), NaN)
-        Vo = NaN
-        for _ = 1:inner
-            Vo = Clapeyron.volume(model, p, T, w; phase = other)
-            isfinite(Vo) || return estimate
-            φo = Clapeyron.VT_fugacity_coefficient(model, Vo, T, w, p)
-            w .= z .* φk ./ φo
-            S = sum(w)
-            w ./= S
-        end
-        (isfinite(S) && S > 0) || return estimate
+        found = other_phase(model, T, p, z, bubble; inner)
+        found === nothing && return estimate
+        S, Vo, Vk = found.S, found.Vo, found.Vk
         abs(Vo - Vk) <= 1.0e-4 * abs(Vk) && return estimate
         p = bubble ? p * S : p / S
         estimate = p
     end
     return estimate
+end
+
+# The phase in equilibrium with the known phase `z` at `(T, p)`, by `inner` successive substitutions: its
+# composition `w`, the sum `S` before normalizing it (one at a bubble or dew point), and the volumes `Vo` of
+# that phase and `Vk` of the known one. `nothing` when one of them does not exist.
+function other_phase(model, T, p, z, bubble::Bool; inner::Int, w = nothing)
+    known, other = bubble ? (:liquid, :vapour) : (:vapour, :liquid)
+    Vk = Clapeyron.volume(model, p, T, z; phase = known)
+    isfinite(Vk) || return nothing
+    φk = Clapeyron.VT_fugacity_coefficient(model, Vk, T, z, p)
+    # the other phase starts from the composition that φ of the known phase alone gives (of the
+    # element type of the model: dual numbers in a fit with a gradient), without a start `w`
+    w = w === nothing ? (bubble ? z .* φk : z ./ φk) : w .* one(eltype(φk))
+    w ./= sum(w)
+    S = oftype(first(w), NaN)
+    Vo = oftype(Vk, NaN)
+    for _ = 1:inner
+        Vo = Clapeyron.volume(model, p, T, w; phase = other)
+        isfinite(Vo) || return nothing
+        φo = Clapeyron.VT_fugacity_coefficient(model, Vo, T, w, p)
+        w .= z .* φk ./ φo
+        S = sum(w)
+        w ./= S
+    end
+    return isfinite(S) && S > 0 ? (; S, w, Vo, Vk) : nothing
+end
+
+# The estimate of an upper dew pressure from the state of `upper_side`: S decreases there, so p/S would move away from
+# the root. A step of Newton in ln p with the slope of ln S, which is not taken flatter than `FLATTEST_SLOPE`:
+# next to the largest S of the vapor the step would have no limit.
+const FLATTEST_SLOPE = -0.5
+
+function upper_dew_estimate(model, T, z, side)
+    found = other_phase(model, T, side.p, z, false; inner = 5, w = side.w)
+    found === nothing && return NaN
+    return side.p * exp(-log(found.S) / min(side.slope, FLATTEST_SLOPE))
 end
 
 # The bubble or dew temperature at the pressure `p`, from the measured temperature `T`: the
@@ -495,8 +626,12 @@ end
 
 measured_bubble_pressure(model, T, z; guess::Real = NaN) =
     measured_pressure(model, T, guess, z, true)
-measured_dew_pressure(model, T, z; guess::Real = NaN) =
-    measured_pressure(model, T, guess, z, false)
+function measured_dew_pressure(model, T, z; guess::Real = NaN)
+    (isfinite(guess) && guess > 0) || return NaN
+    side = upper_side(Clapeyron.primalval(model), T, Float64(guess), z)
+    return side === nothing ? measured_pressure(model, T, guess, z, false) :
+           upper_dew_estimate(model, T, z, side)
+end
 measured_bubble_temperature(model, p, z; guess::Real = NaN) =
     measured_temperature(model, p, guess, z, true)
 measured_dew_temperature(model, p, z; guess::Real = NaN) =
@@ -702,7 +837,7 @@ function getpath(model, path)
 end
 
 # The path of the pair parameter `name` in the model: in its parameters, or in those of a
-# submodel (one or two levels down).
+# submodel (one or two levels down, and one more through the cubic part of the CPA).
 function find_pair_param(model, name::Symbol)
     found = Vector{Symbol}[]
     function look(x, path, depth)
@@ -724,7 +859,7 @@ function find_pair_param(model, name::Symbol)
         end
         return nothing
     end
-    look(model, Symbol[], 2)
+    look(model, Symbol[], hasproperty(model, :cubicmodel) ? 3 : 2)
     # `a` and `b` are both parameters of NRTL and cross terms that a cubic computes: the name is the
     # one of the activity model, and the cross terms of the cubic are fitted as `k` and `l`.
     of_activity = filter(path -> :activity in path, found)
@@ -853,7 +988,7 @@ function pair_setting(model, name::Symbol, alias::Symbol, i::Int, j::Int, names)
             PairParameter(name, alias, i, j, :combining, combining_path(model, alias), true)
         pair_acts(model, setting) || throw(
             ArgumentError(
-                "`$alias` does nothing in $(nameof(typeof(model))) with the mixing rule $(nameof(typeof(model.mixing))), which does not use that cross term; `parameter_catalogue(model)` has the parameters that it uses",
+                "`$alias` does nothing in $(nameof(typeof(model))) with the mixing rule $(nameof(typeof(mixing_of(model)))), which does not use that cross term; `parameter_catalogue(model)` has the parameters that it uses",
             ),
         )
         return setting
@@ -861,7 +996,7 @@ function pair_setting(model, name::Symbol, alias::Symbol, i::Int, j::Int, names)
     activity = activity_of(model)
     if alias === :A && activity isa Union{Clapeyron.MargulesModel,Clapeyron.VanLaarModel}
         n == 2 || throw(ArgumentError("$(nameof(typeof(activity))) is for two components"))
-        own = activity === model ? Symbol[] : [:mixing, :activity]
+        own = activity === model ? Symbol[] : [part_path(model, :mixing)..., :activity]
         return PairParameter(name, alias, i, j, :entry, [own..., :params, name], false)
     end
     path = find_pair_param(model, alias)
@@ -1119,16 +1254,11 @@ function default_pair_kinds(model)
     has_asymmetric_mixing(model) && return (:beta_T, :gamma_T, :beta_v, :gamma_v)
     activity = activity_of(model)
     activity === nothing || return activity_parameters_or_throw(activity).fitted
-    hasproperty(model, :mixing) &&
-        model.mixing isa Clapeyron.PPR78RuleModel &&
-        throw(
-            ArgumentError(
-                predictive_message(
-                    model,
-                    "PPR78Rule takes the `k` of each pair from groups",
-                ),
-            ),
-        )
+    mixing_of(model) isa Clapeyron.PPR78RuleModel && throw(
+        ArgumentError(
+            predictive_message(model, "PPR78Rule takes the `k` of each pair from groups"),
+        ),
+    )
     return (:k,)
 end
 
@@ -1141,6 +1271,28 @@ function pairs_of_kind(activity, kind::Symbol, n::Int)
         !(kind in (:k, :l)) &&
         !(kind in ASSOCIATION_KINDS)
     return [(i, j) for i = 1:n for j = 1:n if i < j || (both && i != j)]
+end
+
+# The parameters that an activity model holds (the non-randomness `c` of NRTL) are fitted in the pairs where
+# the package gave their start, because the model had none: one value for both orders of the pair.
+function open_others(m::ClapeyronModel, activity)
+    entries = Pair{Symbol,Any}[]
+    origins = get(m.options, :pair_origins, Dict{Symbol,Symbol}())
+    (activity === nothing || isempty(origins)) && return entries
+    p = activity_parameters(activity)
+    p === nothing && return entries
+    n = length(m.components)
+    for kind in p.others, i = 1:n, j = (i+1):n
+        haskey(p.start, kind) || continue
+        name = ThermophysicalDB.pair_name(kind, i, j, n)
+        get(origins, name, :none) === :package || continue
+        setting = pair_setting(m.model, name, kind, i, j, [name])
+        push!(
+            entries,
+            name => activity_spec(activity, p, kind, pair_value(m.model, setting)),
+        )
+    end
+    return entries
 end
 
 function mixture_default_parameters(m::ClapeyronModel; pairs = nothing)
@@ -1164,23 +1316,24 @@ function mixture_default_parameters(m::ClapeyronModel; pairs = nothing)
         x0 = pair_value(m.model, setting)
         isfinite(x0) || (x0 = 0.0)
         spec = if kind in (:k, :l)
-            (clamp(x0, -0.5, 0.5), -0.5, 0.5)
+            (clamp(x0, -0.9, 0.9), -0.9, 0.9)
         elseif setting.rule === :association
             own_spec(m.model, kind, x0)
         elseif setting.rule in (:reciprocal, :departure) || kind in (:gamma_T, :gamma_v)
             # beta and gamma are factors near one (GERG-2008 has them from about 0.7 to 1.6) and
             # F weights a departure function fitted with F = 1 or a value of the same order
-            lower, upper = setting.rule === :departure ? (-2.0, 2.0) : (0.5, 2.0)
+            lower, upper = setting.rule === :departure ? (-4.0, 4.0) : (0.25, 4.0)
             (clamp(x0, lower, upper), lower, upper)
         elseif activity !== nothing
             p = activity_parameters_or_throw(activity)
             haskey(p.width, kind) ? activity_spec(activity, p, kind, x0) :
-            either_side(x0, 0.5, 0.0)
+            either_side(x0, SPREAD, 0.0)
         else
-            either_side(x0, 0.5, 0.0)
+            either_side(x0, SPREAD, 0.0)
         end
         push!(entries, name => spec)
     end
+    pairs === nothing && append!(entries, open_others(m, activity))
     return (; parameters = NamedTuple(entries), fixed = ())
 end
 

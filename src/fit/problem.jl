@@ -582,10 +582,9 @@ It is slower than one solver that works, and finds a result where one solver fai
  2. The chain, of stages of growing order. When the model carries dual numbers (with the implicit
     derivatives of the bubble and dew points of a fit of pairs), a damped Gauss-Newton on the
     residuals of the points by automatic differentiation ([`LevenbergMarquardtStage`](@ref)),
-    then BOBYQA of NLopt, which confirms the result without derivatives. Newton
-    ([`NewtonStage`](@ref), order 2) and Chebyshev ([`ChebyshevStage`](@ref), order 3) run only when
-    those two do not confirm each other or the first one fails: their nested dual numbers take
-    minutes to compile for an equation of state. When the model carries no dual numbers, a Gauss-Newton on residuals interpolated from the
+    then BOBYQA of NLopt, which confirms the result without derivatives. A tensor
+    method ([`TensorGaussNewtonStage`](@ref): steps of higher order from the past Jacobians) runs only
+    when those two do not confirm each other or the first one fails. When the model carries no dual numbers, a Gauss-Newton on residuals interpolated from the
     evaluations ([`InterpolatedGaussNewtonStage`](@ref)) and BOBYQA. BOBYQA needs two parameters.
     NOMAD and CMA-ES are the fallbacks, run only when those stages fail or do not confirm one
     another; no stage computes finite differences. Each starts
@@ -602,7 +601,11 @@ It is slower than one solver that works, and finds a result where one solver fai
  4. The global search. When nothing moved from the start, or more than 2 % of the points still have
     no value, DIRECT-L of NLopt looks over the whole box (`60` evaluations per parameter, without
     random numbers: a fit gives one result), and the chain runs from what it finds.
-    `global_search = :always` runs it in every fit, `:never` in none.
+    `global_search = :always` runs it in every fit, `:never` in none. A search that would take more than
+    `global_time` seconds (`600`), from the time of one evaluation, is skipped with a warning.
+
+A fit whose free parameters do not change the loss at all ends at once, with a warning and the retcode
+`:NoEffect`.
 
 The loss of a problem whose points are solved by iterative solvers (bubble and dew points,
 `differentiation_hint` is `:finite`) is noisy in its last digits: its solvers stop at a relative
@@ -735,7 +738,7 @@ function balanced_fit(
     watch(state, loss) = (stopped[] = callback(state, loss) === true)
     kwargs = callback === nothing ? kwargs : (; kwargs..., callback = watch)
     result = fit_backend(Val(backend), problem; kwargs...)
-    stopped[] && return result
+    (stopped[] || result.retcode === :NoEffect) && return result
     # one group alone has nothing to be balanced with
     subset = get(kwargs, :subset, :train)
     count(g -> !isempty(subset_range(g, subset)), problem.data.groups) > 1 || return result

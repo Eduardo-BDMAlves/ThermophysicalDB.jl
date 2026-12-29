@@ -82,7 +82,7 @@ model_args(m, "Bubble pressure")   # (:temperature, :z1, :z2)
 
 ## Fitting
 
-[`default_parameters`](@ref) of a mixture gives one parameter per pair, `k12`, starting at the value that the parameter files imply and bounded to ``[-0.5, 0.5]``. For methane + ethane the files of Clapeyron have no entry for the pair in either equation, so the cross terms come from the combining rule and the start is ``k_{12} = 0``.
+[`default_parameters`](@ref) of a mixture gives one parameter per pair, `k12`, starting at the value that the parameter files imply and bounded to ``[-0.9, 0.9]``. For methane + ethane the files of Clapeyron have no entry for the pair in either equation, so the cross terms come from the combining rule and the start is ``k_{12} = 0``.
 
 The bubble pressure is solved at every point, by an iteration that matches the chemical potentials of the liquid and of the vapour. Two things follow from that.
 
@@ -247,7 +247,7 @@ Two things stand out.
 
 **An amount on the wrong component.** In one of the articles the mixture holds 2.5 % or 5.3 % of carbon dioxide, and the rest methane, at 278 K to 299 K. Methane is supercritical above 190.6 K: a liquid of 95 % methane cannot exist at those temperatures, and no equation finds a bubble point there. The pressures (5 MPa to 7 MPa) are the ones of a liquid rich in *carbon dioxide*: the amounts of the two components are swapped, in the source or in its transcription to ThermoML. Every point of that article gives `NaN`, and with the default penalty they would decide the fit alone. Such a source is left out of the selection (`points(...; doi = ...)` keeps the others), and [`find_outliers`](@ref) or a look at the table finds it.
 
-**Two dew pressures at one temperature.** The other article measures two isopleths (40 % and 60 % of carbon dioxide) up to their critical points, with bubble and dew points. Near the critical point of a mixture the dew curve of one composition folds back: in the retrograde region one temperature has *two* dew pressures, and the article gives both. Clapeyron's dew-point solver returns one root, the lower one, so the upper dew points of the article are compared with the lower dew pressure of the model and deviate by 5 % to 50 % whatever the value of ``k_{12}``. Those points are left out of a fit (with `value` of [`points`](@ref) on the pressure, or by temperature), until the model can be asked for the upper root.
+**Two dew pressures at one temperature.** The other article measures two isopleths (40 % and 60 % of carbon dioxide) up to their critical points, with bubble and dew points. Near the critical point of a mixture the dew curve of one composition folds back: in the retrograde region one temperature has *two* dew pressures, and the article gives both. Clapeyron's dew-point solver returns the lower one by itself. A fit knows the measured pressure, and with it the side of the dew curve: raising the pressure makes a vapor less stable at the lower dew pressure and more stable at the upper one. A point of the upper side is solved again from its measured state. When the model has no upper root there, the point takes the estimate of that state, and is counted as estimated.
 
 The fit itself runs as above; these are properties of the data, and the first look at a new mixture is the table of its sources, not the fit.
 

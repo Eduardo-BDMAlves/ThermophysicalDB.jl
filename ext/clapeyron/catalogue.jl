@@ -136,11 +136,16 @@ function set_component!(p::Clapeyron.AssocParam, i::Int, x)
     return nothing
 end
 
+# The mixing rule of a model, which the CPA has in its cubic part; `nothing` without one.
+function mixing_of(model)
+    path = part_path(model, :mixing)
+    return path === nothing ? nothing : getpath(model, path)
+end
+
 # The activity model that a model is, or that its mixing rule holds; `nothing` without one.
 function activity_of(model)
     model isa Clapeyron.ActivityModel && return model
-    hasproperty(model, :mixing) || return nothing
-    mixing = model.mixing
+    mixing = mixing_of(model)
     (hasproperty(mixing, :activity) && mixing.activity isa Clapeyron.ActivityModel) ||
         return nothing
     return mixing.activity
@@ -205,10 +210,11 @@ end
 volume_scale(model) =
     least_volume(model, probe_temperature(model), fill(1 / length(model), length(model)))
 
-# The check is for the equations whose mixing rule decides it, the cubics; the cross terms of the
-# others always enter the equation.
+# The check is for the equations whose mixing rule decides it, the cubics and the CPA; the cross terms of
+# the others always enter the equation.
 function pair_acts(model, setting::PairParameter)
-    model isa Clapeyron.CubicModel && setting.alias in (:k, :l) || return true
+    model isa Union{Clapeyron.CubicModel,Clapeyron.CPAModel} && setting.alias in (:k, :l) ||
+        return true
     x = pair_value(model, setting)
     return acts(m -> set_pairs!(m, [setting], 1:1, [x + 0.1]), model)
 end
@@ -228,28 +234,28 @@ activity_parameters(::Clapeyron.NRTLModel) = ActivityParameters(
     (:a, :b),
     (:c,),
     Dict(:c => 0.3),
-    Dict(:a => 10.0, :b => 3000.0, :c => 0.25),
+    Dict(:a => 20.0, :b => 6000.0, :c => 0.29),
 )
 # tau = t0 + t1/T + t2 ln T + t3 T, and the non-randomness is a0 + a1 T
 activity_parameters(::Clapeyron.aspenNRTLModel) = ActivityParameters(
     (:t0, :t1),
     (:t2, :t3, :a0, :a1),
     Dict(:a0 => 0.3),
-    Dict(:t0 => 10.0, :t1 => 3000.0, :t2 => 2.0, :t3 => 0.02, :a0 => 0.25, :a1 => 1.0e-3),
+    Dict(:t0 => 20.0, :t1 => 6000.0, :t2 => 4.0, :t3 => 0.04, :a0 => 0.29, :a1 => 1.0e-3),
 )
 activity_parameters(::Clapeyron.WilsonModel) =
-    ActivityParameters((:g,), (), Dict(), Dict(:g => 2.0e4))
+    ActivityParameters((:g,), (), Dict(), Dict(:g => 4.0e4))
 activity_parameters(::Clapeyron.UNIQUACModel) =
-    ActivityParameters((:a,), (), Dict(), Dict(:a => 2000.0))
+    ActivityParameters((:a,), (), Dict(), Dict(:a => 4000.0))
 activity_parameters(::Clapeyron.MargulesModel) =
-    ActivityParameters((:A,), (), Dict(), Dict(:A => 5.0))
+    ActivityParameters((:A,), (), Dict(), Dict(:A => 10.0))
 # chi = a + b/T, the same for both orders of a pair: Clapeyron reads the one of the first component
 activity_parameters(::Clapeyron.FloryHugginsModel) =
-    ActivityParameters((:a, :b), (), Dict(), Dict(:a => 5.0, :b => 2000.0))
+    ActivityParameters((:a, :b), (), Dict(), Dict(:a => 10.0, :b => 4000.0))
 # van Laar is 0/0 at A12 = A21 = 0 and has a pole between two values of opposite signs, so its
 # bounds stay on the side of the start (see `activity_spec`)
 activity_parameters(::Clapeyron.VanLaarModel) =
-    ActivityParameters((:A,), (), Dict(:A => 1.0), Dict(:A => 5.0))
+    ActivityParameters((:A,), (), Dict(:A => 1.0), Dict(:A => 10.0))
 
 function activity_parameters_or_throw(activity)
     p = activity_parameters(activity)
@@ -286,15 +292,20 @@ end
 
 # (initial, lower, upper) of the parameter `name` of a component whose value is `x`. A value of zero
 # says nothing of the size of the parameter: only a volume shift has bounds then.
-function own_spec(model, name::Symbol, x::Float64; spread::Real = 0.5)
-    name === :sigma && return around(x, spread / 2)
-    name === :Tc && return around(x, 0.1)
-    name === :Pc && return around(x, 0.3)
+function own_spec(model, name::Symbol, x::Float64; spread::Real = SPREAD)
+    name === :sigma && return around(x, diameter_spread(spread))
+    name === :Tc && return around(x, TC_SPREAD)
+    name === :Pc && return around(x, PC_SPREAD)
     name === :lambda_r && return around(x, spread; lower = 6.5, upper = 4x)
-    name === :acentricfactor && return (x, -0.5, 1.5)
+    name === :acentricfactor && return (x, -1.0, 2.0)
     name === :bondvol &&
         1.0e-4 < x < 0.5 &&
-        return around(x, spread; lower = 1.0e-4, upper = 0.5)
+        return around(x, spread; lower = 1.0e-6, upper = 1.0)
+    # (the `a` and `b` of an ideal gas are coefficients of a polynomial)
+    name in SIZE_PARAMETERS &&
+        x > 0 &&
+        !(model isa Clapeyron.IdealModel) &&
+        return around(x, spread)
     if iszero(x)
         name === :translation_v_shift || return (0.0, -Inf, Inf)
         return either_side(0.0, spread, 0.3 * volume_scale(model))
@@ -305,7 +316,7 @@ end
 # The parameters of the component `i` in the parameters at `path`, as `name => (initial, lower,
 # upper)`, only those that change the equation (a translation computed from the critical constants
 # writes over its own shift, and a cubic calculates its `a` and `b`).
-function component_entries(model, path, i::Int, prefix::Symbol; spread::Real = 0.5)
+function component_entries(model, path, i::Int, prefix::Symbol; spread::Real = SPREAD)
     entries = Pair{Symbol,NTuple{3,Float64}}[]
     # `A12` and `A21` are of the pair, not of a component
     model isa Union{Clapeyron.MargulesModel,Clapeyron.VanLaarModel} && return entries
@@ -353,7 +364,7 @@ is_shared(model, path, p) = any(equation_paths(model)) do other
 end
 
 # Those of the submodel of `prefix` of a pure substance, without the names that have no prefix.
-own_entries(model, prefix::Symbol; spread::Real = 0.5) = filter!(
+own_entries(model, prefix::Symbol; spread::Real = SPREAD) = filter!(
     e -> !haskey(OWN_PARAMETERS, first(e)),
     component_entries(model, part_path(model, PART_PREFIXES[prefix]), 1, prefix; spread),
 )
@@ -514,6 +525,7 @@ function mixture_catalogue(m::ClapeyronModel)
     hasproperty(m.model, :params) &&
         has_association(m.model.params) &&
         append!(kinds, ASSOCIATION_KINDS)
+    opened = first.(open_others(m, activity))
     for kind in unique!(kinds)
         specs = try
             mixture_default_parameters(m; pairs = kind).parameters
@@ -528,7 +540,8 @@ function mixture_catalogue(m::ClapeyronModel)
             origin = get(get(m.options, :pair_origins, (;)), name) do
                 pair_origin(m.model, name, kind, first(spec), keys(specs))
             end
-            push!(entries, catalogue_entry(name, part, spec, kind in defaults, origin))
+            fitted = kind in defaults || name in opened
+            push!(entries, catalogue_entry(name, part, spec, fitted, origin))
         end
     end
     # the parameters of each component; an activity model and a multifluid model have none here but

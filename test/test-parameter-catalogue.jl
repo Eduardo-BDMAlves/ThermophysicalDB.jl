@@ -55,6 +55,18 @@ end
     # `k12` does nothing in MHV1, and NRTL has none
     @test_throws ArgumentError default_parameters(wrap(mhv1); pairs = :k)
     @test_throws ArgumentError default_parameters(wrap(NRTL(TWO)); pairs = :k)
+    # the CPA has its mixing rule, and the activity model of it, in its cubic part
+    for mixing in (HVRule, MHV1Rule)
+        cpa = CPA(TWO; mixing, activity = NRTL)
+        @test fitted_of(cpa) == [:a12, :a21, :b12, :b21]
+        @test !(:k12 in names_of(cpa))
+        @test_throws "HVRule" default_parameters(
+            wrap(CPA(TWO; mixing = HVRule, activity = NRTL));
+            pairs = :k,
+        )
+    end
+    @test fitted_of(CPA(TWO; mixing = HVRule, activity = Margules)) == [:A12, :A21]
+    @test fitted_of(CPA(TWO)) == [:k12]
 end
 
 @testitem "The parameters of the catalogue reach the equation" tags = [:clapeyron] setup =
@@ -67,6 +79,7 @@ end
         Margules(TWO),
         PR(TWO; mixing = MHV1Rule, activity = NRTL),
         PR(TWO; mixing = HVRule, activity = UNIQUAC),
+        CPA(TWO; mixing = HVRule, activity = NRTL),
         PR(["ethanol"]; alpha = TwuAlpha, idealmodel = ReidIdeal),
     )
         value(m) =
@@ -112,9 +125,10 @@ end
         translation = ConstantTranslation,
         translation_userlocations = (; v_shift = [0.0]),
     )
-    # a zero shift is a parameter, not fitted by default
-    @test :translation_v_shift in names_of(shifted)
-    @test !(:translation_v_shift in fitted_of(shifted))
+    # the shift of `ConstantTranslation` is fitted by default, also from zero, with bounds of both signs
+    @test :translation_v_shift in fitted_of(shifted)
+    spec = default_parameters(ClapeyronModel(shifted)).parameters.translation_v_shift
+    @test spec[1] == 0.0 && isfinite(spec[2]) && spec[2] < 0.0 < spec[3] < Inf
     # `c1` is one parameter, although the alpha function has it too, and nothing in another alpha
     @test !(:alpha_c1 in names_of(shifted))
     twu = CPA(["ethanol"]; alpha = TwuAlpha)

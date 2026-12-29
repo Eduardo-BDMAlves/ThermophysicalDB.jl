@@ -80,7 +80,7 @@ register_derived!(
 
 ## Phases
 
-An equation of state has up to three volumes at one temperature and pressure, and the phase of the point chooses one. The phase comes from the file: `Liquid` (also saturated, `Liquid mixture n`, `Solution`) takes the root of the liquid, `Gas` and `Vapor` the one of the vapour, and `Fluid (supercritical or subcritical phases)`, `Liquid + Vapor` or no phase at all take the stable one, the root of the smallest Gibbs energy. Crystals, glass and liquid crystals are not states of these equations: the value is `NaN`, and the fits treat `NaN` as a penalty. The properties of the saturation line (`Vapor or sublimation pressure`, enthalpy of vaporization) have no phase.
+An equation of state has up to three volumes at one temperature and pressure, and the phase of the point chooses one. The phase comes from the file: `Liquid` (also saturated, `Liquid mixture n`, `Solution`) takes the root of the liquid, `Gas` and `Vapor` the one of the vapour, and `Fluid (supercritical or subcritical phases)`, `Liquid + Vapor` or no phase at all take the stable one, the root of the smallest Gibbs energy. Crystals, glass and liquid crystals are not states of these equations: the value is `NaN`. A fit leaves the points in these phases out, and the plan and the log say how many they are (`left out: 156 points of Molar heat capacity at constant pressure, Crystal`). The properties of the saturation line (`Vapor or sublimation pressure`, enthalpy of vaporization) have no phase.
 
 The archive has the pressures of vaporization and of sublimation under one name, and the phase of the point (`Crystal`) tells them apart. A fit leaves the points of sublimation out, and says how many they are, unless the model has a solid with an equation of its own, which Clapeyron puts in equilibrium with the vapor:
 
@@ -116,8 +116,10 @@ using ThermophysicalDB, Clapeyron
 db = database()
 result = fit_model(db, PR, ["ethanol", "water"]; mixing = MHV1Rule, activity = NRTL,
                    temperature = (280.0, 420.0))
-group_report(result)
+group_report(result.mixture)
 ```
+
+A mixture is fitted in stages: each pure fluid first, alone and with its own points, and then the pairs of the mixture with those fits (`result.pures` and `result.mixture`). `stages` changes this: `:recombine` ends with a fit of all those parameters together (`result.joint`), `:pairs` fits only the pairs, and `:joint` fits everything at once, which is not recommended because many parameters far from their values make up for one another.
 
 A selection of your own goes in the place of the database, with the points that you chose and no others:
 
@@ -263,7 +265,7 @@ data = fit_data(
 )
 ```
 
-The weights of the points are normalized to a mean of one in each group, so they say which points count more and do not change the scale of the loss of the group. A Huber loss ([`HuberLoss`](@ref)) already makes a large deviation count linearly and not quadratically, but a single wrong point at 30 % still pulls with the force of thirty points at 1 %, which is what the outlier detection is for.
+The weights of the points are normalized to a mean of one in each group, so they say which points count more and do not change the scale of the loss of the group. A Huber loss ([`HuberLoss`](@ref)) already makes a large deviation count linearly and not quadratically, but a single wrong point at 30 % still pulls with the force of five points at 1 % with the default band of 5 %, which is what the outlier detection is for.
 
 ### Balancing the properties automatically
 
@@ -568,9 +570,9 @@ The crystal of a salt has two parameters, `Gform_potassium_chloride` and `Hform_
 
 Two choices say what a fit minimizes: the `deviation` is how the difference between a measured and a calculated value is
 taken, and the `loss` how much it counts ([`HuberLoss`](@ref) or [`SquaredLoss`](@ref)). Any loss goes with any
-deviation. The default is `HuberLoss(1.0)` with the logarithm `ln(exp / calc)`, in percent. The logarithm weighs half and twice the
-value alike and is the same as the relative deviation when both are small, and above 1 % the loss grows linearly, so a few points
-that the model cannot reach do not take over the fit. A property that can change sign, such as an excess enthalpy or a virial
+deviation. The default is `HuberLoss(5.0)` with the logarithm `ln(exp / calc)`, in percent. The logarithm weighs half and twice the
+value alike and is the same as the relative deviation when both are small, and above 5 %, the uncertainty that many apparatus can have, the loss grows linearly, so a few points
+that the model cannot reach do not take over the fit. For data of reference a smaller one keeps the outliers further away: `loss = HuberLoss(1.0)`. A property that can change sign, such as an excess enthalpy or a virial
 coefficient, takes the relative deviation. A dictionary changes the deviation of the
 properties that it names, and a [`DeviationSpec`](@ref) alone is that of all of them:
 
@@ -596,7 +598,7 @@ at the value that the parameters of the model imply (those of the database of Cl
 
 ```julia
 data = fit_data(points(db; component = ["carbon dioxide", "methane"], match = :all), m)
-defaults = default_parameters(m)          # (parameters = (k12 = (0.0, -0.5, 0.5),), fixed = ())
+defaults = default_parameters(m)          # (parameters = (k12 = (0.0, -0.9, 0.9),), fixed = ())
 problem = FitProblem(data, m, defaults.parameters)
 using OptimizationNLopt
 result = fit_parameters(problem; optimizer = NLopt.LN_BOBYQA())
@@ -766,8 +768,10 @@ The parameters of the pure components are those of the model: fit each pure subs
 A fit of pairs of a model that carries dual numbers (PC-SAFT, SAFT-VR Mie, the cubics and their
 activity models, CPA, the reducing functions and the departure factors of a multifluid model) has
 derivatives: the bubble and dew points of Clapeyron give them by the implicit function theorem,
-and the default chain uses Gauss-Newton by automatic differentiation, and Newton and Chebyshev
-when a solver without derivatives does not confirm its result.
+and the default chain uses Gauss-Newton by automatic differentiation, whose steps follow the curvature of
+the residuals ([`LevenbergMarquardtStage`](@ref)), and a tensor method, whose steps of higher order come
+from the Jacobians of the last iterations ([`TensorGaussNewtonStage`](@ref)), when a solver without derivatives does not
+confirm its result.
 Clapeyron 0.6.31 fixes the parameters of the cubics, of the activity models and of CPA to
 `Float64`; the extension swaps those parts, in a model of dual numbers, for twins with the same
 equations and parametric fields (and the mixing rule and departure of a multifluid model for

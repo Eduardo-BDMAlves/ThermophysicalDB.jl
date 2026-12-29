@@ -404,6 +404,7 @@ fit_model
 FitLog
 ChainStage
 LevenbergMarquardtStage
+TensorGaussNewtonStage
 NewtonStage
 ChebyshevStage
 SolverStage

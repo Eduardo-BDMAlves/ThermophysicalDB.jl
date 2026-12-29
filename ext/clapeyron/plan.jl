@@ -127,7 +127,7 @@ function plan_model(
             merge(m.options, (; known...)),
         )
     end
-    return check_fittable(with_unifac(m, groups, source))
+    return check_fittable(with_others(with_unifac(m, groups, source)))
 end
 
 # The solid of a mixture (`solid = SolidHfus`), built by Clapeyron for the components that have parameters of it, as
@@ -265,7 +265,7 @@ function model_fit(
     source,
     eos,
     components;
-    stages::Symbol = is_electrolyte(eos) ? :auto : :together,
+    stages::Union{Nothing,Symbol} = nothing,
     pure_options = (;),
     joint::Union{Nothing,Bool} = nothing,
     kwargs...,
@@ -274,13 +274,37 @@ function model_fit(
     if kind !== :none
         # the joint fit of the pairs of a multifluid model is on unless the user turns it off
         kind === :multifluid && joint !== nothing && (kwargs = (; kwargs..., joint))
-        return equation_fit(kind, source, eos, components; stages, pure_options, kwargs...)
+        chosen = something(stages, :pairs)
+        return equation_fit(
+            kind,
+            source,
+            eos,
+            components;
+            stages = chosen,
+            pure_options,
+            kwargs...,
+        )
     end
-    joint = joint === true
-    is_electrolyte(eos) &&
-        return electrolyte_fit(source, eos, components, nothing; stages, joint, kwargs...)
+    is_electrolyte(eos) && return electrolyte_fit(
+        source,
+        eos,
+        components,
+        nothing;
+        stages = something(stages, :auto),
+        joint = joint === true,
+        kwargs...,
+    )
+    joint === nothing || throw(
+        ArgumentError(
+            "`joint` is for salts and multifluid models; for a mixture give `stages = :recombine` (a last fit of everything) or `stages = :joint` (everything at once)",
+        ),
+    )
+    check_stages(stages, components)
+    stages = something(stages, default_stages(eos, components))
     submodels, rest, pure = split_submodels(kwargs)
-    if stages === :pures_then_pairs
+    stages === :joint &&
+        return joint_fit(source, eos, components, submodels, rest, pure, pure_options)
+    if stages in (:pures_then_pairs, :recombine)
         return staged_fit(
             source,
             eos,
@@ -289,16 +313,13 @@ function model_fit(
             rest,
             pure,
             pure_options,
-            joint,
+            stages === :recombine,
         )
     end
-    stages === :together || throw(
+    isempty(pure_options) || throw(
         ArgumentError(
-            "`stages` is `:together` (one fit) or `:pures_then_pairs` (each pure fluid, then the mixture), got $(repr(stages))",
+            "`pure_options` goes with `stages` that fit the pure fluids: `:pures_then_pairs`, `:recombine` or `:joint`",
         ),
-    )
-    (joint || !isempty(pure_options)) && throw(
-        ArgumentError("`joint` and `pure_options` go with `stages = :pures_then_pairs`"),
     )
     keys_ = get(rest, :component_keys, nothing)
     ThermophysicalDB.log_step("building the model")
@@ -309,9 +330,54 @@ function model_fit(
 end
 
 # ---- a mixture in stages ----------------------------------------------------------------------
+# What a fit of a mixture changes, and in which order (`stages`).
+const MIXTURE_STAGES = (:pures_then_pairs, :recombine, :pairs, :joint)
+
+function check_stages(stages, components)
+    stages === nothing && return nothing
+    stages in MIXTURE_STAGES || throw(
+        ArgumentError(
+            "`stages` is :pures_then_pairs (each pure fluid, then the pairs), :recombine (the same, then everything together), :pairs (only the pairs) or :joint (everything at once), got $(repr(stages))",
+        ),
+    )
+    length(components) > 1 ||
+        throw(ArgumentError("`stages = $(repr(stages))` is for a mixture"))
+    return nothing
+end
+
+# Without `stages`, the pure fluids of a mixture come first. An activity model, a second virial coefficient taken from
+# another equation and a `CompositeModel` (of correlations, or of a fluid and a solid) have no parameters of the
+# equation in their pure fluids, and only their pairs are fitted.
+default_stages(eos, components) =
+    length(components) > 1 && fits_pures(eos) ? :pures_then_pairs : :pairs
+fits_pures(eos) = !(
+    eos isa Type &&
+    eos <: Union{Clapeyron.ActivityModel,Clapeyron.EoSVirial2,Clapeyron.CompositeModel}
+)
+
+# The points of the mixture and of each of its pure fluids, for a fit that changes the parameters of both: the
+# plan of a mixture takes from a database only the points of exactly its components. A selection of the user
+# keeps the points that it has.
+whole_source(source, components, component_keys) = source
+function whole_source(db::ThermophysicalDB.Database, components, component_keys)
+    names = collect(String, something(component_keys, components))
+    found = []
+    for component in (names, ([name] for name in names)...)
+        try
+            push!(found, ThermophysicalDB.points(db; component, exact = true, match = :all))
+        catch err
+            err isa ArgumentError || rethrow()      # a compound that the database does not have
+        end
+    end
+    return isempty(found) ? db : reduce(union, found)
+end
+
+# A pure fluid without points keeps the parameters of Clapeyron.
+has_no_points(err) = err isa ArgumentError && startswith(err.msg, "there are no points")
+
 # Each pure fluid without a fit in `pures` is fitted alone (with its own points, the submodels of
 # the mixture, the keywords of the solver and those of `pure_options`), then the mixture with
-# those fits (`pures`), and with `joint` once more with the free parameters of every stage
+# those fits (`pures`), and with `:recombine` once more with the free parameters of every stage
 # together, from where the stages ended.
 const STAGE_KEYWORDS = (ThermophysicalDB.FIT_KEYWORDS..., :log)
 
@@ -323,44 +389,115 @@ function options_of(options, name)
     return (;)
 end
 
+# The key of the component `k` in the data, for the fit of that pure fluid.
+key_of(::Nothing, k) = (;)
+key_of(component_keys, k) = (; component_keys = [component_keys[k]])
+
 # The part of `groups` that is of one component.
 groups_of(groups::Symbol, name) = groups
 groups_of(groups, name) = Tuple(g for g in groups if String(first(g)) == name)
 
-function staged_fit(source, eos, components, submodels, rest, pure, pure_options, joint)
-    length(components) > 1 ||
-        throw(ArgumentError("`stages = :pures_then_pairs` is for a mixture"))
+# The fits or models of pure fluids that the user gave, by the name of the component.
+function given_pures(pure)
     given = Dict{String,Any}()
     for r in get(pure, :pures, ())
         given[only(Clapeyron.component_list(pure_model(r)))] = r
     end
+    return given
+end
+
+# Every parameter in one fit from the values of Clapeyron: those that the fit of each pure fluid would change (but
+# of the ones in `pures`, which keep theirs), and those of the pairs.
+function joint_fit(source, eos, components, submodels, rest, pure, pure_options)
+    given = given_pures(pure)
+    options = (; (k => v for (k, v) in pairs(rest) if !(k in STAGE_KEYWORDS))...)
+    free = Pair{Symbol,Any}[]
+    add!(plan, suffix) = append!(
+        free,
+        Symbol(name, suffix) => spec for
+        (name, spec) in pairs(plan.parameters) if !(name in plan.fixed)
+    )
+    add!(
+        ThermophysicalDB.fit_plan(
+            source,
+            eos,
+            components;
+            submodels...,
+            pure...,
+            options...,
+        ),
+        "",
+    )
+    keys_ = get(rest, :component_keys, nothing)
+    for (k, name) in enumerate(components)
+        haskey(given, name) && continue
+        plan = try
+            ThermophysicalDB.fit_plan(
+                source,
+                eos,
+                [String(name)];
+                Base.structdiff(submodels, NamedTuple{SOLID_KEYWORDS})...,
+                key_of(keys_, k)...,
+                groups = groups_of(get(pure, :groups, :auto), name),
+                options_of(pure_options, name)...,
+            )
+        catch err
+            has_no_points(err) || rethrow()
+            continue
+        end
+        add!(plan, "_$k")
+    end
+    return ThermophysicalDB.fit_model(
+        whole_source(source, components, keys_),
+        eos,
+        components;
+        stages = :pairs,
+        submodels...,
+        pure...,
+        (; (k => v for (k, v) in pairs(rest) if k !== :free)...)...,
+        free = (; free...),
+    )
+end
+
+function staged_fit(source, eos, components, submodels, rest, pure, pure_options, joint)
+    given = given_pures(pure)
     solver = (; (k => v for (k, v) in pairs(rest) if k in STAGE_KEYWORDS)...)
     names = collect(String, components)
     missing_ones = filter(name -> !haskey(given, name), names)
     parts = length(missing_ones) + 1 + joint
-    pures = map(names) do name
+    keys_ = get(rest, :component_keys, nothing)
+    pures = map(enumerate(names)) do (k, name)
         haskey(given, name) && return given[name]
         ThermophysicalDB.log_part(findfirst(==(name), missing_ones), parts, name)
-        return ThermophysicalDB.fit_model(
-            source,
-            eos,
-            [name];
-            Base.structdiff(submodels, NamedTuple{SOLID_KEYWORDS})...,
-            solver...,
-            groups = groups_of(get(pure, :groups, :auto), name),
-            options_of(pure_options, name)...,
-        )
+        try
+            return ThermophysicalDB.fit_model(
+                source,
+                eos,
+                [name];
+                Base.structdiff(submodels, NamedTuple{SOLID_KEYWORDS})...,
+                solver...,
+                key_of(keys_, k)...,
+                groups = groups_of(get(pure, :groups, :auto), name),
+                options_of(pure_options, name)...,
+            )
+        catch err
+            has_no_points(err) || rethrow()
+            @warn "there are no points of pure $name to fit, so it keeps the parameters of Clapeyron"
+            return nothing
+        end
     end
+    fitted = Tuple(r for r in pures if r !== nothing)
     sites = (; (k => v for (k, v) in pairs(pure) if k !== :pures)...)
     ThermophysicalDB.log_part(length(missing_ones) + 1, parts, join(names, " + "))
     mixture = ThermophysicalDB.fit_model(
         source,
         eos,
         components;
+        stages = :pairs,
         submodels...,
         sites...,
         rest...,
-        pures = Tuple(pures),
+        pures = fitted,
     )
     together = nothing
     if joint
@@ -368,13 +505,14 @@ function staged_fit(source, eos, components, submodels, rest, pure, pure_options
         mixture_options = (; (k => v for (k, v) in pairs(rest) if k !== :free)...)
         ThermophysicalDB.log_part(parts, parts, "the pure fluids and the pairs together")
         together = ThermophysicalDB.fit_model(
-            source,
+            whole_source(source, components, keys_),
             eos,
             components;
+            stages = :pairs,
             submodels...,
             sites...,
             mixture_options...,
-            pures = Tuple(pures),
+            pures = fitted,
             free,
         )
     end
@@ -409,6 +547,8 @@ end
 const PURE_KEYWORDS = (:pures, :sites, :groups)
 # the name of the files of the fitted pure fluids, by which the catalogue tells their origin
 const PURE_FILES = "fittedpure"
+# the name of the files of the pure fluids that were not fitted (see `complete_pures`)
+const KEPT_FILES = "keptpure"
 
 pure_model(r::ThermophysicalDB.FitResult) = pure_model(r.model)
 pure_model(m::ClapeyronModel) = m.model
@@ -438,11 +578,11 @@ function part_keywords(model)
     return keywords
 end
 
-# The name of the part of a file written by `export_model(model, PURE_FILES)`: Clapeyron names it
+# The name of the part of a file written by `export_model(model, prefix)`: Clapeyron names it
 # by the `summary` of the part, which carries the module (`Clapeyron.CPA`) where Clapeyron is not
 # imported.
-function file_part(file)
-    part = chop(last(split(basename(file), PURE_FILES * "_"; limit = 2)); tail = 4)
+function file_part(file, prefix)
+    part = chop(last(split(basename(file), prefix * "_"; limit = 2)); tail = 4)
     return Symbol(last(split(part, '.')))
 end
 
@@ -490,6 +630,57 @@ function add_locations(chosen, files::Dict{Symbol,Vector{String}})
     return (; out...)
 end
 
+# The files of a pure model, by the keyword of the constructor that reads them.
+function write_pure!(files, model, prefix, location)
+    Clapeyron.export_model(model, prefix; location)
+    keywords = part_keywords(model)
+    for file in readdir(location; join = true)
+        has_rows(file) || continue
+        keyword = get(keywords, file_part(file, prefix), :userlocations)
+        keyword === :ideal_userlocations && drop_calculated!(file)
+        push!(get!(files, keyword, String[]), file)
+    end
+    return files
+end
+
+# A fitted fluid without association has no numbers of sites in its files. When the files of the equation do not
+# have the fluid either (carbon dioxide in the CPA), Clapeyron stops the mixture because it does not know them:
+# they are zero. The names of the sites are those of the files of the equation (`n_H`, `n_e`).
+function write_no_sites!(files, eos, model, location)
+    hasproperty(model, :sites) && all(iszero, only(model.sites.n_sites)) || return files
+    columns = site_columns(eos)
+    isempty(columns) && return files
+    table = (;
+        species = Clapeyron.component_list(model),
+        (column => [0] for column in columns)...,
+    )
+    file = Clapeyron.ParamTable(:like, table; name = "nosites", location)
+    push!(get!(files, :userlocations, String[]), file)
+    return files
+end
+
+# The columns of the numbers of sites in the files of Clapeyron for an equation. The third line has the header.
+function site_columns(eos)
+    columns = Symbol[]
+    for file in Clapeyron.flattenfilepaths(Clapeyron.default_locations(eos), String[])
+        header = split(Clapeyron.getline(file, 3), ',')
+        union!(columns, Symbol.(filter(startswith("n_"), strip.(header))))
+    end
+    return columns
+end
+
+# The files of a pure cubic have `a` and `b`, which the constructor calculates from the critical point when no
+# component has them and needs for all when one has them. So the components without a fit write theirs too, with
+# the values that they have without the files.
+function complete_pures(eos, others, chosen, files, dir)
+    complete = Dict(k => copy(v) for (k, v) in files)
+    for (k, name) in enumerate(others)
+        location = mkpath(joinpath(dir, "kept$k"))
+        write_pure!(complete, eos([name]; chosen...), KEPT_FILES, location)
+    end
+    return complete
+end
+
 function with_pures(eos, components, chosen, pures, sites, check_ideal)
     dir = mktempdir()
     files = Dict{Symbol,Vector{String}}()
@@ -508,14 +699,8 @@ function with_pures(eos, components, chosen, pures, sites, check_ideal)
         haskey(fitted, name) && throw(ArgumentError("$(name) is twice in `pures`"))
         fitted[name] = model
         location = mkpath(joinpath(dir, "pure$(length(fitted))"))
-        Clapeyron.export_model(model, PURE_FILES; location)
-        keywords = part_keywords(model)
-        for file in readdir(location; join = true)
-            has_rows(file) || continue
-            keyword = get(keywords, file_part(file), :userlocations)
-            keyword === :ideal_userlocations && drop_calculated!(file)
-            push!(get!(files, keyword, String[]), file)
-        end
+        write_pure!(files, model, PURE_FILES, location)
+        any(s -> first(s) == name, sites) || write_no_sites!(files, eos, model, location)
     end
     if !isempty(sites)
         table = site_table(components, sites)
@@ -524,8 +709,16 @@ function with_pures(eos, components, chosen, pures, sites, check_ideal)
             Clapeyron.ParamTable(:like, table; name = "sites", location = dir),
         )
     end
-    chosen = add_locations(chosen, files)
-    mixture = eos(collect(String, components); chosen...)
+    given = chosen
+    chosen = add_locations(given, files)
+    mixture = try
+        eos(collect(String, components); chosen...)
+    catch err
+        others = setdiff(collect(String, components), keys(fitted))
+        err isa MissingException && !isempty(fitted) && !isempty(others) || rethrow()
+        chosen = add_locations(given, complete_pures(eos, others, given, files, dir))
+        eos(collect(String, components); chosen...)
+    end
     for (name, model) in fitted
         check_same_parts(model, mixture, name, check_ideal)
     end

@@ -199,6 +199,8 @@ struct FitData
     screening::Vector{OutlierResult}
     group_weights::Dict{String,Float64}
     critical_region::Union{Nothing,CriticalRegion}
+    # the points in a phase that the model does not have, one text for each property and phase
+    left_out::Vector{String}
 end
 
 # Data without a screening of outliers or a region near the critical point.
@@ -220,6 +222,7 @@ FitData(
     screening,
     Dict{String,Float64}(),
     nothing,
+    String[],
 )
 
 # A copy with some fields changed.
@@ -443,8 +446,8 @@ between the two measured phases ([`tie_line_property`](@ref)).
 # Outliers and weights of the points
 
 A fit takes the points as they are, and a measurement that is far from all the others (a wrong
-unit, a typing error, a sample that was not the compound) pulls it a lot: a deviation of 30 %
-counts thirty times a deviation of 1 % even with [`HuberLoss`](@ref). Two keywords act on the points:
+unit, a typing error, a sample that was not the compound) pulls it: a deviation of 30 % pulls five
+times as hard as one of 1 % with the default [`HuberLoss`](@ref), and thirty times with least squares. Two keywords act on the points:
 
   - `outliers = nothing` (default: every point is used). With `outliers = true`, or a `NamedTuple`
     of the keywords of [`find_outliers`](@ref) (`outliers = (known_limits = Dict("Mass density" =>
@@ -636,6 +639,7 @@ function fit_data(
     end
     entries = Tuple{String,String,Tuple{Vararg{Symbol}},Vector{Int}}[]
     skipped = 0
+    left_out = String[]
     needs_uncertainty = weighted && missing_uncertainty === :drop
     for name in names
         in_property = findall(==(name), property_column)
@@ -673,6 +677,14 @@ function fit_data(
             skipped += length(in_target) - length(usable)
             for phase in unique(phase_column[usable])
                 rows = filter(i -> phase_column[i] == phase, usable)
+                if !calculates_in_phase(model, target, phase)
+                    skipped += length(rows)
+                    push!(
+                        left_out,
+                        "$(length(rows)) points of $target, $phase (the model does not have this phase)",
+                    )
+                    continue
+                end
                 units = unique(unit_column[rows])
                 length(units) == 1 || throw(
                     ArgumentError(
@@ -683,7 +695,12 @@ function fit_data(
             end
         end
     end
-    isempty(entries) && throw(ArgumentError("there are no points to fit"))
+    isempty(entries) && throw(
+        ArgumentError(
+            "there are no points to fit" *
+            (isempty(left_out) ? "" : "; left out: " * join(left_out, ", ")),
+        ),
+    )
     join_entries!(entries, SOLUBILITY)
     join_entries!(entries, SATURATION)
     # the mole and the mass fractions of one property of the model are one group
@@ -806,6 +823,7 @@ function fit_data(
         screening,
         multipliers,
         region,
+        left_out,
     )
 end
 
@@ -1529,16 +1547,18 @@ are Gaussian and the same for every point.
 struct SquaredLoss <: AbstractLoss end
 
 """
-    HuberLoss(delta = 1.0)
+    HuberLoss(delta = 5.0)
 
 The loss that is `r^2 / 2` for `abs(r) <= delta` and grows linearly after that, so that a point
 that is far from the others (a measurement that is a literature outlier, or a point that the
 model cannot reach) pulls the fit less than in least squares. `delta` is in the unit of the
-deviation (percent by default). The default of a fit.
+deviation (percent by default). The default of a fit: 5 % is within the uncertainty that many apparatus
+have, so a deviation up to it is expected and counts as in least squares. Give a smaller one for data of
+reference (`HuberLoss(1.0)`).
 """
 struct HuberLoss <: AbstractLoss
     delta::Float64
-    function HuberLoss(delta::Real = 1.0)
+    function HuberLoss(delta::Real = 5.0)
         delta > 0 || throw(ArgumentError("delta must be positive, got $delta"))
         return new(Float64(delta))
     end

@@ -52,7 +52,7 @@ end
     @test occursin(" [kg/m3]", summary) &&
           occursin(r"max +unit +without a value\n.+ \[%\] +0\n", summary)
     @test occursin("balance of the groups: none, the data have one group", summary)
-    @test occursin("loss: HuberLoss(1.0) of ln(exp / calc) in %", summary)
+    @test occursin("loss: HuberLoss(5.0) of ln(exp / calc) in %", summary)
     start = group_report(result.problem, [60.0, -0.3, 0.2])
     @test occursin(
         ThermophysicalDB.brief(only(start).mean_abs),
@@ -458,4 +458,53 @@ end
     # a mixture keeps the points of its pure substances
     @test ThermophysicalDB.selection_points(everything, ["propane", "butane"]) ===
           everything
+end
+
+@testitem "fit_plan: the points of a crystal stay out of the fit of a fluid" tags =
+    [:clapeyron] begin
+    using ThermophysicalDB, Clapeyron
+    const METHANOL = "OKKJLVBELUTLKV-UHFFFAOYSA-N"
+    db = ThermophysicalDB.Database(ThermophysicalDB.Member[])
+    add_database!(db, "lit"; kind = :literature, dir = mktempdir())
+    r = add_reference!(
+        db;
+        database = "lit",
+        doi = "10.1/x",
+        authors = ["C, C."],
+        year = 2001,
+        title = "x",
+    )
+    e = add_experiment!(r; components = [METHANOL])
+    cp = "Molar heat capacity at constant pressure"
+    for (phase, value, temperatures) in
+        (("Crystal", 60.0, (120.0, 130.0)), ("Liquid", 80.0, (290.0, 300.0, 310.0)))
+        for temperature in temperatures
+            add_measurement!(
+                e;
+                property = cp,
+                unit = "J/K/mol",
+                value,
+                temperature,
+                pressure = 100.0,
+                phase,
+            )
+        end
+    end
+    options = (; split = nothing, component_keys = [METHANOL])
+    note = "2 points of $cp, Crystal (the model does not have this phase)"
+    p = fit_plan(db, PCSAFT, ["methanol"]; options...)
+    @test [g.phase for g in p.data.groups] == ["Liquid"]
+    @test p.data.skipped == 2 && note in p.left_out
+    @test occursin("left out: $note", repr(MIME("text/plain"), p))
+    # a fit of the crystal alone says why it has no points
+    @test_throws "left out: 2 points" fit_plan(
+        db,
+        PCSAFT,
+        ["methanol"];
+        phase = "Crystal",
+        options...,
+    )
+    # a model made of a function takes the phases that the user gives it
+    f = FunctionModel(cp => (T -> 70.0, (:temperature,)))
+    @test length(fit_data(db, f; property = cp, split = nothing).groups) == 2
 end

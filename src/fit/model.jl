@@ -135,6 +135,10 @@ takes_composition(::AbstractModel, x) = true
 # the point out of a fit (a liquid, for an equation of the gas).
 describes_phase(::AbstractModel, phase) = true
 
+# Whether `model` calculates `property` (one of its own) in a phase: `false` leaves the points out of a fit, such as the
+# heat capacity of a crystal, for an equation of the fluid.
+calculates_in_phase(::AbstractModel, property, phase) = true
+
 # The highest pressure (Pa) that `model` describes, as a function of the phase, the temperature and the mole fractions
 # (empty for a pure fluid), or `nothing` without a limit. The points above it stay out of a fit, unless the user chose the pressures.
 pressure_limit(::AbstractModel) = nothing

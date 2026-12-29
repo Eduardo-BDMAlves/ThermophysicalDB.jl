@@ -36,7 +36,7 @@ function interpolation_point(g::GuardedLoss, z::Vector{Float64})
     θ = z .* g.scale
     g.evaluations += 1
     r = try
-        target_residuals(g.problem, θ, g.subset)
+        evaluation!(g.memo, g.problem, θ, g.subset).residuals
     catch err
         is_numerical_error(err) || rethrow()
         nothing
@@ -88,8 +88,7 @@ end
 
 function stage_solve!(::InterpolatedGaussNewtonStage, s, lower, upper, step, maxiters)
     g = s.loss
-    target_residuals(g.problem, g.θ, g.subset) === nothing &&
-        return "the problem has no residuals"
+    g.problem isa FitProblem || return "the problem has no residuals"
     n = length(g.θ)
     z0 = clamp.(g.θ ./ g.scale, lower, upper)
     widths = upper .- lower

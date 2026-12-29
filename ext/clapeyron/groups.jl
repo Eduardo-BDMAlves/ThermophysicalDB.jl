@@ -290,6 +290,38 @@ end
 
 iszero_pair(x) = !isfinite(x) || abs(x) < 1.0e-10
 
+# The mixture with a start for the parameters that a fit does not change by itself (the non-randomness of
+# NRTL) in the pairs that have none, also those that UNIFAC does not have (carbon dioxide). Clapeyron gives them
+# zero, and then NRTL is gᴱ/RT = x₁x₂(τ₁₂ + τ₂₁): a fit of its four parameters only sees two sums. A zero that the user
+# gave is not missing, and stays.
+function with_others(m::ClapeyronModel)
+    n = length(m.components)
+    n > 1 && !is_multifluid(m.model) || return m
+    activity = activity_of(m.model)
+    p = activity === nothing ? nothing : activity_parameters(activity)
+    p === nothing && return m
+    others = filter(k -> haskey(p.start, k), p.others)
+    isempty(others) && return m
+    model = m.model
+    origins = Dict{Symbol,Symbol}()
+    for i = 1:n, j = (i+1):n, s in pair_settings(model, activity, others, i, j)
+        missing_ = getpath(model, s.path).ismissingvalues[s.i, s.j]
+        missing_ && iszero_pair(pair_value(model, s)) || continue
+        model === m.model && (model = deepcopy(m.model))
+        set_pairs!(model, [s], 1:1, [p.start[s.alias]])
+        origins[s.name] = :package
+    end
+    isempty(origins) && return m
+    recombine_model!(model)
+    before = get(m.options, :pair_origins, Dict{Symbol,Symbol}())
+    return ClapeyronModel(
+        model,
+        m.constructor,
+        m.components,
+        merge(m.options, (; pair_origins = merge(before, origins))),
+    )
+end
+
 # The settings of the pair (i, j): one for each kind, in both orders for an activity model. Empty
 # when the equation does not use the kind (the `k` of some mixing rules).
 function pair_settings(model, activity, kinds, i::Int, j::Int)
@@ -399,7 +431,7 @@ function pair_start(
         lower, upper = [-UNIFAC_K], [UNIFAC_K]
     else
         specs = [activity_spec(binary, known, s.alias, pair_value(binary, s)) for s in mine]
-        scale = [known.width[s.alias] / 10 for s in mine]
+        scale = [known.width[s.alias] / 20 for s in mine]
         x, lower, upper = first.(specs), getindex.(specs, 2), getindex.(specs, 3)
         for kind in known.others
             haskey(known.start, kind) && start_others!(binary, known, kind)

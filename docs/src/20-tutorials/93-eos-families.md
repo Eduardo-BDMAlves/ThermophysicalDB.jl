@@ -108,7 +108,7 @@ The same `data` goes to every family: the points of each subset, the uncertainty
 
 ## The parameters of each family
 
-[`default_parameters`](@ref) gives the parameters to fit, with bounds around the literature values (half to one and a half of them; the diameter, a quarter on each side), and says which ones stay fixed:
+[`default_parameters`](@ref) gives the parameters to fit, with bounds around the literature values (from a quarter of them to four times; the diameter, whose cube is a volume, from 0.63 to 1.6 times), and says which ones stay fixed:
 
 ```julia
 using Clapeyron, Optimization, OptimizationOptimJL, OptimizationNLopt, ForwardDiff

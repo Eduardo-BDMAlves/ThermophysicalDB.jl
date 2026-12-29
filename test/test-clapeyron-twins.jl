@@ -10,6 +10,7 @@
         PR(["ethanol", "water"]; mixing = MHV1Rule, activity = NRTL),
         PR(["ethanol", "water"]; mixing = HVRule, activity = Wilson),
         CPA(["methanol", "water"]),
+        CPA(["ethanol", "water"]; mixing = HVRule, activity = NRTL),
         softSAFT(["methane", "ethane"]),
     )
     for m in models

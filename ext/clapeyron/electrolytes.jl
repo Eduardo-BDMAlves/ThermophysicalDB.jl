@@ -1148,18 +1148,18 @@ function ion_value(m::ElectrolyteModel, p::IonParameter)
 end
 
 # (initial, lower, upper). An energy is free from zero, which is no dispersion between the two.
-# J/mol, on each side of the start of a crystal: a factor of about 400 in the solubility product at 298 K, and the
+# J/mol, on each side of the start of a crystal: a factor of about 1.8e5 in the solubility product at 298 K, and the
 # enthalpy, which moves more, since it follows the other parameters.
-const GIBBS_SPAN = 1.5e4
-const ENTHALPY_SPAN = 5.0e4
-const ENERGY_SCALE = 500.0        # K, the least upper bound of an energy
+const GIBBS_SPAN = 3.0e4
+const ENTHALPY_SPAN = 1.0e5
+const ENERGY_SCALE = 1000.0       # K, the least upper bound of an energy
 function ion_spec(m::ElectrolyteModel, p::IonParameter)
     x = ion_value(m, p)
     p.kind === :Gform && return (x, x - GIBBS_SPAN, x + GIBBS_SPAN)
     p.kind === :Hform && return (x, x - ENTHALPY_SPAN, x + ENTHALPY_SPAN)
-    p.kind === :k && return (x, x - 1, x + 1)
-    p.kind === :sigma && return around(x, 0.25)
-    return (x, 0.0, max(4x, ENERGY_SCALE))
+    p.kind === :k && return (x, x - 2, x + 2)
+    p.kind === :sigma && return around(x, diameter_spread(SPREAD))
+    return (x, 0.0, max(8x, ENERGY_SCALE))
 end
 
 # The value set in the parameters of the neutral model. The diameters of the pairs are the mean of those

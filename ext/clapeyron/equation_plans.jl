@@ -260,10 +260,9 @@ function helmholtz_data(source, model, key, property, options, filters)
         filters...,
     )
     fit_ideal = options.ideal.mode === :fit
-    left_out = String[]
+    left_out = copy(data.left_out)
     function reason(g)
         helmholtz_row_spec(g.property) === nothing && return "no rows for it"
-        ThermophysicalDB.is_solid_phase(g.phase) && return "a solid"
         !fit_ideal &&
             ThermophysicalDB.is_ideal_group(g) &&
             return "`ideal = :fit` fits the ideal gas"
@@ -636,14 +635,14 @@ function equation_fit(
     source,
     eos,
     components;
-    stages::Symbol = :together,
+    stages::Symbol = :pairs,
     pure_options = (;),
     log = :normal,
     kwargs...,
 )
-    stages in (:together, :pures_then_pairs) || throw(
+    stages in (:pairs, :pures_then_pairs) || throw(
         ArgumentError(
-            "`stages` is `:together` or `:pures_then_pairs`, got $(repr(stages))",
+            "`stages` of a multifluid model is `:pairs` or `:pures_then_pairs`, got $(repr(stages)): the equation of each pure fluid has a solver of its own, which cannot fit the pairs",
         ),
     )
     if stages === :pures_then_pairs

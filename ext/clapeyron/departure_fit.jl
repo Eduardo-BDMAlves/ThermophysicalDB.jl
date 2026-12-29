@@ -159,14 +159,16 @@ function saturation_methods(variable::Symbol, known::Symbol, guess::Real)
             known === :liquid ? Clapeyron.ChemPotBubblePressure :
             Clapeyron.ChemPotDewPressure
         fallback =
-            known === :liquid ? Clapeyron.FugBubblePressure() : Clapeyron.FugDewPressure()
+            known === :liquid ? Clapeyron.FugBubblePressure(; max_iters = FIT_ITERATIONS) :
+            Clapeyron.FugDewPressure(; max_iters = FIT_ITERATIONS)
         return (ok ? started(; p0 = Float64(guess)) : nothing, :default, fallback)
     end
     started =
         known === :liquid ? Clapeyron.ChemPotBubbleTemperature :
         Clapeyron.ChemPotDewTemperature
     fallback =
-        known === :liquid ? Clapeyron.FugBubbleTemperature() : Clapeyron.FugDewTemperature()
+        known === :liquid ? Clapeyron.FugBubbleTemperature(; max_iters = FIT_ITERATIONS) :
+        Clapeyron.FugDewTemperature(; max_iters = FIT_ITERATIONS)
     return (ok ? started(; T0 = Float64(guess)) : nothing, :default, fallback)
 end
 

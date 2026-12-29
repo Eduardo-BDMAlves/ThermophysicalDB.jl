@@ -96,7 +96,21 @@ mutable struct Recorder
     # The rules that stop the fit, and what they have seen. A solver inside a box (`Fminbox` of
     # Optim) runs `maxiters` iterations in each of its outer rounds, so the limit is there as well.
     monitor::FitMonitor
+    # the last evaluations of the problem, which the solvers of the package share with the history
+    memo::FitMemo
 end
+
+Recorder(problem, history, scale, level, has_validation, user, segment, monitor) = Recorder(
+    problem,
+    history,
+    scale,
+    level,
+    has_validation,
+    user,
+    segment,
+    monitor,
+    FitMemo(),
+)
 
 # One iteration of the solver: record it and say whether to stop (the early stop by validation
 # or the stagnation). `state` has the point `u`, the gradient `grad` and, for the solvers of
@@ -124,7 +138,7 @@ function record!(r::Recorder, state, loss)
         )
         problem = r.problem
         if r.level === :full && problem !== nothing
-            push!(h.group_losses, group_loss_vector(problem, θ, :train))
+            push!(h.group_losses, copy(evaluation!(r.memo, problem, θ).group_losses))
             validation =
                 r.has_validation ? objective(problem, θ; subset = :validation) : NaN
             push!(h.validation, validation)

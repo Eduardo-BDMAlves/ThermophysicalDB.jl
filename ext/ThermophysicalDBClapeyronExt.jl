@@ -482,17 +482,34 @@ ThermophysicalDB.plan_problem(
 ) = FitProblem(data, model, specs; options...)
 
 # ---- the parameters of each family --------------------------------------------------------
-# (initial, lower, upper) around a value, `spread` being the relative width of the bounds.
-around(x, spread; lower = nothing, upper = nothing) = (
-    Float64(x),
-    lower === nothing ? Float64(x) * (1 - spread) : Float64(lower),
-    upper === nothing ? Float64(x) * (1 + spread) : Float64(upper),
-)
+# The default width of the bounds: from a quarter of the value to four times it. A narrower one stopped fits at a bound
+# often, with the parameters of the library as the center.
+const SPREAD = 3.0
+# those of the critical temperature and pressure, which are measured, and of the diameter of a segment, whose cube is
+# the volume that `SPREAD` is for
+const TC_SPREAD = 0.2
+const PC_SPREAD = 0.6
+diameter_spread(spread) = cbrt(1 + spread) - 1
+
+# (initial, lower, upper) around a value that keeps its sign: between the value divided and multiplied by
+# `1 + spread`.
+function around(x, spread; lower = nothing, upper = nothing)
+    near, far = minmax(Float64(x) / (1 + spread), Float64(x) * (1 + spread))
+    return (
+        Float64(x),
+        lower === nothing ? near : Float64(lower),
+        upper === nothing ? far : Float64(upper),
+    )
+end
 
 # The names of the number, the size and the energy of the segments: the equations call them `sigma` and
 # `epsilon`, except LJSAFT (`b`, `T_tilde`) and that of Sanchez and Lacombe (`vol`, `epsilon`). `b` and
 # `vol` are volumes in m3/mol.
 const SEGMENT_PARAMETERS = (:segment, :sigma, :vol, :b, :epsilon, :T_tilde)
+
+# The parameters of a component that are sizes and energies, which keep their sign.
+const SIZE_PARAMETERS =
+    (SEGMENT_PARAMETERS..., :a, :c1, :Vc, :lambda_a, :epsilon_assoc, :theta_c)
 
 has_association(params) =
     hasproperty(params, :epsilon_assoc) &&
@@ -519,7 +536,7 @@ function ThermophysicalDB.default_parameters(
     m::ClapeyronModel;
     critical = nothing,
     free_critical::Bool = false,
-    spread::Real = 0.5,
+    spread::Real = SPREAD,
     free = (),
     pairs = nothing,
 )
@@ -542,8 +559,10 @@ function ThermophysicalDB.default_parameters(
             name === :segment && !own_acts(model, own) && continue
             push!(
                 parameters,
-                name =>
-                    around(own_value(model, own), name === :sigma ? spread / 2 : spread),
+                name => around(
+                    own_value(model, own),
+                    name === :sigma ? diameter_spread(spread) : spread,
+                ),
             )
         end
         if hasproperty(params, :lambda_r)
@@ -568,7 +587,7 @@ function ThermophysicalDB.default_parameters(
         tc =
             critical !== nothing && critical.temperature !== nothing ?
             critical.temperature.value : params.Tc[1]
-        push!(parameters, :Tc => around(tc, 0.1))
+        push!(parameters, :Tc => around(tc, TC_SPREAD))
         free_critical || :Tc in free || push!(fixed, :Tc)
         append_parts!(parameters, model, spread)
     else
@@ -578,8 +597,8 @@ function ThermophysicalDB.default_parameters(
         pc =
             critical !== nothing && critical.pressure !== nothing ?
             critical.pressure.value : params.Pc[1]
-        push!(parameters, :Tc => around(tc, 0.1))
-        push!(parameters, :Pc => around(pc, 0.3))
+        push!(parameters, :Tc => around(tc, TC_SPREAD))
+        push!(parameters, :Pc => around(pc, PC_SPREAD))
         for n in (:Tc, :Pc)
             free_critical || n in free || push!(fixed, n)
         end
@@ -595,11 +614,14 @@ function ThermophysicalDB.default_parameters(
             push!(
                 parameters,
                 :bondvol =>
-                    1.0e-4 < κ < 0.5 ? around(κ, spread; lower = 1.0e-4, upper = 0.5) :
+                    1.0e-4 < κ < 0.5 ? around(κ, spread; lower = 1.0e-6, upper = 1.0) :
                     around(κ, spread),
             )
         elseif hasproperty(params, :theta_c)
-            push!(parameters, :theta_c => around(params.theta_c.values[1], spread / 2))
+            push!(
+                parameters,
+                :theta_c => around(params.theta_c.values[1], spread; upper = 180.0),
+            )
         end
     end
     # an equation with no other parameter than the critical constants is fitted by them
@@ -618,7 +640,9 @@ function append_parts!(parameters, model, spread::Real)
     # the parameters of an alpha function with its own (Twu, Mathias-Copeman, ...), and the shift
     # of a translation that is not computed from others
     for prefix in (:alpha, :translation), (name, spec) in own_entries(model, prefix; spread)
-        iszero(first(spec)) || push!(parameters, name => spec)
+        # (the package gives `ConstantTranslation` a shift of zero as its start)
+        iszero(first(spec)) && name !== :translation_v_shift && continue
+        push!(parameters, name => spec)
     end
     return parameters
 end
@@ -904,6 +928,19 @@ const SUBLIMATION_PROPERTIES = Dict(
 # sublimation, so its points stay out.
 ThermophysicalDB.sublimation_property(m::ClapeyronModel, property::AbstractString) =
     has_sublimation(m.model) ? get(SUBLIMATION_PROPERTIES, property, "") : ""
+
+# A property of a state needs the phase of the point, and these equations have no crystal and no glass; those of
+# an equilibrium do not depend on it. The correlations choose their points themselves.
+function ThermophysicalDB.calculates_in_phase(
+    m::ClapeyronModel,
+    property::AbstractString,
+    phase::AbstractString,
+)
+    is_correlation(m) && return true
+    family = is_mixture(m) ? MIXTURE : FAMILY
+    return !property_spec(family, property).phased || clapeyron_phase(phase) !== nothing
+end
+
 molar_mass(model) = Clapeyron.molecular_weight(model)
 critical_temperature(model) = Clapeyron.crit_pure(model)[1]
 critical_pressure(model) = Clapeyron.crit_pure(model)[2]

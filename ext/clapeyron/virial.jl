@@ -143,8 +143,8 @@ end
 
 # The parameters of the components of a mixture of an equation with a `B` of its own: its cross terms follow
 # from them, with no parameter of the pairs.
-function virial_mixture_defaults(m::ClapeyronModel; spread::Real = 0.5)
-    widths = (Tc = 0.1, Pc = 0.3, acentricfactor = spread)
+function virial_mixture_defaults(m::ClapeyronModel; spread::Real = SPREAD)
+    widths = (Tc = TC_SPREAD, Pc = PC_SPREAD, acentricfactor = spread)
     entries = Pair{Symbol,Any}[]
     for i in eachindex(m.components), (name, width) in pairs(widths)
         x = getproperty(m.model.params, name).values[i]
@@ -159,8 +159,8 @@ virial_spec(name::Symbol, x::Real, width::Real) =
     (Float64(x), x - max(0.1, width * abs(x)), x + max(0.1, width * abs(x))) :
     around(x, width)
 
-function virial_defaults(m::ClapeyronModel; spread::Real = 0.5)
-    widths = (Tc = 0.1, Pc = 0.3, acentricfactor = spread)
+function virial_defaults(m::ClapeyronModel; spread::Real = SPREAD)
+    widths = (Tc = TC_SPREAD, Pc = PC_SPREAD, acentricfactor = spread)
     parameters = map(keys(widths), values(widths)) do name, width
         name => virial_spec(name, only(getproperty(m.model.params, name).values), width)
     end

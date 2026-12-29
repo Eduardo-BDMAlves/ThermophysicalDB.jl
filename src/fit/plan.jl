@@ -293,10 +293,12 @@ function fit_plan(
         critical_point === :auto ?
         fits_critical_point(model) ||
         names_critical_property(get(filters, :property, nothing)) : critical_point === true
-    left_out = String[]
+    left_out = copy(data.left_out)
     if !keep_critical
-        left_out =
-            unique(g.property for g in data.groups if g.property in CRITICAL_PROPERTIES)
+        append!(
+            left_out,
+            unique(g.property for g in data.groups if g.property in CRITICAL_PROPERTIES),
+        )
         data = without_groups(data, g -> g.property in CRITICAL_PROPERTIES)
     end
     ideal_specs = (;)
@@ -806,7 +808,7 @@ end
     fit_model(source, eos, components; mixing, activity, alpha, translation, idealmodel,
               log = :normal, kwargs...) -> FitResult
     fit_model(source, eos, components; stages = :pures_then_pairs, pure_options = (;),
-              joint = false, kwargs...) -> NamedTuple
+              kwargs...) -> NamedTuple
 
 Fit a model with everything chosen by the package: the plan of [`fit_plan`](@ref) (the keywords
 that it takes go to it), run by [`fit_parameters`](@ref) with the solver of the plan. `log` is
@@ -821,23 +823,35 @@ using ThermophysicalDB, Clapeyron
 db = database()
 result = fit_model(db, PR, ["ethanol", "water"]; mixing = MHV1Rule, activity = NRTL,
                    temperature = (280.0, 420.0))
-group_report(result)
+group_report(result.mixture)
+result.pures                                # the fits of ethanol and of water, made first
 ```
 
-A mixture can be fitted in stages: with `stages = :pures_then_pairs` each pure fluid is fitted
-alone first (with its own points and the submodels of the mixture), then the mixture takes those
-fits (`pures` of [`fit_plan`](@ref)) and fits its pairs. A pure fluid already in `pures` (a fit or
-a model) is not fitted again. `pure_options` are keywords of the fits of the pure fluids: one
+`stages` says what the fit of a mixture changes, and in which order:
+
+  - `:pures_then_pairs` (default): each pure fluid is fitted alone first (with its own points and the submodels of the
+    mixture), then the mixture takes those fits (`pures` of [`fit_plan`](@ref)) and fits its pairs. A pure fluid
+    without points keeps the parameters of Clapeyron.
+  - `:recombine`: the same, and then a last fit frees together the parameters that every stage fitted, from
+    where the stages ended, to the points of the mixture and of the pure fluids.
+  - `:pairs`: only the pairs, with the pure fluids of Clapeyron or of `pures`. It is the default of an activity model,
+    of a `CompositeModel` and of `EoSVirial2`, whose pure fluids have no parameters of the equation to fit, and of
+    the multifluid models, whose pure fluids have reference equations.
+  - `:joint`: the parameters of the pure fluids and of the pairs in one fit, from the values of Clapeyron. It is
+    not recommended: many parameters far from their values make up for one another, and the search is long and
+    can end in a poor minimum.
+
+A pure fluid already in `pures` (a fit or a model) is not fitted again. `pure_options` are keywords of the fits of the pure fluids: one
 `NamedTuple` for all, or `name => NamedTuple` for each (`"water" => (free = (:a, :b, :Vc),)`); the
 keywords of the solver (`log`, `maxiters`, `balance`, ...) go to every stage, the others only to
-the mixture. With `joint = true` a last fit frees together the parameters that every stage fitted,
-from where the stages ended. The result is `(; pures, mixture, joint)`: the fits of the pure fluids
-in the order of `components`, the fit of the mixture, and the joint fit (or `nothing`).
+the mixture. The result of `:pures_then_pairs` and `:recombine` is `(; pures, mixture, joint)`: the fits of
+the pure fluids in the order of `components` (`nothing` for one without points), the fit of the mixture, and the
+last fit of everything (`nothing` without it). The other two give one [`FitResult`](@ref).
 
 ```julia
-r = fit_model(db, CPA, ["methanol", "water"]; stages = :pures_then_pairs,
+r = fit_model(db, CPA, ["methanol", "water"]; stages = :recombine,
               pure_options = (free = (:a, :b, :c1, :epsilon_assoc, :bondvol),),
-              free = (:k12,), joint = true)
+              free = (:k12,))
 group_report(r.mixture)
 ```
 
@@ -924,6 +938,7 @@ const FIT_KEYWORDS = (
     :global_search,
     :grid,
     :search_penalty,
+    :global_time,
 )
 
 function fit_model(source, model; log = :normal, kwargs...)
