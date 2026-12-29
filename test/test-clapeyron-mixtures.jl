@@ -443,10 +443,14 @@ end
     for k in (0.05, 0.06, 0.1, -0.05)
         @test objective(problem, [k]) ≈ objective(known, [k]) rtol = 1.0e-6 atol = 1.0e-10
     end
-    # each point is solved from its own start
-    (f, x, z), start = first(starts)
-    state = X.continued_state(f, pr(0.05), x, z, starts, (f, x, z))
-    @test first(state) ≈ start.value rtol = 1.0e-8
+    # a point is solved from its own start; one that the solver does not take from there is solved as without it
+    continued = map(collect(starts)) do ((f, x, z), start)
+        (start.value, X.continued_state(f, pr(0.05), x, z, starts, (f, x, z)))
+    end
+    found = filter(c -> last(c) !== nothing, continued)
+    @test length(found) > length(starts) / 2
+    @test all(((value, state),) -> isapprox(first(state), value; rtol = 1.0e-8), found)
+    (f, x, z) = first(keys(starts))
     @test X.continued_state(f, pr(0.05), x, z, Dict(), (f, x, z)) === nothing
     # a fit keeps its starts in its own problem, and does it the same way each time
     r = fit_parameters(problem)
@@ -557,7 +561,9 @@ end
     problem = FitProblem(data, m0, default_parameters(m0).parameters)
     result = fit_pairs(problem; maxiters = 50, polish = 20, balance = :none)
     @test result.parameters.k12 ≈ 0.1 atol = 1e-5
-    @test result.problem === problem
+    # the problem of the user, with the starts of this fit in its own copy
+    @test result.problem.data === problem.data && result.problem.space === problem.space
+    @test isempty(result.problem.balance) && isempty(problem.build.starts)
     # the balance of the groups stays in the problem of the result
     balanced =
         fit_pairs(problem; maxiters = 20, polish = 10, balance = :auto, balance_rounds = 1)

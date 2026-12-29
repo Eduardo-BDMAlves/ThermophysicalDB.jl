@@ -206,7 +206,8 @@ end
     @test sum(abs2, ridged.θ) < sum(abs2, fit.θ)
     # the same fit as a problem of `fit_parameters`, with the balance and the rules of every fit
     problem = departure_problem(data, start; start = :zero)
-    @test objective(problem, fit.θ) ≈ fit.losses.train
+    # (the loss of these exact data is zero but for the rounding)
+    @test objective(problem, fit.θ) ≈ fit.losses.train atol = 1.0e-12
     result = fit_parameters(problem; backend = :least_squares, maxiters = 40)
     @test result.θ == fit.θ && fit.result.problem.build.structure === :gerg2008_generalized
     wider = with_fitted_pairs(
