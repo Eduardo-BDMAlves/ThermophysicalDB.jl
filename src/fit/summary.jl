@@ -286,7 +286,8 @@ end
 
 What did not go well in a fit, as the table that its log and the result in the REPL show under the
 deviations, one problem in each row: the training points without a value of the model, for each group and
-with their conditions; the parameters at a bound; the solvers that failed; and a search that ended before
+with their conditions; the parameters at a bound; the parameters of the pairs of a mixture that the
+data do not determine; the solvers that failed; and a search that ended before
 it was confirmed. A fit without problems has no lines. `θ` are the free parameters of the result, or its model, and `rows` the
 [`group_report`](@ref) of the start.
 """
@@ -314,6 +315,11 @@ function problem_lines(
             unique(r.method => r.message for r in solution.stages if r.status === :failed)
         for (name, message) in failed
             push!(table, ["solver failed", string(name), brief_message(message), "-", "-"])
+        end
+    end
+    if θ isa Vector{Float64} && solution isa RobustSolution
+        for (name, reason) in undetermined_parameters(problem, θ)
+            push!(table, ["poorly determined", string(name), reason, "-", "-"])
         end
     end
     retcode === :Success || push!(

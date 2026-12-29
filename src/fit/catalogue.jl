@@ -13,7 +13,7 @@ whether [`default_parameters`](@ref) fits it. `origin` is where the value comes 
 contribution method), `:unifac` (the activity coefficients of UNIFAC), `:dilution` (the activity
 coefficients measured at infinite dilution), `:two_liquids` (the equal activities of two measured liquids), `:regression` (a linear regression of the data), `:reid` (the curve of
 `ReidIdeal`, for a component that the model of the ideal gas has no values for), `:measured` (heat capacities
-measured in the ideal gas) or `:package` (a start of this
+measured in the ideal gas), `:combining` (the CR-1 rule for the association between two components) or `:package` (a start of this
 package, for a parameter without a value).
 """
 struct CatalogueEntry
@@ -42,6 +42,7 @@ const ORIGIN_TEXT = Dict(
     :dilution => "measured infinite dilution",
     :two_liquids => "measured two liquids",
     :regression => "linear regression of the data",
+    :combining => "CR-1 rule, `assoc_options` sets another",
 )
 
 """

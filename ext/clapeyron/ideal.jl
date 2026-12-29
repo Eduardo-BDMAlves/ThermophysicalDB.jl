@@ -287,10 +287,39 @@ function recombine_model!(model::Clapeyron.LJSAFTModel)
 end
 
 function recombine_model!(model)
-    hasproperty(model, :idealmodel) && model.idealmodel isa Clapeyron.CPLNGEstIdeal ||
-        return Clapeyron.recombine!(model)
+    if !(hasproperty(model, :idealmodel) && model.idealmodel isa Clapeyron.CPLNGEstIdeal)
+        Clapeyron.recombine!(model)
+        return finite_association!(model)
+    end
     Clapeyron.has_sites(model) && Clapeyron.recombine!(Clapeyron.getsites(model))
     Clapeyron.has_groups(model) && Clapeyron.recombine!(model.groups)
     Clapeyron.recombine_impl!(model)
+    return finite_association!(model)
+end
+
+# A combining rule of the association takes the square root of the volumes, also between two sites that do not bond:
+# their volume of zero has then a derivative that is not a number, which reaches every property. Two
+# such sites have no association whatever the parameters are, so the derivative is zero.
+function finite_association!(model)
+    hasproperty(model, :params) || return model
+    for name in (:epsilon_assoc, :bondvol)
+        p = hasproperty(model.params, name) ? getproperty(model.params, name) : nothing
+        p isa Clapeyron.AssocParam || continue
+        # (without these entries, as in the model of plain numbers)
+        without_nan!(Clapeyron.raw_values(p)) && Clapeyron.dropzeros!(p.values)
+    end
     return model
+end
+
+# Whether an element of zero had a derivative that is not a number; it is a plain zero then.
+without_nan!(v) = false
+function without_nan!(v::AbstractVector{<:ForwardDiff.Dual})
+    changed = false
+    for k in eachindex(v)
+        iszero(ForwardDiff.value(v[k])) || continue
+        all(isfinite, ForwardDiff.partials(v[k])) && continue
+        v[k] = zero(v[k])
+        changed = true
+    end
+    return changed
 end

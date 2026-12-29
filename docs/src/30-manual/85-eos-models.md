@@ -176,6 +176,57 @@ The solvers minimize the augmented Lagrangian ([`AugmentedLagrangian`](@ref)): t
 
 [`parameter_catalogue`](@ref) has the names: a prefix for the submodels (`alpha_M`, `translation_v_shift`, `ideal_a`), and in a mixture the position of the component (`segment_1`, `epsilon_assoc_2`) or of the pair (`k12`, `epsilon_assoc12`).
 
+### The free parameters of a mixture
+
+Without `free` or `pairs`, the plan of a mixture frees the parameters of the pairs that the data determine: `k`, `l`, the energy and the volume of the cross association, and those of the activity model with its non-randomness. It measures how much each one changes a sample of the training points (300, of every group) at the start of the fit, by the derivatives of the model. When a parameter changes nothing there, it measures again a little off the start: the non-randomness of the NRTL has no effect while its `a` and `b` are zero, and it has one as soon as they are not. The default ones (`k`, or the parameters of the activity model) come first, and only one that changes nothing stays out. The others enter one by one, the largest effect first, on three conditions:
+
+- **It has an effect.** Over the whole range of the parameter the points change by 1 % at least, as a mean with the weights of the fit.
+- **It is told from the others.** At least a tenth of its effect is not a combination of those of the parameters already free. Otherwise the fit has many equal solutions along a valley.
+- **There are points for it.** The training data have 5 points for each free parameter.
+
+The plan shows the reason next to each parameter that stays fixed. The choice follows the estimability analysis of [Yao et al. (2003)](https://doi.org/10.1081/PRE-120024426) and the two measures of [Brun et al. (2001)](https://doi.org/10.1029/2000WR900350). It holds at the start of the fit, so the end measures again, and a free parameter that the data do not determine there is *poorly determined* in the problems of the fit.
+
+What the user sets is worth more: `free` names the parameters of the fit, `pairs` their kinds, and with either nothing is measured. `fixed` keeps one out of the choice, and `edit_plan` changes the plan. A multifluid model, and one without derivatives in its parameters, keep the default ones.
+
+### [The association between two components](@id cross_association)
+
+In a mixture of two components that associate with themselves, such as water and ethanol, the molecules also bond with each other. Clapeyron has no volume of association for many of these pairs, and by default it combines nothing (`combining = :nocombining`): the two components do not bond, and the `k` of the pair has to make up for it. With the published parameters of the PCP-SAFT, half water and half ethanol at 330 K have a bubble pressure of 65.8 kPa without these bonds and of 35.2 kPa with them.
+
+So the plan of a SAFT equation or of the CPA starts such a pair from the **CR-1 rule**: the mean of the two energies and the geometric mean of the two volumes,
+
+```math
+\varepsilon_{12} = \frac{\varepsilon_{11} + \varepsilon_{22}}{2}, \qquad \kappa_{12} = \sqrt{\kappa_{11}\,\kappa_{22}} .
+```
+
+The plan marks the volume with *CR-1 rule*, and frees `epsilon_assoc12` and `bondvol12` when the data determine them. An energy or a volume that the files give for the pair stays as it is.
+
+**To choose another rule**, give the `assoc_options` of Clapeyron. The plan then takes them as they are and combines nothing by itself:
+
+```julia
+# the rule of Elliott, Suresh and Donohue, with the sizes of the segments
+fit_plan(db, PCPSAFT, ["water", "ethanol"]; assoc_options = AssocOptions(combining = :elliott))
+
+# no association between the two components, the default of Clapeyron
+fit_plan(db, PCPSAFT, ["water", "ethanol"]; assoc_options = AssocOptions(combining = :nocombining))
+```
+
+| `combining` | energy of the pair | volume of the pair |
+|---|---|---|
+| `:cr1` (default of the plan) | mean | geometric mean |
+| `:elliott` or `:esd` | mean | geometric mean, times ``(\sqrt{\sigma_1 \sigma_2} / \sigma_{12})^3`` |
+| `:dufal` or `:mie15` | mean | cube of the mean of the cube roots |
+| `:elliott_runtime` or `:esd_runtime` | not a parameter | the strength of the bond is the geometric mean of the two strengths |
+| `:nocombining` (default of Clapeyron) | none | none |
+
+**To give the values of the pair**, use `free` with a start, or `fixed`. They need a rule that makes the pair, such as the default one:
+
+```julia
+fit_plan(db, PCPSAFT, ["water", "ethanol"]; free = (epsilon_assoc12 = (2300.0, 1500.0, 3500.0), bondvol12 = (0.1, 0.01, 0.5), k12 = (0.0, -0.3, 0.3)))
+fit_plan(db, PCPSAFT, ["water", "ethanol"]; fixed = (bondvol12 = 0.12,))
+```
+
+Two cases are not changed. A component that does not associate with itself, such as carbon dioxide in the CPA, needs a site first: `sites` adds it. A model that you build yourself, `fit_plan(db, ClapeyronModel(...))`, keeps the rule that you built it with.
+
 The critical temperature, pressure and density are not data of the default fit of a SAFT equation or of the CPA: these equations cannot meet the critical point and the liquid at once, and a few critical points would count as much as thousands of densities. The plan says what it left out; `critical_point = true` keeps them:
 
 ```julia
@@ -260,7 +311,7 @@ bound_report(result)                                  # which parameters are at 
 
 [`group_report`](@ref) gives, for each property and phase, the number of points, the loss, the signed mean deviation (`bias`), the mean and the largest absolute deviation and the points without a value; `subset = :validation` or `:test` judges the parameters on the points that the fit did not use. [`bound_report`](@ref) says which parameters ended within `1e-3` of the width of their bounds from one of them, and [`fit_parameters`](@ref) warns when it happens: the data ask for more than the bounds allow, or the model is being forced to a compromise that a single parameter cannot give. Widen the bound to see which.
 
-The result in the REPL and the end of the log finish with the *problems of the fit*, a table with one problem in each row: the points without a value of the model and their conditions, the parameters at a bound, the solvers that failed and a search that ended too early. A fit without problems has no such table. The loss alone judges a result, so a fit takes parameters that lose a few points when the whole loss is lower. A lost point counts by an estimate from the measured state or by the `penalty`; its deviation is not in the table. These points show where the equation has no solution, or where the solver of Clapeyron does not find it, often next to the critical point of a mixture. When they matter, try another start (`initial`), other bounds, another solver or a larger weight of the property.
+The result in the REPL and the end of the log finish with the *problems of the fit*, a table with one problem in each row: the points without a value of the model and their conditions, the parameters at a bound, the parameters of the pairs of a mixture that the data do not determine, the solvers that failed and a search that ended too early. A fit without problems has no such table. The loss alone judges a result, so a fit takes parameters that lose a few points when the whole loss is lower. A lost point counts by an estimate from the measured state or by the `penalty`; its deviation is not in the table. These points show where the equation has no solution, or where the solver of Clapeyron does not find it, often next to the critical point of a mixture. When they matter, try another start (`initial`), other bounds, another solver or a larger weight of the property.
 
 These keywords of [`fit_data`](@ref) steer the compromise, all of them acting on the loss and not on the search, so they work with both backends:
 
@@ -611,7 +662,8 @@ A fit of a mixture changes the parameters of the pairs of components, named afte
 positions in the model: `k12` is the `k` of the first and the second component, `l12` its `l`,
 and [`pair_parameter`](@ref) gives the name from the names of the components.
 [`default_parameters`](@ref) gives the `k` of every pair (`pairs = (:k, :l)` adds `l`), starting
-at the value that the parameters of the model imply (those of the database of Clapeyron).
+at the value that the parameters of the model imply (those of the database of Clapeyron). [`fit_plan`](@ref)
+also frees the others that the data determine (see [The free parameters of a mixture](@ref)).
 
 ```julia
 data = fit_data(points(db; component = ["carbon dioxide", "methane"], match = :all), m)

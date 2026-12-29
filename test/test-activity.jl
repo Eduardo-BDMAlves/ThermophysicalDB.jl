@@ -256,6 +256,16 @@ end
     published = ClapeyronModel(nrtl(-0.2, 1.0, 100.0, 200.0); molar_mass = :clapeyron)
     kept = fit_plan(source(rows), published; options...)
     @test first(kept.parameters.a12) == -0.2 && first(kept.parameters.b21) == 200.0
+    # the non-randomness is silent while `a` and `b` are zero, and not off that start
+    T = ThermophysicalDB
+    all_free =
+        fit_plan(source(rows), blank; free = (:a12, :a21, :b12, :b21, :c12), options...)
+    problem = T.fit_problem(all_free)
+    names = collect(T.free_names(problem.space))
+    silent = [n === :c12 ? 0.3 : 0.0 for n in names]
+    size_of_c(effects) = T.column_norm(effects[:, findfirst(==(:c12), names)])
+    @test size_of_c(T.parameter_effects(problem, silent)) < T.LEAST_EFFECT
+    @test size_of_c(T.start_effects(problem, silent)) > T.LEAST_EFFECT
     # the `k` of an equation of state
     zero_k = PR(NAMES)
     Clapeyron.set_k!(zero_k, zeros(2, 2))

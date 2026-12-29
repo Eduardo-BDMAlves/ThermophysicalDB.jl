@@ -840,8 +840,9 @@ end
         component_keys = [CO2, CH4],
         property = ["Vapor or sublimation pressure"],
         split = nothing,
+        pairs = :k,
     )
-    @test keys(plan.parameters) == (:k12,)
+    @test keys(plan.parameters) == (:k12,) && isempty(plan.reasons)
     @test plan.options.penalty == 100.0
     @test sort(unique(g.phase for g in plan.data.groups)) == ["Gas", "Liquid"]
     io = IOBuffer()
@@ -976,6 +977,112 @@ end
     )
 end
 
+@testitem "Two components that associate with themselves associate with each other in a plan" tags =
+    [:clapeyron] begin
+    using ThermophysicalDB, Clapeyron
+    const X = Base.get_extension(ThermophysicalDB, :ThermophysicalDBClapeyronExt)
+    names = ["water", "ethanol"]
+    make(eos, components; kwargs...) =
+        X.plan_model(eos, components, (; kwargs...); groups = :none)
+    volumes(m) = Clapeyron.raw_values(m.model.params.bondvol)
+    cross(m) = volumes(m)[X.association_entries(m.model.params.bondvol, 1, 2)]
+    # Clapeyron has no volume for this pair
+    alone = PCPSAFT(names)
+    @test X.pairs_without_association(alone) == [(1, 2)]
+    m = make(PCPSAFT, names)
+    own = alone.params.bondvol
+    κ = [Clapeyron.raw_values(own)[only(X.association_entries(own, i, i))] for i = 1:2]
+    @test !isempty(cross(m)) && all(≈(sqrt(κ[1] * κ[2])), cross(m))
+    @test m.model.assoc_options.combining === :cr1
+    entries = parameter_catalogue(m)
+    @test only(e for e in entries if e.name === :bondvol12).origin === :combining
+    # the options of the user are taken as they are
+    none = make(PCPSAFT, names; assoc_options = AssocOptions(combining = :nocombining))
+    @test isempty(cross(none)) && none.model.assoc_options.combining === :nocombining
+    @test !any(e -> e.name === :bondvol12, parameter_catalogue(none))
+    other = make(PCPSAFT, names; assoc_options = AssocOptions(combining = :elliott))
+    @test !isempty(cross(other)) && !(cross(other)[1] ≈ cross(m)[1])
+    @test only(e for e in parameter_catalogue(other) if e.name === :bondvol12).origin !==
+          :combining
+    # the derivatives in the parameters of the pair are numbers, also for the sites that do not bond
+    space = merge(
+        map(
+            k -> default_parameters(m; pairs = k).parameters,
+            (:k, :l, :epsilon_assoc, :bondvol),
+        )...,
+    )
+    at(θ, combined) = X.mixture_model(
+        ThermophysicalDB.ClapeyronRecipe(
+            combined,
+            nothing,
+            keys(space),
+            Pair{Symbol,ThermophysicalDB.OwnParameter}[],
+            [
+                X.pair_setting(combined.model, n, k, 1, 2, keys(space)) for
+                (n, k) in zip(keys(space), (:k, :l, :epsilon_assoc, :bondvol))
+            ],
+        ),
+        θ,
+    )
+    density(θ) =
+        evaluate(at(θ, m), "Mass density", 1.0e5, 300.0, 0.5, 0.5; phase = "Liquid")
+    θ = collect(Float64, first.(values(space)))
+    J = ThermophysicalDB.block_jacobian(z -> [density(z)], θ)
+    @test all(isfinite, J) && all(!iszero, J)
+    for j in eachindex(θ)
+        h = 1.0e-4 * max(abs(θ[j]), 0.1)
+        step = [i == j ? h : 0.0 for i in eachindex(θ)]
+        @test J[j] ≈ (density(θ .+ step) - density(θ .- step)) / 2h rtol = 1.0e-3
+    end
+    # a component that does not associate with itself, and an equation without association
+    @test make(PCPSAFT, ["water", "hexane"]).model.assoc_options.combining === :nocombining
+    @test isempty(X.pairs_without_association(PR(["carbon dioxide", "methane"])))
+end
+
+@testitem "The parameters of a pair that the data determine are free by default" tags =
+    [:clapeyron] setup = [MixtureData] begin
+    const F = ThermophysicalDB
+    db = mixture_database(pr(0.1))
+    make(; kwargs...) = fit_plan(
+        db,
+        PR,
+        COMPONENTS;
+        userlocations = merge(CRITICAL, (; k = [0 0.0; 0.0 0])),
+        component_keys = [CO2, CH4],
+        property = ["Vapor or sublimation pressure"],
+        split = nothing,
+        kwargs...,
+    )
+    free(plan) = [n for n in keys(plan.parameters) if !(n in plan.fixed)]
+    plan = make()
+    @test F.pair_candidates(plan.build)[1:2] == [:k12, :l12]
+    # `l` is free, or the plan says why it is not
+    @test :k12 in free(plan)
+    @test (:l12 in free(plan)) != haskey(plan.reasons, :l12)
+    # the choice of the user is worth more, and nothing is measured then
+    @test free(make(; pairs = :k)) == [:k12]
+    @test free(make(; free = :l12)) == [:l12]
+    @test free(make(; free = (:k12, :l12))) == [:k12, :l12]
+    held = make(; fixed = :l12)
+    @test free(held) == [:k12] && :l12 in held.held && isempty(held.reasons)
+    # a reason is that of the plan, not of a parameter that the user changed
+    left = F.FitPlan(
+        (
+            f === :reasons ? Dict(:l12 => "a reason") : getfield(held, f) for
+            f in fieldnames(F.FitPlan)
+        )...,
+    )
+    @test occursin("a reason", sprint(show, MIME("text/plain"), left))
+    @test isempty(edit_plan(left; free = :l12).reasons)
+    # the effects are those of the points: the change of the residuals with the parameter
+    problem = F.fit_problem(make(; free = (:k12, :l12)))
+    effects = F.parameter_effects(problem, [0.05, 0.0])
+    @test size(effects, 2) == 2 && all(isfinite, effects)
+    @test all(>(F.LEAST_EFFECT), map(F.column_norm, eachcol(effects)))
+    # a fit says that of its result
+    @test F.undetermined_parameters(F.fit_problem(make(; pairs = :k)), [0.1]) == []
+end
+
 @testitem "fit_model of a mixture in stages: the pure fluids, then the pairs" tags =
     [:clapeyron] setup = [MixtureData] begin
     db = mixture_database(pr(0.1))
@@ -999,6 +1106,7 @@ end
         component_keys = [CO2, CH4],
         property = ["Vapor or sublimation pressure"],
         split = nothing,
+        pairs = :k,
         log = :quiet,
         options...,
     )

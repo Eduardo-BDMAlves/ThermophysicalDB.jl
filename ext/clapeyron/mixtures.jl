@@ -1231,6 +1231,8 @@ function set_pairs!(model, pairs, which, θ)
             K[q.j, q.i] = θ[w]
         end
         pair_setter(p.alias)(model, K)
+        # (Clapeyron calculates the cross terms again, those of the association too)
+        finite_association!(model)
     elseif p.rule === :combining
         P = getpath(model, p.path)
         for w in which
@@ -1363,6 +1365,23 @@ function open_others(m::ClapeyronModel, activity)
         )
     end
     return entries
+end
+
+# The parameters of the pairs that a plan may free: `k`, `l`, the cross association and all those of the activity
+# model, one value for both orders of the pair for those that the model holds by default.
+function ThermophysicalDB.pair_candidates(m::ClapeyronModel)
+    (is_mixture(m) && !is_multifluid(m.model)) || return Symbol[]
+    m.model isa Clapeyron.SecondVirialModel && return Symbol[]
+    activity = activity_of(m.model)
+    known = activity === nothing ? nothing : activity_parameters(activity)
+    activity !== nothing && known === nothing && return Symbol[]
+    others = known === nothing ? () : known.others
+    kinds = Symbol[default_pair_kinds(m.model)..., others..., :k, :l, ASSOCIATION_KINDS...]
+    n = length(m.components)
+    return [
+        ThermophysicalDB.pair_name(kind, i, j, n) for kind in unique!(kinds) for
+        (i, j) in pairs_of_kind(activity, kind, n) if i < j || !(kind in others)
+    ]
 end
 
 function mixture_default_parameters(m::ClapeyronModel; pairs = nothing)

@@ -545,3 +545,28 @@ end
     f = FunctionModel(cp => (T -> 70.0, (:temperature,)))
     @test length(fit_data(db, f; property = cp, split = nothing).groups) == 2
 end
+
+@testitem "The parameters that the data determine, from their effects" tags = [:unit, :fast] begin
+    using ThermophysicalDB: determined_parameters
+    names = [:k12, :l12, :epsilon_assoc12, :bondvol12]
+    # three independent effects, and one that is almost that of the first two together
+    a, b, c = [10.0, 0, 0, 0], [0, 8.0, 0, 0], [0, 0, 6.0, 0]
+    choose(columns, n; first_ones = [:k12]) =
+        determined_parameters(names, reduce(hcat, columns), first_ones, n)
+    free, reasons = choose((a, b, c, a .+ 0.5 .* b .+ [0, 0, 0, 0.5]), 1000)
+    @test free == [:k12, :l12, :epsilon_assoc12]
+    @test reasons == Dict(:bondvol12 => "the data do not tell it from k12")
+    # an effect below the least one, also for a default parameter
+    free, reasons = choose((0.01 .* a, b, c, zeros(4)), 1000)
+    @test free == [:l12, :epsilon_assoc12]
+    @test reasons[:k12] == reasons[:bondvol12] == "the data hardly depend on it"
+    # few points: the default ones, and the others by the size of their own effect
+    @test first(choose((a, b, c, [0, 0, 0, 9.0]), 14)) == [:k12, :bondvol12]
+    free, reasons = choose((a, b, c, [0, 0, 0, 9.0]), 4)
+    @test free == [:k12] && length(reasons) == 3
+    # the default ones stay together even with the same effect
+    @test first(choose((a, a, c, zeros(4)), 1000; first_ones = [:k12, :l12])) ==
+          [:k12, :l12, :epsilon_assoc12]
+    # no effect of any of them
+    @test isempty(first(choose((zeros(4), zeros(4), zeros(4), zeros(4)), 1000)))
+end

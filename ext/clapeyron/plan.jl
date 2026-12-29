@@ -105,10 +105,20 @@ function plan_model(
         chosen = with_pures(eos, components, chosen, pures, sites, check_ideal)
     end
     extra, names = package_values(chosen, length(components))
-    m = ClapeyronModel(
-        eos(collect(String, components); chosen..., extra...);
-        molar_mass = :clapeyron,
-    )
+    built = eos(collect(String, components); chosen..., extra...)
+    combined = Tuple{Int,Int}[]
+    if eos isa Type && !haskey(chosen, :assoc_options)
+        combined = pairs_without_association(built)
+        isempty(combined) || (
+            built = eos(
+                collect(String, components);
+                chosen...,
+                extra...,
+                assoc_options = combining_options(built.assoc_options),
+            )
+        )
+    end
+    m = ClapeyronModel(built; molar_mass = :clapeyron)
     set_compound_masses!(m.model, m.components, source)
     # what the catalogue needs to tell the origin of each value
     known = Dict{Symbol,Any}()
@@ -127,7 +137,55 @@ function plan_model(
             merge(m.options, (; known...)),
         )
     end
-    return check_fittable(with_others(with_unifac(m, groups, source)))
+    m = check_fittable(with_others(with_unifac(m, groups, source)))
+    return with_combined_origin(m, combined)
+end
+
+# The association between two components that associate with themselves. Clapeyron combines nothing by default
+# (`combining = :nocombining`): without a published volume for the pair the two do not bond with each other, and the
+# `k` of a fit has to make up for the bonds that are not there. The plan starts such a pair from the CR-1
+# rule, the mean energy and the geometric mean of the volumes; the published values of a pair stay.
+const PLAN_COMBINING = :cr1
+
+# The pairs of components that both associate with themselves and have no volume of association between them, in a
+# model that has no combining rule for it.
+function pairs_without_association(model)
+    found = Tuple{Int,Int}[]
+    hasproperty(model, :params) && hasproperty(model, :assoc_options) || return found
+    has_association(model.params) || return found
+    options, volume = model.assoc_options, model.params.bondvol
+    options isa Clapeyron.AssocOptions && options.combining === :nocombining || return found
+    # (an equation of groups has the sites of its groups, not of the components)
+    volume isa Clapeyron.AssocParam && volume.components == model.components || return found
+    values_ = Clapeyron.raw_values(volume)
+    bonds(i, j) = any(k -> values_[k] > 0, association_entries(volume, i, j))
+    n = length(model.components)
+    append!(
+        found,
+        (i, j) for i = 1:n for j = (i+1):n if bonds(i, i) && bonds(j, j) && !bonds(i, j)
+    )
+    return found
+end
+
+combining_options(o::Clapeyron.AssocOptions) = Clapeyron.AssocOptions(;
+    (f => getfield(o, f) for f in fieldnames(Clapeyron.AssocOptions))...,
+    combining = PLAN_COMBINING,
+)
+
+# The catalogue says that the volumes of the pairs `combined` come from the rule.
+function with_combined_origin(m::ClapeyronModel, combined)
+    isempty(combined) && return m
+    n = length(m.components)
+    before = get(m.options, :pair_origins, Dict{Symbol,Symbol}())
+    origins = Dict{Symbol,Symbol}(
+        ThermophysicalDB.pair_name(:bondvol, i, j, n) => :combining for (i, j) in combined
+    )
+    return ClapeyronModel(
+        m.model,
+        m.constructor,
+        m.components,
+        merge(m.options, (; pair_origins = merge(before, origins))),
+    )
 end
 
 # The solid of a mixture (`solid = SolidHfus`), built by Clapeyron for the components that have parameters of it, as

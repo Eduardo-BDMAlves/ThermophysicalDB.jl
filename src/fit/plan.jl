@@ -29,6 +29,8 @@ struct FitPlan{M<:AbstractModel,B,P<:NamedTuple,O<:NamedTuple}
     # the parameters that the user fixed, constraints of the fit, and the conditions on properties
     held::Tuple{Vararg{Symbol}}
     conditions::Vector{FitConstraint}
+    # why the plan left a parameter of a pair fixed (see `determined_parameters`)
+    reasons::Dict{Symbol,String}
 end
 
 # The points of a selection of the user for a model of `components`. A model of a pure substance takes
@@ -122,7 +124,12 @@ model, with `parameters` given) to the points of `source` (a database or a selec
     left out.
   - the parameters: by default the ones of [`default_parameters`](@ref) (the own parameters of a
     pure substance, the pairs of a mixture, of the kinds in `pairs`), with their bounds; or a
-    `NamedTuple` of `name => (initial, lower, upper)`. `fixed` names the ones that keep their
+    `NamedTuple` of `name => (initial, lower, upper)`. Without `pairs` or `free`, a mixture also frees the other
+    parameters of its pairs that the data determine: `k`, `l`, the energy and the volume of the cross
+    association, and all those of an activity model. The plan measures how much each of them changes
+    the points at the start, and leaves out one whose effect is small, or almost that of the
+    others, or that has too few points; the plan shows the reason.
+    `free` and `pairs` name the free ones instead, and nothing is measured. `fixed` names the ones that keep their
     initial value.
   - the solver: the default chain ([`SolverChain`](@ref)), which picks its stages by what the model
     can differentiate.
@@ -160,6 +167,11 @@ fit_plan(db, CPA, ["carbon dioxide", "water"]; cubicmodel = PR, alpha = tcTwuAlp
          pures = (co2, water), sites = ("carbon dioxide" => (e = 1,),),
          free = (:k12, :epsilon_assoc12, :bondvol12))
 ```
+
+Two components that associate with themselves also associate with each other: without a published volume for the pair,
+the plan starts from the CR-1 rule (the mean of the energies and the geometric mean of the volumes), where
+Clapeyron would leave the pair without bonds. `assoc_options` chooses another rule, or none
+(`AssocOptions(combining = :nocombining)`).
 
 A component that Clapeyron has no parameters for starts from a group contribution method, and a pair
 without parameters from UNIFAC (modified, Dortmund). Both are starts only: the parameters of the groups
@@ -389,7 +401,6 @@ function fit_plan(
             )
         fix!(selection, name, value)
     end
-    needs_scale(selection)
     penalty === :auto && (penalty = mixture ? 100.0 : 1.0e3)
     penalty isa Real ||
         throw(ArgumentError("penalty is :auto or a number, got $(repr(penalty))"))
@@ -398,6 +409,10 @@ function fit_plan(
     isempty(unknown) ||
         @warn "`deviation` names $(join(repr.(unknown), ", ")), which the data of the plan do not have; they have $(join(repr.(unique(g.property for g in data.groups)), ", "))"
     options = (; loss, deviation, penalty = Float64(penalty))
+    reasons =
+        parameters === :auto && pairs === nothing && free === nothing ?
+        free_determined!(selection, data, build, options) : Dict{Symbol,String}()
+    needs_scale(selection)
     notify_region(data)
     return FitPlan(
         model,
@@ -411,6 +426,7 @@ function fit_plan(
         Tuple(selection.given),
         Tuple(selection.held),
         checked_conditions(conditions, model),
+        reasons,
     )
 end
 
@@ -543,6 +559,47 @@ function needs_scale(s::PlanSelection)
 end
 
 in_catalogue(s::PlanSelection, name::Symbol) = any(e -> e.name === name, s.catalogue)
+
+# Free the parameters of the pairs that the data determine, from their effects at the start of the fit, and return why the
+# others stay fixed. What the user fixed stays as it is. Without derivatives in the parameters, or without
+# candidates other than the default ones, the selection does not change.
+function free_determined!(s::PlanSelection, data::FitData, build, options)
+    none = Dict{Symbol,String}()
+    build isa AbstractModel || return none
+    candidates = filter(n -> in_catalogue(s, n) && !(n in s.held), pair_candidates(build))
+    first_ones = filter(n -> n in s.order && !(n in s.fixed), candidates)
+    (isempty(first_ones) || length(candidates) == length(first_ones)) && return none
+    trial = PlanSelection(
+        copy(s.order),
+        copy(s.specs),
+        copy(s.fixed),
+        copy(s.given),
+        copy(s.held),
+        s.catalogue,
+    )
+    foreach(n -> select!(trial, n), candidates)
+    # (a parameter that is zero in the model has no bounds, and no size for its effect)
+    filter!(candidates) do n
+        _, lower, upper = trial.specs[n]
+        isfinite(upper - lower) && upper > lower
+    end
+    others = Tuple(n for n in trial.order if !(n in candidates))
+    specs = NamedTuple{Tuple(trial.order)}(Tuple(trial.specs[n] for n in trial.order))
+    problem = plan_problem(data, build, specs; fixed = others, options...)
+    differentiation_hint(problem.build) === :forward || return none
+    log_step("measuring what the data say of each parameter of the pairs")
+    names = collect(Symbol, free_names(problem.space))
+    effects = start_effects(problem, collect(Float64, free_initial(problem.space)))
+    chosen, reasons =
+        determined_parameters(names, effects, first_ones, npoints(data, :train))
+    if isempty(chosen)
+        @warn "the points show no effect of the parameters of the pairs at the start, so the plan keeps the default ones: $(join(first_ones, ", "))"
+        return none
+    end
+    foreach(n -> free!(s, n, nothing), chosen)
+    foreach(n -> n in s.order && push!(s.fixed, n), keys(reasons))
+    return reasons
+end
 
 # The properties of the critical point.
 const CRITICAL_PROPERTIES = (
@@ -679,11 +736,13 @@ function show_parameters(io::IO, plan::FitPlan)
             wanted ?
             "from " * short(start) * " in [" * short(lower) * ", " * short(upper) * "]" :
             (name in plan.held ? "constrained to " : "fixed at ") * short(start)
-        println(io, "    ", rpad(name, width), text, origin_text(plan, name))
+        reason = wanted ? "" : reason_text(plan, name)
+        println(io, "    ", rpad(name, width), text, origin_text(plan, name), reason)
     end
     for e in rest
         text = "fixed at " * short(e.value)
-        println(io, "    ", rpad(e.name, width), text, origin_text(plan, e.name))
+        reason = reason_text(plan, e.name)
+        println(io, "    ", rpad(e.name, width), text, origin_text(plan, e.name), reason)
     end
     for (k, c) in enumerate(plan.conditions)
         k == 1 && println(io, "  conditions:")
@@ -692,6 +751,10 @@ function show_parameters(io::IO, plan::FitPlan)
     end
     return print(io, "  solver: ", plan.optimizer)
 end
+
+# Why the plan did not free a parameter of a pair.
+reason_text(plan::FitPlan, name::Symbol) =
+    haskey(plan.reasons, name) ? ": " * plan.reasons[name] : ""
 
 # Where the value (the start of a free parameter) comes from.
 function origin_text(plan::FitPlan, name::Symbol)
@@ -784,6 +847,8 @@ function edit_plan(
         selection.specs[name] = (clamp(start, lower, upper), lower, upper)
     end
     needs_scale(selection)
+    # (what the user fixes or frees is no longer a choice of the plan)
+    touched = first.([chosen_names(fix); chosen_names(free)])
     return FitPlan(
         plan.model,
         plan.build,
@@ -797,6 +862,7 @@ function edit_plan(
         Tuple(selection.held),
         conditions === nothing ? plan.conditions :
         checked_conditions(conditions, plan.model),
+        filter(((name, _),) -> !(name in touched), plan.reasons),
     )
 end
 
