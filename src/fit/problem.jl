@@ -547,7 +547,9 @@ the same weight for every group; it is also what a problem that already has its 
     that the model describes best, and measured with the smallest uncertainty, count more. The
     ratio of the weights of two groups is kept below `balance_ratio` (`:auto` is $(BALANCE_AUTOMATIC_RATIO), a
     safety limit that rarely acts; give a number to bound it, `10` lets the best group count at
-    most ten times the worst).
+    most ten times the worst). A group with fewer than $BALANCE_MIN_POINTS points counts at most as the mean
+    group, times its share of $BALANCE_MIN_POINTS points (4 points aim at 0.4 or less): without an `s` its
+    weight would be the largest of all, and a handful of points would lead the fit.
  4. The new weight is mixed with the old one in the logarithm (`balance_damping`, `0.5` by default,
     `1` takes the new one whole) and the fit runs again from the last parameters. There are
     `balance_rounds` rounds (`3` by default). `maxiters` bounds each round.
@@ -767,7 +769,8 @@ function balanced_fit(
         damping,
         target = r -> begin
             scales = group_scales(r.problem, r.θ)
-            (balance_target(scales, ratio), scales)
+            counts = [length(subset_range(g, subset)) for g in r.problem.data.groups]
+            (balance_target(scales, ratio, counts), scales)
         end,
     ) do previous, weights, scales, round
         stopped[] && return previous

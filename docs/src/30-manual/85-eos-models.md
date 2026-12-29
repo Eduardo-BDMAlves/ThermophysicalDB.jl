@@ -297,6 +297,7 @@ The idea is the one of a fit with uncertainties: a group that is measured with a
 
 - ``u`` is the **standard uncertainty of the measurements**: the median relative uncertainty of the group over ``k = 2``. It is relative, so the 3 % of a heat capacity and the 0.05 % of a density are on the same footing, whatever the unit and the order of magnitude of the property.
 - ``s`` is **how far the model is from the data**: ``1.4826`` times the median of ``|\ln(\text{calculated}/\text{measured})|``. The median does not care about a few outliers, the logarithm treats ``+20\%`` and ``-20\%`` alike, and the absolute value (not the spread around the median) keeps an offset of the model, which is what a model that is wrong in a property looks like. A group with fewer than 10 points has no ``s`` (a handful of numbers does not estimate it) and is weighted by its measurement uncertainty alone.
+- A group with fewer than 10 points counts at most as the mean group, times its share of 10 points (0.4 for 4 points). It has no ``s``, so its weight would otherwise be too large, and a handful of points would lead the fit.
 - The groups that you weight with `group_weights` stay on top: the balance multiplies your weight, it does not replace it.
 
 `balance = :none` fits once, with the same weight for every group. A fit with the balance runs four times (the first fit and three rounds), so it takes longer; a fit of one group has nothing to balance and runs once.

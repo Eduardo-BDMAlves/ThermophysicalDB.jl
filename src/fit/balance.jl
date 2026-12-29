@@ -51,7 +51,11 @@ end
 # measurement part, `s` the model part, either one when the other is missing), at least the floor,
 # normalized to a geometric mean of 1 after being kept within `[1/sqrt(R), sqrt(R)]`, so that the
 # weights of two groups are at most a factor `R` apart. A group with no scale at all keeps 1.
-function balance_target(scales, ratio::Real)
+#
+# With the number of points of each group (`counts`), a group of fewer than `BALANCE_MIN_POINTS` has a
+# limit: it has no `s`, so its `σ` is too small and its weight would be the largest of all. It counts at most as
+# the mean group (1), and its weight is then its share of `BALANCE_MIN_POINTS`: 4 points of 10 count at most 0.4.
+function balance_target(scales, ratio::Real, counts = nothing)
     n = length(scales.measurement)
     sigma = fill(NaN, n)
     for i = 1:n
@@ -68,6 +72,16 @@ function balance_target(scales, ratio::Real)
     # Clamped to [1/sqrt(R), sqrt(R)] and normalized again, so that the geometric mean is 1.
     clamped = clamp.(logs .- centre, -half, half)
     target[known] .= exp.(clamped .- sum(clamped) / length(clamped))
+    return counts === nothing ? target : limit_small_groups!(target, counts)
+end
+
+# The limit of the groups with few points. The other weights stay as they are; with no larger group to compare with, all do.
+function limit_small_groups!(target, counts)
+    any(>=(BALANCE_MIN_POINTS), counts) || return target
+    for (i, c) in enumerate(counts)
+        c < BALANCE_MIN_POINTS || continue
+        target[i] = min(target[i], 1.0) * max(c, 1) / BALANCE_MIN_POINTS
+    end
     return target
 end
 
@@ -174,7 +188,7 @@ The balance of the groups that [`fit_parameters`](@ref) (a [`FitResult`](@ref)),
 [`fit_helmholtz`](@ref) used in each round (`balance = :auto`): for
 each round and group, the `property`, the `phase`, the `region`, the number of training points `n`, the `weight`
 (the multiplier that the balance put on the loss of the group, a geometric mean of 1 over
-the groups; round 0 is the fit without balance) and the two parts of the scale it came from,
+the groups before the limit of those with few points; round 0 is the fit without balance) and the two parts of the scale it came from,
 `sigma_measurement` and `sigma_model` (relative, see [`group_scales`](@ref); `NaN` when a part
 was not available). The multipliers of `fit_data(...; group_weights = ...)` are on top of the
 balance and are not in this table.

@@ -253,6 +253,15 @@ end
           (scales.measurement[density]^2 + scales.model[density]^2) rtol = 1.0e-9
     capped = ThermophysicalDB.balance_target(scales, 10.0)
     @test maximum(capped) / minimum(capped) ≈ 10.0 rtol = 1.0e-9
+    # A group with few points counts at most as the mean group, times its share of 10 points.
+    few = (; measurement = [0.01, 0.001, 0.05, 0.05], model = [0.02, NaN, 0.03, NaN])
+    plain = ThermophysicalDB.balance_target(few, 1.0e4)
+    limited = ThermophysicalDB.balance_target(few, 1.0e4, [100, 4, 50, 5])
+    @test argmax(plain) == 2 && plain[4] < 1
+    @test limited[2] ≈ 0.4 && limited[4] ≈ plain[4] / 2
+    @test limited[[1, 3]] == plain[[1, 3]]
+    # and nothing changes when every group has few points
+    @test ThermophysicalDB.balance_target(few, 1.0e4, [3, 4, 5, 6]) == plain
     @test_throws ArgumentError fit_parameters(
         prob;
         optimizer = OptimizationOptimJL.LBFGS(),
@@ -283,7 +292,9 @@ end
     weight(property, phase) =
         only(filter(r -> (r.property, r.phase) == (property, phase), last_round)).weight
     @test weight("Mass density", "Liquid") > weight("Viscosity", "Liquid")
-    @test prod(r.weight for r in last_round)^(1 / 3) ≈ 1.0 rtol = 1.0e-9
+    # The speed of sound has 5 points: it goes to at most 0.5, by half of the way (in the logarithm) in each round.
+    @test only(r.n for r in last_round if r.property == "Speed of sound") == 5
+    @test weight("Speed of sound", "Liquid") <= 0.5^(1 - 0.5^3) * (1 + 1.0e-9)
     @test balanced.problem.balance == h.weights[end]
     @test [r.weight for r in group_report(balanced)] ≈ h.weights[end]
     # The density, which is exact and well measured, ends closer to the truth than without the balance.
