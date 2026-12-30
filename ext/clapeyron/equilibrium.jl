@@ -184,6 +184,9 @@ const States = Dict{Any,Any}
 model_states(m::ClapeyronModel) = get(m.options, :states, nothing)
 
 saturation_key(f, x, z) = (f, Float64(x), Float64[Float64(v) for v in z])
+const FLASH_KINDS = (:flash, :two_liquids)
+# The solution of a flash that the next one starts from: the compositions of its phases and `:vle` or `:lle`.
+const FlashStart = @NamedTuple{a::Vector{Float64}, b::Vector{Float64}, equilibrium::Symbol}
 flash_key(T, p, phase = :liquid) =
     (phase === ONE_OF_TWO_LIQUIDS ? :two_liquids : :flash, Float64(T), Float64(p))
 
@@ -194,6 +197,11 @@ function ThermophysicalDB.keep_starts!(r::ClapeyronRecipe, m::ClapeyronModel)
     states = model_states(m)
     states === nothing && return nothing
     for (key, state) in states
+        if first(key) in FLASH_KINDS
+            a, b, equilibrium = state
+            r.starts[key] =
+                FlashStart((collect(Float64, a), collect(Float64, b), equilibrium))
+        end
         is_saturation(first(key)) || continue
         value, liquid, vapour, w = state
         r.starts[key] = (;
@@ -346,7 +354,8 @@ function composition_evaluate!(
         state = states === nothing ? nothing : get(states, key, nothing)
         start = guess === nothing ? NaN : Float64(guess[i])
         if state === nothing
-            state = flash_state(m.model, T, p, k, start, phase)
+            state = continued_flash(m.model, T, p, model_starts(m), key)
+            state === nothing && (state = flash_solution(m.model, T, p, k, start, phase))
             state === nothing || states === nothing || (states[key] = state)
         end
         value = flash_fraction(state, k, phase, start)
@@ -356,7 +365,8 @@ function composition_evaluate!(
 end
 
 # ---- the flash of a binary mixture ----------------------------------------------------------
-# The two phases of a binary mixture at `(T, p)`, `(liquid, vapor)`, or `nothing`. They do not depend on the feed, as long
+# The two phases of a binary mixture at `(T, p)`, `(liquid, vapor)`, or `nothing`; `flash_solution`
+# also has the kind of equilibrium that Clapeyron found, `:vle` or `:lle`. They do not depend on the feed, as long
 # as it is between them. The flash of Clapeyron starts with the measured composition as the feed (the mole fraction
 # `guess` of the component `k`) and, without it or when that finds no two phases, with the equimolar mixture. Where a feed
 # is one phase, Clapeyron also gives the composition of the phase that would appear, and the next feed is halfway to it.
@@ -366,6 +376,11 @@ const FLASH_FEEDS = 10
 const FLASH_SUBSTITUTIONS = ((; ss_iters = 21, nacc = 5), (; ss_iters = 5, nacc = 0))
 
 function flash_state(model, T, p, k, guess, phase = :unknown)
+    solution = flash_solution(model, T, p, k, guess, phase)
+    return solution === nothing ? nothing : Base.front(solution)
+end
+
+function flash_solution(model, T, p, k, guess, phase)
     equilibrium = phase === ONE_OF_TWO_LIQUIDS ? :lle : :unknown
     primal = Clapeyron.Solvers.primalval(model)
     for substitutions in FLASH_SUBSTITUTIONS, feed in (measured_feed(k, guess), [0.5, 0.5])
@@ -374,17 +389,55 @@ function flash_state(model, T, p, k, guess, phase = :unknown)
         found === nothing && continue
         z, result = found
         first_try = substitutions === first(FLASH_SUBSTITUTIONS)
-        primal === model && first_try && return two_phases(result)
+        equal = equilibrium_kind(result)
+        primal === model && first_try && return with_kind(two_phases(result), equal)
         # once more from the solution: with the parameters of the fit, for their derivatives, and to converge fully
-        method = Clapeyron.MichelsenTPFlash(;
-            equilibrium = result.data.vapour_idx == -1 ? :lle : :vle,
-            flash_result = result,
-            second_order = true,
-        )
-        state = two_phases(clapeyron_flash(model, T, p, z, method))
+        state = flash_from(model, T, p, z, result, equal)
         state === nothing || return state
     end
     return nothing
+end
+
+equilibrium_kind(result) = result.data.vapour_idx == -1 ? :lle : :vle
+with_kind(phases, kind::Symbol) = phases === nothing ? nothing : (phases..., kind)
+
+# The flash of the feed `z` from the solution `result`, which gives it the derivatives of the parameters of `model`.
+function flash_from(model, T, p, z, result, kind::Symbol)
+    method = Clapeyron.MichelsenTPFlash(;
+        equilibrium = kind,
+        flash_result = result,
+        second_order = true,
+    )
+    return with_kind(two_phases(clapeyron_flash(model, T, p, z, method)), kind)
+end
+
+# The flash at `(T, p)` from its last solution in `starts`, or `nothing`: without one, when it finds no two phases from it,
+# and when a phase goes farther than `CONTINUED_PHASE` (mole fraction) from it, which can be another equilibrium. The feed is
+# halfway between the two phases, and moves with them when it leaves the region of two phases, narrow next to an azeotrope.
+const CONTINUED_PHASE = 0.1
+
+function continued_flash(model, T, p, starts, key)
+    start = starts === nothing ? nothing : get(starts, key, nothing)
+    start === nothing && return nothing
+    # the starts have any type: without this one the compiler never ends with the options of the flash
+    return continued_flash(model, T, p, start::FlashStart)
+end
+
+function continued_flash(model, T, p, start::FlashStart)
+    primal = Clapeyron.Solvers.primalval(model)
+    z = (start.a .+ start.b) ./ 2
+    from = (; x0 = start.a, y0 = start.b)
+    found = search_two_phases(primal, T, p, z, from; start.equilibrium)
+    found === nothing && return nothing
+    z, result = found
+    phases = two_phases(result)
+    phases === nothing && return nothing
+    # the other side of an azeotrope has the same pressure and temperature
+    (phases[1][1] > phases[2][1]) == (start.a[1] > start.b[1]) || return nothing
+    moved = max(maximum(abs, phases[1] .- start.a), maximum(abs, phases[2] .- start.b))
+    moved <= CONTINUED_PHASE || return nothing
+    primal === model && return with_kind(phases, start.equilibrium)
+    return flash_from(model, T, p, z, result, start.equilibrium)
 end
 
 has_only_liquids(model) = false

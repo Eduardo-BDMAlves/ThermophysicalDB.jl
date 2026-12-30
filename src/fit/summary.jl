@@ -265,7 +265,7 @@ function points_without_value(problem::FitProblem, g::FitGroup, model)
     range = subset_range(g, :train)
     estimated = Vector{Bool}(undef, length(range))
     calc = group_calculated(g, model, range, Float64; estimated)
-    spec = deviation_of(problem.deviation, g.property)
+    spec = deviation_of(problem.deviation, g)
     dev = deviation!(Vector{Float64}(undef, length(range)), view(g.y, range), calc, spec)
     return [q for (j, q) in enumerate(range) if estimated[j] || !isfinite(dev[j])]
 end

@@ -153,6 +153,15 @@ function mixture_evaluate!(
             states,
             model_starts(m),
         )
+    excess = excess_part(spec.f)
+    excess !== nothing &&
+        all(c -> eltype(c) === Float64, args) &&
+        return excess_loop!(out, excess, m.model, ph, args, nc)
+    if spec.phased
+        near = takes_guess(spec.f) ? guess : nothing
+        shared = shared_loop!(out, spec.f, m, ph, args, Val(nc); guess = near)
+        shared === nothing || return shared
+    end
     model = model_of(m, spec.f)
     (guess === nothing || !takes_guess(spec.f)) &&
         return mixture_loop!(out, spec.f, model, spec.phased, ph, args, nc)
@@ -239,7 +248,8 @@ end
 # method from its own start; then the fugacity method; and last the default method from the volume of the
 # liquid (`state_from_liquid`). The result is the whole state of the point
 # (the pressure or the temperature, the volumes of the two phases and the composition of the other
-# phase), or `nothing`. A root very far from the `guess` is not the measured point (`near_guess`).
+# phase), or `nothing`. A root very far from the `guess` is not the measured point, nor is an
+# equilibrium of two dense phases (`measured_root`).
 function saturation_state(
     solve::F,
     estimate::E,
@@ -255,7 +265,8 @@ function saturation_state(
         # a start is a number, also in a fit with dual numbers (where the estimate is one)
         from(start) =
             method(; NamedTuple{(key,)}((Float64(Clapeyron.primalval(start)),))...)
-        near(state) = near_guess(key, state, guess)
+        bubble = solve in (Clapeyron.bubble_pressure, Clapeyron.bubble_temperature)
+        near(state) = measured_root(key, state, guess, model, z, bubble)
         state = near(state_or_nothing(solve, model, x, z, from(guess)))
         state === nothing || return state
         start = estimate_or_nan(estimate, model, x, z, guess)
@@ -287,6 +298,41 @@ function near_guess(key::Symbol, state, guess)
     state === nothing && return nothing
     ratio = getproperty(FARTHEST_ROOT, key)
     return guess / ratio <= first(state) <= guess * ratio ? state : nothing
+end
+
+# `near_guess`, without the roots whose vapor is as dense as a liquid. When a model has no bubble or dew point close to the
+# measured one, the later starts of the solver can end in an equilibrium of two dense phases at a much higher
+# pressure: 437 MPa for a dew point of carbon dioxide + toluene measured at 8.6 MPa. The volume of such a vapor was a third of the
+# critical volumes of the components, weighted by its mole fractions; that of an upper dew point next to the critical point was 0.85 of them.
+# A root close to the measured point stays, whatever its volume: two gases can be in equilibrium at high pressures.
+const DENSE_VAPOR = 0.5              # the smallest volume of a vapor, as a share of the critical one
+const DENSE_PHASES = 2.0             # a vapor with this many times the volume of its liquid needs no check
+const CLOSE_ROOT = (p0 = 2.0, T0 = 1.1)
+
+function measured_root(key::Symbol, state, guess, model, z, bubble::Bool)
+    state = near_guess(key, state, guess)
+    state === nothing && return nothing
+    root, liquid, vapor = map(x -> Float64(Clapeyron.primalval(x)), Tuple(state)[1:3])
+    ratio = getproperty(CLOSE_ROOT, key)
+    guess / ratio <= root <= guess * ratio && return state
+    vapor >= DENSE_PHASES * liquid && return state
+    w = bubble ? map(x -> Float64(Clapeyron.primalval(x)), state[4]) : z ./ sum(z)
+    # (without the critical points of the components there is nothing to compare with)
+    return vapor < DENSE_VAPOR * critical_volume_of(model, w) ? nothing : state
+end
+
+# The critical volumes of the pure components, weighted by the mole fractions `w`.
+function critical_volume_of(model, w)
+    return try
+        pure = Clapeyron.split_pure_model(Clapeyron.Solvers.primalval(model))
+        sum(
+            w[i] * Float64(Clapeyron.crit_pure(pure[i])[3]) for
+            i in eachindex(w) if w[i] > 0
+        )
+    catch err
+        numerical_failure(err) || rethrow()
+        NaN
+    end
 end
 
 state_value(state) = state === nothing ? NaN : first(state)
@@ -371,7 +417,7 @@ function same_branch(state, model, T, z, p::Float64)
         max_iters = FIT_ITERATIONS,
     )
     upper = state_or_nothing(Clapeyron.dew_pressure, model, T, z, method)
-    upper = near_guess(:p0, upper, p)
+    upper = measured_root(:p0, upper, p, model, z, false)
     if upper !== nothing && !same_phase(Clapeyron.primalval(upper[4]), z)
         # the solver can still go down to the lower root
         root = Float64(Clapeyron.primalval(first(upper)))
@@ -760,6 +806,55 @@ function mixing_property(model, p, T, z, property; phase = :unknown)
         value -= z[i] * property(pure[i], p, T; phase)
     end
     return value
+end
+
+# The property whose excess a function of the registry is, or `nothing`.
+excess_part(f) = nothing
+excess_part(::typeof(excess_enthalpy)) = Clapeyron.enthalpy
+excess_part(::typeof(excess_volume)) = Clapeyron.volume
+excess_part(::typeof(excess_heat_capacity)) = Clapeyron.isobaric_heat_capacity
+
+# `mixing_property` for the points of a group. An experiment measures many compositions at one pressure and temperature, where the
+# pure components have the same values, so these are calculated once, and the model is split once.
+function excess_loop!(out, property::F, model, phase::Symbol, args::Tuple, n::Int) where {F}
+    pure = try
+        Clapeyron.split_pure_model(model)
+    catch err
+        numerical_failure(err) || rethrow()
+        return fill!(out, convert(eltype(out), NaN))
+    end
+    return excess_loop!(out, property, model, pure, phase, args, n)
+end
+
+function excess_loop!(
+    out::AbstractVector{T},
+    property::F,
+    model,
+    pure,
+    phase::Symbol,
+    args::Tuple,
+    n::Int,
+) where {T,F}
+    nan = convert(T, NaN)
+    known = Dict{Tuple{Float64,Float64},Vector{T}}()
+    @inbounds for i in eachindex(out)
+        p, temperature = args[1][i], args[2][i]
+        z = [args[2+j][i] for j = 1:n]
+        phase === :stable && replace!(x -> iszero(x) ? TRACE_FRACTION : x, z)
+        out[i] = try
+            value = property(model, p, temperature, z; phase)
+            parts = get!(known, (p, temperature)) do
+                T[property(pure[k], p, temperature; phase) for k = 1:n]
+            end
+            for k = 1:n
+                value -= z[k] * parts[k]
+            end
+            value
+        catch err
+            numerical_failure(err) ? nan : rethrow()
+        end
+    end
+    return out
 end
 
 # The critical point `(T, p, V)` of the mixture `z`, by Clapeyron. The derivatives in the parameters of a fit come from

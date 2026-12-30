@@ -1586,8 +1586,11 @@ function group_calculated(
     conds =
         has_states(g, range) ? model_conditions(g, model, range) :
         map(c -> view(c, range), g.conditions)
-    # the measured values start the solvers of the model (a bubble point from the measured pressure)
-    evaluate_near!(
+    # the measured values start the solvers of the model (a bubble point from the measured pressure).
+    # The compiler does not see the model from here: it would otherwise compile a whole fit at once, with every solver of
+    # the equation in each kind of dual number, which took more than 20 minutes for a mixture. `calc` has its type anyway.
+    invokelatest(
+        evaluate_near!,
         calc,
         model,
         g.property,
@@ -1639,10 +1642,13 @@ function fit_residuals(
     return map(data.groups) do g
         range = subset_range(g, subset)
         calc = group_calculated(g, model, range, Float64)
-        spec = deviation_of(deviations, g.property)
+        spec = deviation_of(deviations, g)
         deviation!(Vector{Float64}(undef, length(range)), view(g.y, range), calc, spec)
     end
 end
+
+# The deviation of a group, with the scale of its measured values (of all its points, so that it is the same in every subset).
+deviation_of(d, g::FitGroup) = with_scale(deviation_of(d, g.property), g.y)
 
 function group_loss(
     g::FitGroup,
@@ -1661,12 +1667,11 @@ function group_loss(
     # `evaluate_near!`), and the `penalty` otherwise
     calc = group_calculated(g, model, range, T; estimated = Vector{Bool}(undef, n))
     factor = unit_factor(spec)
-    kind, alpha, epsilon = spec.kind, spec.alpha, spec.epsilon
     total = zero(T)
     w = g.weights
     weighted = !isempty(w)
     @inbounds for i = 1:n
-        r = factor * deviation_value(kind, g.y[range[i]], calc[i], alpha, epsilon)
+        r = factor * deviation_value(spec, g.y[range[i]], calc[i])
         spec.absolute_value && (r = abs(r))
         term = loss_value(loss, isnan(r) ? T(penalty) : r)
         total += weighted ? w[range[i]] * term : term
@@ -1708,7 +1713,7 @@ function fit_loss(
             model,
             loss,
             subset_range(g, subset),
-            deviation_of(deviations, g.property),
+            deviation_of(deviations, g),
             penalty,
             data.mean,
             T,

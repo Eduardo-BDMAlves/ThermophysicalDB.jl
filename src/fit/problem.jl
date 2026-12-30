@@ -411,7 +411,7 @@ function group_report(p::FitProblem, model::AbstractModel; subset::Symbol = :tra
         )
         estimated = Vector{Bool}(undef, n)
         calc = group_calculated(g, model, range, Float64; estimated)
-        spec = deviation_of(p.deviation, g.property)
+        spec = deviation_of(p.deviation, g)
         dev = deviation!(Vector{Float64}(undef, n), view(g.y, range), calc, spec)
         dev[estimated] .= NaN     # the statistics are those of the values of the model
         finite = filter(isfinite, dev)
@@ -480,21 +480,26 @@ end
 bound_report(r::FitResult) = bound_report(r.problem, r.θ)
 
 """
+    point_loss(problem, group) -> Function
     point_loss(problem, property) -> Function
 
-The loss of one point of `property` as a function `(calculated, measured) -> loss` of the values in SI: the
+The loss of one point of a group of the data ([`FitGroup`](@ref ThermophysicalDB.FitGroup)), or of the first group of `property`, as a function `(calculated, measured) -> loss` of the values in SI: the
 deviation of [`FitProblem`](@ref)`.deviation`, the loss of the problem, and the `penalty` for a
 value that the model does not give (`NaN`). It is what [`objective`](@ref) adds up point by
 point, in the form that the estimation of other packages (the `EstimationData` of Clapeyron)
 takes, so that a backend that is not ours minimizes the same function.
 """
 function point_loss(p::FitProblem, property::AbstractString)
-    spec, loss, penalty = deviation_of(p.deviation, property), p.loss, p.penalty
+    k = findfirst(g -> g.property == property, p.data.groups)
+    k === nothing && throw(ArgumentError("the problem has no points of $(repr(property))"))
+    return point_loss(p, p.data.groups[k])
+end
+
+function point_loss(p::FitProblem, g::FitGroup)
+    spec, loss, penalty = deviation_of(p.deviation, g), p.loss, p.penalty
     factor = unit_factor(spec)
     return function (calculated, measured)
-        r =
-            factor *
-            deviation_value(spec.kind, measured, calculated, spec.alpha, spec.epsilon)
+        r = factor * deviation_value(spec, measured, calculated)
         spec.absolute_value && (r = abs(r))
         return loss_value(loss, isnan(r) ? penalty : r)
     end

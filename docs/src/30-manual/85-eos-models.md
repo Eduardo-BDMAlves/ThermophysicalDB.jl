@@ -640,8 +640,7 @@ Two choices say what a fit minimizes: the `deviation` is how the difference betw
 taken, and the `loss` how much it counts ([`HuberLoss`](@ref) or [`SquaredLoss`](@ref)). Any loss goes with any
 deviation. The default is `HuberLoss(5.0)` with the logarithm `ln(exp / calc)`, in percent. The logarithm weighs half and twice the
 value alike and is the same as the relative deviation when both are small, and above 5 %, the uncertainty that many apparatus can have, the loss grows linearly, so a few points
-that the model cannot reach do not take over the fit. For data of reference a smaller one keeps the outliers further away: `loss = HuberLoss(1.0)`. A property that can change sign, such as an excess enthalpy or a virial
-coefficient, takes the relative deviation. A dictionary changes the deviation of the
+that the model cannot reach do not take over the fit. For data of reference a smaller one keeps the outliers further away: `loss = HuberLoss(1.0)`. A dictionary changes the deviation of the
 properties that it names, and a [`DeviationSpec`](@ref) alone is that of all of them:
 
 ```julia
@@ -652,8 +651,19 @@ fit_model(db, NRTL, names; puremodel = PR,
 
 `loss = SquaredLoss(), deviation = DeviationSpec(:relative), balance = :none` is plain least squares of the relative deviations.
 
-- An excess property crosses zero, where a relative deviation has no bound. `:absolute` avoids it, but it is in the SI unit
-  of the property and not in percent, so give the group a weight in `group_weights`.
+A property that can change sign, such as an excess enthalpy or a virial coefficient, crosses zero, where the relative
+deviation has no bound and the logarithm does not exist. It takes `:asinh` instead:
+
+```math
+\delta = \operatorname{asinh}\frac{y}{2s} - \operatorname{asinh}\frac{\hat y}{2s}
+```
+
+where ``y`` is the measured value, ``\hat y`` the calculated one and ``s`` a scale. It is the logarithm for values much larger than ``s`` and the difference over
+``2s`` for much smaller ones, so a point next to zero no longer decides the fit, and a model with the wrong sign has a
+finite deviation. The scale is 10 % of the median of the absolute values of each group. Another one, in the SI unit of
+the property, is `deviation = Dict("Excess molar enthalpy (molar enthalpy of mixing)" => DeviationSpec(:asinh; scale = 20.0))`. The transformation comes from [Burbidge, Magee and Robb (1988)](https://doi.org/10.1080/01621459.1988.10478575).
+
+- `:absolute` is in the SI unit of the property and not in percent, so give the group a weight in `group_weights`.
 - With a deviation that is not `:absolute`, the `delta` of `HuberLoss` is in percent for every property.
 - [`fit_report`](@ref) names the deviation of each property. A group with an `:absolute` deviation next to others in percent
   stays out of the pooled RMS, AIC and BIC.

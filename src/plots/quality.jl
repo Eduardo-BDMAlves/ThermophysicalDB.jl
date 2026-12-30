@@ -625,7 +625,7 @@ end
 const QUALITY_COMMON = """
 `data` is a [`ModelComparison`](@ref), or data with `model`, `labels` and `args` as for it (the
 models then run for this figure only). The deviation is any of [`DeviationSpec`](@ref):
-`deviation` (`:relative`, `:log`, `:smape`, `:smae`, `:srl`, `:absolute`), `deviation_unit`,
+`deviation` (`:relative`, `:log`, `:asinh`, `:smape`, `:smae`, `:srl`, `:absolute`), `deviation_unit`,
 `absolute_value`, `alpha` and `epsilon`. `style`, `colormap`, `unitformat`, `label_style`, `size`,
 `backend` and `spec` are those of every figure (see [`plot_comparison`](@ref)).
 """

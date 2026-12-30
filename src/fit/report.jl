@@ -59,6 +59,7 @@ function deviation_text(spec)
     formula = Dict(
         :relative => "(exp - calc) / exp",
         :log => "ln(exp / calc)",
+        :asinh => "asinh(exp / 2s) - asinh(calc / 2s)",
         :smape => "2 |exp - calc| / (|exp| + |calc|)",
         :smae => "smooth absolute relative error",
         :srl => "smooth relative error",

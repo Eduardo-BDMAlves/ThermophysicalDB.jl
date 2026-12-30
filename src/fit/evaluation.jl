@@ -41,7 +41,7 @@ function FitEvaluation(p::FitProblem, θ::Vector{Float64}, subset::Symbol)
         estimated = Vector{Bool}(undef, n)
         calc = group_calculated(g, model, range, Float64; estimated)
         balance = isempty(p.balance) ? 1.0 : p.balance[i]
-        spec = deviation_of(p.deviation, g.property)
+        spec = deviation_of(p.deviation, g)
         out = (; residuals, deviations, weights)
         total, missed = add_residuals!(out, k, p, g, range, calc, estimated, spec, balance)
         k += n
@@ -81,7 +81,7 @@ function add_residuals!(out, k::Int, p, g, range, calc, estimated, spec, balance
     lost = 0
     @inbounds for j = 1:n
         q = range[j]
-        r = factor * deviation_value(spec.kind, g.y[q], calc[j], spec.alpha, spec.epsilon)
+        r = factor * deviation_value(spec, g.y[q], calc[j])
         spec.absolute_value && (r = abs(r))
         lost += estimated[j] || !isfinite(r)
         v = isnan(r) ? p.penalty : r

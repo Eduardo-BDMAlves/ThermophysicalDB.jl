@@ -14,7 +14,7 @@ The two parts of the relative scale of each group (`σ²` of its points) that th
   - `measurement`: the standard uncertainty of the measurements, the median of the relative
     uncertainty of the points divided by `k = 2` (`NaN` when the data have none);
   - `model`: how far the model is from the data, `1.4826` times the median of `|log(calculated /
-    measured)|`, or of `|(calculated - measured) / measured|` for the points of a property that changes
+    measured)|`, or of the deviation `:asinh` of [`DeviationSpec`](@ref) for a property that can change
     sign (`NaN` for a group with fewer than $BALANCE_MIN_POINTS points, where it would be an estimate of a
     handful of numbers).
 
@@ -36,11 +36,17 @@ function group_scales(p::FitProblem, θ::AbstractVector{<:Real}; subset::Symbol 
         length(range) >= BALANCE_MIN_POINTS || continue
         calc = group_calculated(g, model, range, Float64)
         logs = Float64[]
+        # a property that changes sign has no logarithm
+        signed = !positive_property(g.property)
+        spec = with_scale(DeviationSpec(:asinh), g.y)
         for (j, c) in zip(range, calc)
             y = g.y[j]
-            (isfinite(c) && isfinite(y) && y != 0) || continue
-            # a property that changes sign has no logarithm: its relative deviation, close to it
-            push!(logs, c > 0 && y > 0 ? abs(log(c / y)) : abs((c - y) / y))
+            (isfinite(c) && isfinite(y)) || continue
+            if signed
+                push!(logs, abs(deviation_value(spec, y, c)))
+            elseif y != 0
+                push!(logs, c > 0 && y > 0 ? abs(log(c / y)) : abs((c - y) / y))
+            end
         end
         length(logs) >= BALANCE_MIN_POINTS && (modelled[i] = 1.4826 * median!(logs))
     end
@@ -225,7 +231,7 @@ function group_loss_vector(p::FitProblem, θ::AbstractVector{<:Real}, subset::Sy
             model,
             p.loss,
             subset_range(g, subset),
-            deviation_of(p.deviation, g.property),
+            deviation_of(p.deviation, g),
             p.penalty,
             p.data.mean,
             Float64,

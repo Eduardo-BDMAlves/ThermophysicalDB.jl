@@ -523,3 +523,81 @@ end
     # The weights make a difference: the weighted loss is not the plain one.
     @test objective(problem, θ) != objective(FitProblem(plain, model, parameters), θ)
 end
+
+@testitem "The properties of a fit share the states of the model" tags = [:unit] begin
+    using ThermophysicalDB, Clapeyron, ForwardDiff
+    using ThermophysicalDB: evaluate!, evaluate_near!
+    X = Base.get_extension(ThermophysicalDB, :ThermophysicalDBClapeyronExt)
+    keeping(m) = ClapeyronModel(
+        m.model,
+        m.constructor,
+        m.components,
+        merge(m.options, (; states = X.States())),
+    )
+    values_of(m, property, args; phase = "Liquid") =
+        evaluate!(zeros(length(first(args))), m, property, args; phase)
+    names = ["ethanol", "water"]
+    # (a cubic compiles much faster than a SAFT)
+    pure = ClapeyronModel(PR, names[1:1]; idealmodel = ReidIdeal)
+    kept = keeping(pure)
+    # two states, the first one twice
+    p, T = [1.0e5, 5.0e6, 1.0e5], [300.0, 330.0, 300.0]
+    explicit = [
+        name for (name, spec) in ThermophysicalDB.PROPERTY_REGISTRY[X.FAMILY] if
+        X.at_volume(spec.f) !== nothing
+    ]
+    @test length(explicit) == 15
+    for name in explicit
+        plain = values_of(pure, name, (p, T))
+        @test all(isfinite, plain) && values_of(kept, name, (p, T)) == plain
+    end
+    store = X.shared_states(kept, Float64, Val(1))
+    @test length(store.volumes) == 2
+    @test X.shared_states(pure, Float64, Val(1)) === nothing
+    # the saturation line
+    line = [
+        name for (name, spec) in ThermophysicalDB.PROPERTY_REGISTRY[X.FAMILY] if
+        X.from_saturation(spec.f) !== nothing && spec.args == (:temperature,)
+    ]
+    @test length(line) == 4
+    for name in line
+        @test values_of(kept, name, (T,)) ≈ values_of(pure, name, (T,)) rtol = 1.0e-12
+    end
+    @test length(store.saturations) == 2
+    boiling = "Boiling temperature at pressure P"
+    @test values_of(kept, boiling, (p,)) == values_of(pure, boiling, (p,))
+    # a mixture, and the densities next to the measured ones
+    mixture = ClapeyronModel(PR, names; idealmodel = ReidIdeal)
+    both = keeping(mixture)
+    args = (p, T, fill(0.4, 3), fill(0.6, 3))
+    for name in ("Speed of sound", "Molar heat capacity at constant pressure")
+        @test values_of(both, name, args) == values_of(mixture, name, args)
+    end
+    density = values_of(mixture, "Mass density", args)
+    near(m, guess) =
+        evaluate_near!(zeros(3), m, "Mass density", args, guess; phase = "Liquid")
+    @test near(both, density .* 1.01) ≈ density rtol = 1.0e-8
+    @test length(X.shared_states(both, Float64, Val(2)).near) == 2
+    # the derivative goes with the volume, and other parameters have other states
+    saft = ClapeyronModel(PCSAFT, names[1:1]; idealmodel = ReidIdeal)
+    e0 = saft.model.params.epsilon[1]
+    density_of(e, keep) = begin
+        model = Clapeyron.promote_model(typeof(e), saft.model)
+        model === saft.model && (model = deepcopy(model))
+        model.params.epsilon[1] = e
+        m = ClapeyronModel(model, saft.constructor, saft.components, saft.options)
+        keep && (m = keeping(m))
+        out = Vector{typeof(e)}(undef, 3)
+        evaluate!(out, m, "Mass density", (p, T); phase = "Liquid")
+        evaluate!(out, m, "Amount density", (p, T); phase = "Liquid")
+    end
+    slope(keep) = ForwardDiff.derivative(e -> density_of(e, keep), e0)
+    @test slope(true) == slope(false) && all(!iszero, slope(true))
+    other = ClapeyronModel(
+        deepcopy(kept.model),
+        kept.constructor,
+        kept.components,
+        kept.options,
+    )
+    @test isempty(X.shared_states(other, Float64, Val(1)).volumes)
+end

@@ -16,8 +16,9 @@ const LOG_PROPERTIES = (ACTIVITY_COEFFICIENT, INFINITE_DILUTION)
 
 The deviation of each property of a fit: a [`DeviationSpec`](@ref) (or its kind, `:log`) for each
 property named, and `default` for the others. `default = :auto` is the logarithm `ln(exp / calc)` for a positive
-property ([`positive_property`](@ref ThermophysicalDB.positive_property)) and the relative deviation for one that can
-change sign, such as an excess enthalpy or a virial coefficient, which may have no logarithm. The relative deviation
+property ([`positive_property`](@ref ThermophysicalDB.positive_property)) and `:asinh` for one that can
+change sign, such as an excess enthalpy or a virial coefficient, which may have no logarithm: it is the logarithm far
+from zero and a difference close to it, with a scale from the measured values of each group. The relative deviation
 `(exp - calc) / exp` has no bound where the model is above the data but never passes 100 % where it is below, so it
 pulls the model down; the logarithm weighs half and twice the value alike, and both are the same for small deviations.
 With another `default`, the activity coefficients still take `:log` unless they are named.
@@ -87,7 +88,7 @@ deviation_of(d::DeviationSpec, ::AbstractString) = d
 function deviation_of(d::PropertyDeviations, property::AbstractString)
     haskey(d.of, property) && return d.of[property]
     d.default === nothing || return d.default
-    return DeviationSpec(positive_property(property) ? :log : :relative)
+    return DeviationSpec(positive_property(property) ? :log : :asinh)
 end
 
 # The names of the user that no group of the data has: a mistake that would otherwise do nothing.

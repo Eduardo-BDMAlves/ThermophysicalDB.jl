@@ -778,7 +778,7 @@ function departure_residuals!(
 )
     # the deviation of each group and the factor of its unit
     specs = map(data.groups) do g
-        spec = ThermophysicalDB.deviation_of(s.deviation, g.property)
+        spec = ThermophysicalDB.deviation_of(s.deviation, g)
         return spec, ThermophysicalDB.unit_factor(spec)
     end
     unsolved = Threads.Atomic{Int}(0)
@@ -792,9 +792,7 @@ function departure_residuals!(
             point_value!(gradient, model, pairs, nθ, dg, g, i, points.offset[q])
         (estimated || !isfinite(value)) && Threads.atomic_add!(unsolved, 1)
         W = points.weight[q]
-        dev(c) =
-            factor *
-            ThermophysicalDB.deviation_value(spec.kind, g.y[i], c, spec.alpha, spec.epsilon)
+        dev(c) = factor * ThermophysicalDB.deviation_value(spec, g.y[i], c)
         d = isfinite(value) ? dev(value) : NaN
         if !isfinite(d)
             r[q] = W * signed_root(s.loss, s.penalty)

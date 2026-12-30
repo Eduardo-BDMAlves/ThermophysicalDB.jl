@@ -281,7 +281,7 @@ function fit_statistics(
     for subset in options.subsets, (ig, g) in enumerate(data.groups)
         range = subset_range(g, subset)
         isempty(range) && continue
-        spec = deviation_spec(options, g.property)
+        spec = with_scale(deviation_spec(options, g.property), g.y)
         conds = statistics_conditions(g, range, context, model)
         calc = Vector{Float64}(undef, length(range))
         evaluate!(calc, model, g.property, Tuple(conds); phase = g.phase)

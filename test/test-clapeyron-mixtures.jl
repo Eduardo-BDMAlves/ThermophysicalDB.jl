@@ -422,6 +422,122 @@ end
     @test abs(X.measured_dew_temperature(model, p, z; guess = 1.03T) - T) < 0.05T
 end
 
+@testitem "A dew point is not an equilibrium of two dense phases" tags = [:clapeyron] begin
+    using ThermophysicalDB, Clapeyron
+    X = Base.get_extension(ThermophysicalDB, :ThermophysicalDBClapeyronExt)
+    names, z = ["carbon dioxide", "toluene"], [0.7, 0.3]
+    for eos in (PR, PCSAFT)
+        model = eos(names)
+        critical = X.critical_volume_of(model, z)
+        @test critical ≈ sum(z[i] * crit_pure(eos([names[i]]))[3] for i = 1:2) rtol =
+            1.0e-10
+        root(p, vl, vv; bubble = false) = X.measured_root(
+            :p0,
+            (p, vl * critical, vv * critical, z),
+            8.62e6,
+            model,
+            z,
+            bubble,
+        )
+        # the root of 437 MPa for a point measured at 8.62 MPa
+        @test root(4.37e8, 0.42, 0.33) === nothing
+        @test root(4.37e8, 0.42, 0.33; bubble = true) === nothing
+        # next to the critical point, a vapor of low density, and a dense one next to the measured point
+        @test root(2.0e7, 0.73, 0.85) !== nothing
+        @test root(1.0e5, 0.3, 200.0) !== nothing
+        @test root(9.0e6, 0.42, 0.33) !== nothing
+        # farther than any root of the point
+        @test root(9.0e8, 0.3, 200.0) === nothing
+        # the points of the model stay, from a measured value that is far from them
+        p = X.dew_pressure(model, 400.0, z)
+        for guess in (0.2p, p, 3p)
+            @test X.dew_pressure(model, 400.0, z; guess) ≈ p rtol = 1.0e-6
+        end
+    end
+end
+
+@testitem "A flash starts from its last solution, and the pures of an excess are calculated once" tags =
+    [:clapeyron] setup = [MixtureData] begin
+    using ForwardDiff
+    const F, X = ThermophysicalDB,
+    Base.get_extension(ThermophysicalDB, :ThermophysicalDBClapeyronExt)
+    T, p = 230.0, 3.0e6
+    fresh(k) = X.flash_solution(pr(k), T, p, 1, NaN, :liquid)
+    before = fresh(0.05)
+    @test X.flash_state(pr(0.05), T, p, 1, NaN) == before[1:2]
+    @test before[3] === :vle && before[1][1] > before[2][1]
+    key = X.flash_key(T, p)
+    starts = Dict{Any,Any}(key => (; a = before[1], b = before[2], equilibrium = :vle))
+    after = X.continued_flash(pr(0.08), T, p, starts, key)
+    @test after[1] ≈ fresh(0.08)[1] rtol = 1.0e-7
+    @test after[2] ≈ fresh(0.08)[2] rtol = 1.0e-7
+    # without a start, or with one far away, the search is the one from the beginning
+    @test X.continued_flash(pr(0.08), T, p, nothing, key) === nothing
+    @test X.continued_flash(pr(0.08), T, 2p, starts, X.flash_key(T, 2p)) === nothing
+    starts[key] = (; a = [0.999, 0.001], b = [0.5, 0.5], equilibrium = :vle)
+    @test X.continued_flash(pr(0.08), T, p, starts, key) === nothing
+    # a fit keeps the flashes that it solved
+    model = ClapeyronModel(pr(0.05); molar_mass = :clapeyron)
+    recipe = F.ClapeyronRecipe(model, nothing, ())
+    kept = ClapeyronModel(
+        model.model,
+        model.constructor,
+        model.components,
+        (; states = X.States(), starts = recipe.starts),
+    )
+    conditions = ([T, T], [p, p], [1, 2])
+    x = F.evaluate!(zeros(2), kept, X.FLASH_PROPERTY, conditions; phase = "Liquid")
+    @test x ≈ before[1]
+    F.keep_starts!(recipe, kept)
+    @test recipe.starts[key].a ≈ before[1] && recipe.starts[key].b ≈ before[2]
+    # the excess properties, with the pure fluids at two states
+    args = ([1.0e5, 1.0e5, 2.0e5], [300.0, 300.0, 320.0], [0.2, 0.7, 0.5], [0.8, 0.3, 0.5])
+    for (name, f) in (
+        ("Excess molar volume", X.excess_volume),
+        ("Excess molar enthalpy (molar enthalpy of mixing)", X.excess_enthalpy),
+    )
+        values = F.evaluate!(zeros(3), model, name, args; phase = "Gas")
+        @test values == [
+            f(
+                model.model,
+                args[1][i],
+                args[2][i],
+                [args[3][i], args[4][i]];
+                phase = :vapour,
+            ) for i = 1:3
+        ]
+    end
+end
+
+@testitem "A flash next to an azeotrope follows its last solution" tags = [:clapeyron] begin
+    using ThermophysicalDB, Clapeyron
+    X = Base.get_extension(ThermophysicalDB, :ThermophysicalDBClapeyronExt)
+    # carbon dioxide + ethane, with the critical constants here so that the test needs no file of Clapeyron
+    critical = (;
+        Tc = [304.1282, 305.322],
+        Pc = [7.3773e6, 4.8722e6],
+        Mw = [44.01, 30.069],
+        acentricfactor = [0.22394, 0.0995],
+    )
+    pr(k) = PR(
+        ["carbon dioxide", "ethane"];
+        userlocations = merge(critical, (; k = [0 k; k 0])),
+    )
+    T, p = 250.0, 2.125e6
+    a, b, equilibrium = X.flash_solution(pr(0.13), T, p, 1, NaN, :liquid)
+    start = X.FlashStart((a, b, equilibrium))
+    model = pr(0.128)
+    # the halfway point of the last phases has one phase alone with the new parameters
+    method = Clapeyron.MichelsenTPFlash(; equilibrium, x0 = a, y0 = b, second_order = true)
+    @test X.two_phases(X.clapeyron_flash(model, T, p, (a .+ b) ./ 2, method)) === nothing
+    continued = X.continued_flash(model, T, p, start)
+    searched = X.flash_solution(model, T, p, 1, NaN, :liquid)
+    @test continued[1] ≈ searched[1] rtol = 1.0e-7
+    @test continued[2] ≈ searched[2] rtol = 1.0e-7
+    # the other side of the azeotrope is another equilibrium
+    @test X.continued_flash(model, T, p, X.FlashStart((b, a, equilibrium))) === nothing
+end
+
 @testitem "The bubble and dew points of a fit start from their last solutions" tags =
     [:clapeyron] setup = [MixtureData] begin
     const F, X = ThermophysicalDB,

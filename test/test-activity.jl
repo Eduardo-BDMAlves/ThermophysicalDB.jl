@@ -3,13 +3,13 @@
     using ThermophysicalDB: deviation_of, deviation_text, pooled_groups, property_deviations
     gamma, dilute = "Activity coefficient", "Activity coefficient at infinite dilution"
     rho = "Mass density"
-    # the logarithm for a positive property and the relative deviation for one that changes sign
+    # the logarithm for a positive property and `:asinh` for one that changes sign
     d = property_deviations(PropertyDeviations())
     @test deviation_of(d, gamma).kind === :log && deviation_of(d, dilute).kind === :log
     @test deviation_of(d, rho).kind === :log
     @test deviation_of(d, "Excess molar enthalpy (molar enthalpy of mixing)").kind ===
-          :relative
-    @test deviation_of(d, "2nd virial coefficient").kind === :relative
+          :asinh
+    @test deviation_of(d, "2nd virial coefficient").kind === :asinh
     # with a default of the user, the activity coefficients keep the logarithm
     relative = PropertyDeviations(; default = :relative)
     @test deviation_of(relative, rho).kind === :relative
@@ -293,4 +293,56 @@ end
             Clapeyron.excess(model, 101325.0, 320.0, [0.3, 0.7], isobaric_heat_capacity)
         @test value ≈ expected rtol = 1e-3
     end
+end
+
+@testitem "The deviation of a property that changes sign" tags = [:unit, :fast] begin
+    using ThermophysicalDB, ForwardDiff
+    using ThermophysicalDB: deviation_value, with_scale
+    spec = DeviationSpec(:asinh; unit = :fraction, scale = 1.0)
+    # far from zero it is the logarithm, for both signs
+    @test deviation_value(spec, 2.0e4, 1.0e4) ≈ log(2) rtol = 1.0e-7
+    @test deviation_value(spec, -2.0e4, -1.0e4) ≈ -log(2) rtol = 1.0e-7
+    # close to zero it is the difference over twice the scale
+    @test deviation_value(spec, 1.0e-3, -2.0e-3) ≈ 1.5e-3 rtol = 1.0e-5
+    @test deviation_value(spec, 0.0, 0.0) == 0
+    # a model with the wrong sign has a finite deviation that says which way to go
+    @test deviation_value(spec, 100.0, -100.0) > deviation_value(spec, 100.0, -10.0) > 0
+    # its slope in the calculated value is never zero or infinite, also at zero
+    slope(c) = ForwardDiff.derivative(x -> deviation_value(spec, 1.0, x), c)
+    @test slope(0.0) ≈ -0.5
+    @test all(c -> -0.5 <= slope(c) < 0, (-1.0e3, -1.0, 1.0, 1.0e3))
+    # without a scale it is 10 % of the median of the measured sizes, without zeros and NaN
+    measured = [-10.0, 0.0, 20.0, 30.0, NaN]
+    @test with_scale(DeviationSpec(:asinh), measured).scale ≈ 2.0
+    @test with_scale(spec, measured) === spec
+    @test with_scale(DeviationSpec(:log), measured) === DeviationSpec(:log)
+    @test with_scale(DeviationSpec(:asinh), [0.0, 0.0]).scale == 1.0
+    @test deviation([20.0, -10.0], [10.0, 10.0]; kind = :asinh, scale = 2.0) ≈
+          100 .* [asinh(5) - asinh(2.5), -2asinh(2.5)]
+    @test deviation(measured, zeros(5); kind = :asinh)[3] ≈ 100 * asinh(5)
+    @test_throws ArgumentError DeviationSpec(:asinh; scale = 0.0)
+    @test_throws ArgumentError DeviationSpec(:asinh; scale = Inf)
+end
+
+@testitem "The scale of a group is that of all its points" tags = [:unit, :fast] begin
+    using ThermophysicalDB
+    using ThermophysicalDB: FitGroup, deviation_of
+    # the training points are small and the test points large
+    y = [1.0, -2.0, 3.0, 40.0, 50.0]
+    T = collect(300.0:304.0)
+    name = "Excess molar enthalpy (molar enthalpy of mixing)"
+    group = FitGroup(
+        name,
+        "Liquid",
+        "J/mol",
+        1.0,
+        (:temperature,),
+        (T,),
+        y,
+        ones(Int32, 5),
+        (1:3, 4:3, 4:5),
+        1.0,
+    )
+    spec = deviation_of(PropertyDeviations(), group)
+    @test spec.kind === :asinh && spec.scale ≈ 0.3
 end

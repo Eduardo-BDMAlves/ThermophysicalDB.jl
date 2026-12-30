@@ -305,7 +305,7 @@ end
     weighted = with_balance(prob, [1.0, 2.0, 1.0])
     kept = fit_parameters(weighted; optimizer = OptimizationOptimJL.LBFGS(), maxiters = 5)
     @test kept.problem.balance == [1.0, 2.0, 1.0]
-    # a property that is negative has a scale too, that of its relative deviation
+    # a property that is negative has a scale too, that of its `:asinh` deviation (of 10 % of the median, 1.25e-7)
     negative = FunctionModel("Excess molar volume" => ((p, T) -> -1.0e-6))
     group = deepcopy(data.groups[1])
     signed = FitGroup(
@@ -320,7 +320,8 @@ end
         _ -> negative,
         ParameterSpace(a = 1.0),
     )
-    @test ThermophysicalDB.group_scales(alone, [1.0]).model[1] ≈ 1.4826 * 0.2
+    @test ThermophysicalDB.group_scales(alone, [1.0]).model[1] ≈
+          1.4826 * (asinh(5) - asinh(4))
     # A slower balance (damping) moves the weights less in the first round.
     slow = fit_parameters(
         prob;

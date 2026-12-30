@@ -323,14 +323,12 @@ function fit_residuals(
         n = length(range)
         n == 0 && continue
         calc = group_calculated(g, model, range, T; estimated = Vector{Bool}(undef, n))
-        spec = deviation_of(p.deviation, g.property)
+        spec = deviation_of(p.deviation, g)
         factor = unit_factor(spec)
         c = (isempty(p.balance) ? 1.0 : p.balance[i]) * g.scale * (data.mean ? 1 / n : 1.0)
         weighted = !isempty(g.weights)
         for k = 1:n
-            r =
-                factor *
-                deviation_value(spec.kind, g.y[range[k]], calc[k], spec.alpha, spec.epsilon)
+            r = factor * deviation_value(spec, g.y[range[k]], calc[k])
             spec.absolute_value && (r = abs(r))
             v = isnan(r) ? T(p.penalty) : r
             w = weighted ? c * g.weights[range[k]] : c
@@ -396,7 +394,9 @@ function block_jacobian(f::F, z::Vector{Float64}) where {F}
             seed = ntuple(k -> Float64(first_ + k - 1 == i), Val(JACOBIAN_BLOCK))
             duals[i] = JacobianDual(z[i], ForwardDiff.Partials(seed))
         end
-        values = f(duals)
+        # The compiler does not see `f` from here. Compiled inside a whole fit, the model with dual numbers took it more than
+        # 17 minutes; on its own it takes seconds.
+        values = invokelatest(f, duals)
         first_ == 1 && (J = Matrix{Float64}(undef, length(values), n))
         fill_block!(J, values, first_)
     end

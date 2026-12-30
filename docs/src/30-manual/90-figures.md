@@ -81,7 +81,7 @@ The markers tell the references apart (filled shapes first, then open ones), the
 plot_comparison(d; model = kell, marker_by = :year_group)
 ```
 
-Other deviations are one keyword away: `deviation = :log`, `:smape`, `:smae`, `:srl` or `:absolute`, `deviation_unit = :ppm`, and `absolute_value = true` for the absolute value of any of them. See [`DeviationSpec`](@ref).
+Other deviations are one keyword away: `deviation = :log`, `:asinh`, `:smape`, `:smae`, `:srl` or `:absolute`, `deviation_unit = :ppm`, and `absolute_value = true` for the absolute value of any of them. See [`DeviationSpec`](@ref).
 
 ## Several models
 

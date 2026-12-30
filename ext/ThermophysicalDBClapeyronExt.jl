@@ -307,6 +307,24 @@ function ThermophysicalDB.evaluate!(
     spec.phased &&
         is_ideal_gas(phase) &&
         return evaluate_loop!(out, spec.f, ideal_part(m.model), true, ph, args)
+    # a number of the substance is the same at every point
+    isempty(args) &&
+        n > 1 &&
+        return fill!(
+            out,
+            only(
+                evaluate_loop!(
+                    similar(out, 1),
+                    spec.f,
+                    calculated(m),
+                    spec.phased,
+                    ph,
+                    args,
+                ),
+            ),
+        )
+    shared = shared_loop!(out, spec.f, m, ph, args, Val(1))
+    shared === nothing || return shared
     return evaluate_loop!(out, spec.f, calculated(m), spec.phased, ph, args)
 end
 
@@ -734,7 +752,9 @@ function (r::ClapeyronRecipe)(p::NamedTuple)
         model,
         template.constructor,
         template.components,
-        template.options,
+        # a fresh model has no solved states yet
+        is_correlation(template) ? template.options :
+        merge(template.options, (; states = States())),
     )
 end
 
@@ -801,7 +821,7 @@ function clapeyron_estimation(problem::FitProblem, recipe::ClapeyronRecipe, subs
             group_estimation_data(
                 g,
                 range,
-                point_loss(problem, g.property),
+                point_loss(problem, g),
                 problem.data.mean,
                 balance,
             ),
@@ -877,9 +897,16 @@ function enthalpy_vap(model, T)
         NaN
     end
     (isfinite(value) || !Clapeyron.has_a_res(model)) && return value
-    _, vl, vv = pure_saturation(Clapeyron.saturation_pressure, model, T)
-    return Clapeyron.VT_enthalpy_res(model, vv, T) - Clapeyron.VT_enthalpy_res(model, vl, T)
+    return saturation_enthalpy(
+        model,
+        T,
+        pure_saturation(Clapeyron.saturation_pressure, model, T),
+    )
 end
+# The same from the state `(p, V_liquid, V_vapor)` of the saturation at `T`.
+saturation_enthalpy(model, T, state) =
+    Clapeyron.VT_enthalpy_res(model, state[3], T) -
+    Clapeyron.VT_enthalpy_res(model, state[2], T)
 entropy_vap(model, T) = enthalpy_vap(model, T) / T
 
 # The heat capacity of the saturated liquid along its saturation line, `T (dS/dT)` there:
@@ -887,7 +914,14 @@ entropy_vap(model, T) = enthalpy_vap(model, T) / T
 # Rowlinson and Swinton, Liquids and Liquid Mixtures, 3rd ed., 1982, chapter 2.
 function saturation_heat_capacity(model, T; phase = :liquid)
     phase in (:liquid, :stable, :unknown) || return oftype(float(T), NaN)
-    _, vl, vv = pure_saturation(Clapeyron.saturation_pressure, model, T)
+    return saturation_heat_capacity_at(
+        model,
+        T,
+        pure_saturation(Clapeyron.saturation_pressure, model, T),
+    )
+end
+function saturation_heat_capacity_at(model, T, state)
+    _, vl, vv = state
     isfinite(vl) && isfinite(vv) || return vl * oftype(float(T), NaN)
     slope =
         (Clapeyron.VT_entropy(model, vv, T) - Clapeyron.VT_entropy(model, vl, T)) /
@@ -947,6 +981,8 @@ critical_pressure(model) = Clapeyron.crit_pure(model)[2]
 critical_volume(model) = Clapeyron.crit_pure(model)[3]
 
 normal_boiling_temperature(model) = saturation_temperature(model, 101325.0)
+
+include("clapeyron/shared_states.jl")
 
 # The signatures of Clapeyron are `f(model, p, T; phase)`, the order of the default arguments.
 function __init__()
