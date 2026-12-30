@@ -15,6 +15,7 @@ exclude = [
   # These publishers (Wiley, Taylor & Francis) answer a link checker with 403 although the articles are there
   "^https://doi.org/10.1002/jcc.26842$",
   "^https://doi.org/10.1029/2000WR900350$",
+  "^https://doi.org/10.1080/01621459.1988.10478575$",
   "^https://doi.org/10.1081/PRE-120024426$"
 ]
 
