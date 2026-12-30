@@ -22,7 +22,7 @@
             x = length(names) == 1 ? () : (0.4, 0.6)
             args = p === nothing ? (t, x...) : (p, t, x...)
             state = p === nothing ? (;) : (; pressure = p / 1000)
-            composition = isempty(x) ? (;) : (; composition = (keys[1] => 0.4,))
+            composition = isempty(x) ? (;) : (; composition = (0.4,))
             add_measurement!(
                 e;
                 property,

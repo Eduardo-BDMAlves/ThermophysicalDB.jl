@@ -29,6 +29,9 @@ struct CriticalConstants
     density::Union{CriticalValue,Nothing}
 end
 
+# The critical temperature (K) that is a parameter of a model of a pure fluid, `NaN` for a model without one.
+model_critical_temperature(model) = NaN
+
 critical_pair(c::CriticalConstants) =
     c.temperature === nothing || c.pressure === nothing ? nothing :
     (; T = Float64(c.temperature.value), p = Float64(c.pressure.value))

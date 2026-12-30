@@ -129,7 +129,7 @@ function ThermophysicalDB.ClapeyronModel(
     molar_mass = :pubchem,
     database = nothing,
 )
-    names = String.(model.components)
+    names = String.(Clapeyron.component_list(model))
     is_correlation(model) && return wrap_correlation(
         model,
         typeof(model).name.wrapper,
@@ -148,6 +148,16 @@ function ThermophysicalDB.ClapeyronModel(
 end
 
 # The critical point and the saturation pressure of the model, for the regions of the statistics of a fit.
+# A cubic, or an equation with a cubic part, has its critical temperature as a parameter, and so has a Helmholtz
+# equation of a pure fluid.
+function ThermophysicalDB.model_critical_temperature(m::ClapeyronModel)
+    is_mixture(m) && return NaN
+    model = m.model
+    model isa Clapeyron.SingleFluid && return Float64(model.properties.Tc)
+    hasproperty(model, :params) && hasproperty(model.params, :Tc) || return NaN
+    return Float64(first(model.params.Tc.values))
+end
+
 function ThermophysicalDB.region_context(m::ClapeyronModel)
     # an equation with no liquid takes the critical point of its parameters
     if m.model isa Clapeyron.SecondVirialModel
@@ -277,9 +287,45 @@ function ThermophysicalDB.evaluate_near!(
     estimated::Union{Nothing,AbstractVector{Bool}} = nothing,
 )
     estimated === nothing || fill!(estimated, false)
-    is_mixture(m) || return ThermophysicalDB.evaluate!(out, m, property, args; phase)
+    is_mixture(m) || return pure_evaluate_near!(out, m, property, args, guess; phase)
     mixture_evaluate!(out, m, property, args; phase, guess)
     estimated === nothing || estimate_missing!(out, estimated, m, property, args, guess)
+    return out
+end
+
+# The densities of a pure fluid from the root next to each value of `guess` (`NaN`: the root of the phase, or the
+# stable one). The other properties do not use the measured values.
+function pure_evaluate_near!(out, m, property, args, guess; phase)
+    default() = ThermophysicalDB.evaluate!(out, m, property, args; phase)
+    (is_correlation(m) || is_ideal_gas(phase)) && return default()
+    f = property_spec(FAMILY, property).f
+    ph = phase_of(m, phase)
+    model = calculated(m)
+    (is_density(f) && ph !== nothing && length(args) == 2 && in_volume(model)) ||
+        return default()
+    all(isnan, guess) && return default()
+    length(guess) == length(out) && all(c -> length(c) == length(out), args) || throw(
+        DimensionMismatch(
+            "the conditions have $(join(map(length, args), ", ")) values, the guesses $(length(guess)) and the output $(length(out))",
+        ),
+    )
+    shared = shared_loop!(out, f, m, ph, args, Val(1); guess)
+    shared === nothing || return shared
+    return near_density_loop!(out, f, model, ph, args, guess)
+end
+
+function near_density_loop!(out, f::F, model, phase::Symbol, args, guess) where {F}
+    nan = convert(eltype(out), NaN)
+    z = Clapeyron.SA[1.0]
+    @inbounds for i in eachindex(out)
+        p, T, value = args[1][i], args[2][i], Float64(guess[i])
+        out[i] = try
+            isnan(value) ? f(model, p, T; phase) :
+            near_volume(f, model, p, T, z, measured_volume(f, model, z, value), phase)
+        catch err
+            numerical_failure(err) ? nan : rethrow()
+        end
+    end
     return out
 end
 
@@ -742,8 +788,7 @@ function (r::ClapeyronRecipe)(p::NamedTuple)
         promoted = Clapeyron.promote_model(eltype(θ), template.model)
         promoted === template.model ? deepcopy(promoted) : promoted
     end
-    r.estimation === nothing ||
-        Clapeyron._set_eos_parameters!(model, r.estimation, θ[1:nclapeyron])
+    r.estimation === nothing || set_estimated!(model, r.estimation, θ[1:nclapeyron])
     for (k, (_, own)) in enumerate(r.own)
         set_own!(model, own, θ[nclapeyron+k])
     end

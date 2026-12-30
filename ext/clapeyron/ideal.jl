@@ -274,6 +274,41 @@ function recombine_model!(model::OwnRecombine)
     return model
 end
 
+# SAFT-VRQ Mie has no sites, and `recombine!` of Clapeyron 0.6.32 asks for them. The rules are those of its
+# constructor (`transform_params`).
+function recombine_model!(model::Clapeyron.SAFTVRQMieModel)
+    params = model.params
+    Clapeyron.recombine!(model.idealmodel)
+    Clapeyron.sigma_LorentzBerthelot!(params.sigma)
+    Clapeyron.epsilon_HudsenMcCoubrey!(params.epsilon, params.sigma)
+    Clapeyron.lambda_LorentzBerthelot!(params.lambda_a)
+    Clapeyron.lambda_LorentzBerthelot!(params.lambda_r)
+    return model
+end
+
+# The values `θ` of the parameters of an `EstimationModel` in `model`, and its cross terms calculated again.
+set_estimated!(model, estimation, θ) = Clapeyron._set_eos_parameters!(model, estimation, θ)
+
+# Clapeyron ends with its `recombine!`, which fails for SAFT-VRQ Mie (above)
+function set_estimated!(model::Clapeyron.SAFTVRQMieModel, estimation, θ)
+    chosen = estimation.toestimate
+    for (k, places) in enumerate(chosen.range_indices)
+        param = getproperty(model.params, chosen.params[k])
+        for (place, value) in zip(chosen.indices[k], view(θ, places))
+            Clapeyron.__modify_param!(
+                param,
+                place,
+                value,
+                chosen.factor[k],
+                chosen.recombine[k],
+                chosen.symmetric[k],
+                chosen.cross_assoc[k],
+            )
+        end
+    end
+    return recombine_model!(model)
+end
+
 function recombine_model!(model::Clapeyron.LJSAFTModel)
     Clapeyron.recombine!(model)
     Clapeyron.epsilon_LorentzBerthelot!(model.params.T_tilde)

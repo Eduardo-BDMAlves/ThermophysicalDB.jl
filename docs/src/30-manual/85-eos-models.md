@@ -864,6 +864,13 @@ solver of a bubble or a dew point starts from the measured value of the point
 value is still the root of the model. Then the default method of Clapeyron from its own start is
 tried, and its fugacity method.
 
+The densities of a mixture start from the measured value too, so a point keeps the root of the measured
+phase. For a pure fluid this is done where the source gives the phase as `Fluid` and the temperature is
+below the critical one: next to the vapor pressure the stable root jumps from the liquid to the gas when the parameters
+change a little, which is a step in the loss that a solver with derivatives cannot cross. The critical
+temperature is the measured one, in the points or in the database, or else the one that the model has as a
+parameter. When neither is known, every density starts from its measured value.
+
 A point that none of them finds is, almost always, a point outside the phase envelope of the model
 at those parameters: no start finds a root that does not exist, and a continuation from a solved
 neighbour of the same series loses the branch at its first step (propane + oxygen at

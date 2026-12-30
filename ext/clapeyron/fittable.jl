@@ -32,7 +32,7 @@ function check_fittable(m::ClapeyronModel)
         value = try
             # a fit calculates the cross parameters of its models again
             is_multifluid(model) || recombine_model!(deepcopy(model))
-            checked_value(model, f, r)
+            checked_value(with_activity_start(model), f, r)
         catch err
             # Clapeyron fails in several ways: an undefined name, a missing method, a field of `nothing`
             err isa InterruptException && rethrow()
@@ -46,6 +46,20 @@ function check_fittable(m::ClapeyronModel)
             "Clapeyron $(pkgversion(Clapeyron)) does not calculate $(join(last.(part_names(model)), " + ")) for $(join(m.components, " + ")), so there is nothing to fit ($cause); take another equation, mixing rule or translation",
         ),
     )
+end
+
+# `model` with the start of a fit in the pair parameters of an activity model that cannot be calculated where they are
+# zero (van Laar is 0/0 there).
+function with_activity_start(model)
+    activity = activity_of(model)
+    (activity === nothing || !one_sign(activity)) && return model
+    started = deepcopy(model)
+    params = activity_of(started).params
+    for param in (params.A12, params.A21)
+        all(iszero, param.values) &&
+            fill!(param.values, activity_parameters(activity).start[:A])
+    end
+    return started
 end
 
 # An activity model that Clapeyron stops with an error, whatever its parameters.

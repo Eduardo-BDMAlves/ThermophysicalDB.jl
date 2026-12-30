@@ -25,6 +25,9 @@ pressure (an isochore, see [`StateTable`](@ref)), whose pressure is then `NaN`, 
 others; it is empty when no point of the group does (see [`state_pressure`](@ref)).
 `region` is `:near_critical` for the points near the critical point, which are a group of their own
 (see [`CriticalRegion`](@ref)), and `:all` for the others.
+`critical_temperature` is the critical temperature (K) of a pure fluid, measured or a parameter of the model,
+and `NaN` when neither is known and for a mixture. It says which densities start from the measured value
+(see [`start_values`](@ref)).
 """
 struct FitGroup{N}
     property::String
@@ -41,6 +44,7 @@ struct FitGroup{N}
     uncertainty::Vector{Float64}
     density::Vector{Float64}
     region::Symbol
+    critical_temperature::Float64
 end
 
 # A group without the weights of the points (every point counts the same) and, then, without
@@ -148,6 +152,7 @@ FitGroup(
     uncertainty,
     density,
     :all,
+    NaN,
 )
 
 Base.length(g::FitGroup) = length(g.y)
@@ -552,6 +557,11 @@ function fit_data(
         states === false ? nothing : state_density(d, Float64(state_molar_mass(model)))
     weighted = weights === :uncertainty
     names = if property === nothing
+        isempty(properties(d)) && throw(
+            ArgumentError(
+                "there are no points to fit: the selection is empty with these filters",
+            ),
+        )
         known = filter(properties(d)) do n
             supports_property(model, n) || mixture && supports_relative(model, n)
         end
@@ -764,11 +774,12 @@ function fit_data(
     end
     # the values of one experiment are in the same subset: the one of its first group
     link === nothing || split === nothing || same_subsets!(all_subsets, entries, link)
-    region, saturation = located_region(
-        critical_region,
-        model,
-        critical_lookup(d, source, something(component_keys, components, Some(nothing))),
-    )
+    substance = something(component_keys, components, Some(nothing))
+    region, saturation =
+        located_region(critical_region, model, critical_lookup(d, source, substance))
+    Tc =
+        !mixture && any(e -> is_density(e[1]), entries) ?
+        known_critical_temperature(d, source, substance, model) : NaN
     groups = FitGroup[]
     for (e, (name, phase, args, rows)) in enumerate(entries)
         subsets = all_subsets[e]
@@ -810,6 +821,8 @@ function fit_data(
             point_weights,
             relative_uncertainty(uncertainty_column[rows], value_column[rows]),
             group_density(density_column, rows, args, condition),
+            :all,
+            Tc,
         )
         append!(groups, region_groups(whole, model, region, saturation, mean))
     end
@@ -872,20 +885,36 @@ critical_lookup(d, source, names) =
         Some(nothing),
     )
 
-database_critical_point(source, names) = nothing
-database_critical_point(::Union{Database,DatabaseView}, ::Nothing) = nothing
-function database_critical_point(source::Union{Database,DatabaseView}, names)
+database_critical_point(source, names) = critical_pair(database_constants(source, names))
+
+# The critical constants measured for the compound in `names` in the database of `source`, or `nothing`.
+database_constants(source, names) = nothing
+database_constants(::Union{Database,DatabaseView}, ::Nothing) = nothing
+function database_constants(source::Union{Database,DatabaseView}, names)
     db = source isa Database ? source : source.database
     try
         found = points(db; component = names, exact = true, match = :all)
-        return critical_pair(
-            critical_constants(experimental_values(found, :experimental, nothing)),
-        )
+        return critical_constants(experimental_values(found, :experimental, nothing))
     catch err
         # a compound or a property that the database does not have
         err isa ArgumentError || rethrow()
         return nothing
     end
+end
+
+# The critical temperature of a pure fluid: the measured one, in the points of `d` or in the database of `source`,
+# or else the one that is a parameter of the model; `NaN` when neither is known.
+function known_critical_temperature(d, source, names, model)
+    measured(c) = c === nothing || c.temperature === nothing ? NaN : c.temperature.value
+    for T in (
+        () -> measured(critical_constants(d, :median)),
+        () -> measured(database_constants(source, names)),
+        () -> model_critical_temperature(model),
+    )
+        value = Float64(T())
+        isfinite(value) && return value
+    end
+    return NaN
 end
 
 # The data with other weights of the properties or another region near the critical point, as `fit_data`
@@ -1595,11 +1624,43 @@ function group_calculated(
         model,
         g.property,
         conds,
-        view(g.y, range);
+        start_values(g, range);
         phase = g.phase,
         estimated,
     )
     return calc
+end
+
+# The densities of a fluid, which have one value for each root of an equation of state.
+const DENSITIES = ("Mass density", "Amount density", "Molar volume")
+is_density(property::AbstractString) = property in DENSITIES
+
+# Whether the critical temperature decides which points of a property and phase start from the measured value.
+starts_by_temperature(property, phase) = startswith(phase, "Fluid") && is_density(property)
+
+"""
+    start_values(g::FitGroup, range) -> AbstractVector
+
+The measured values from which a model starts its search at the points `range` of `g` (the `guess` of
+[`evaluate_near!`](@ref)), `NaN` where it starts from its own estimate.
+
+The source calls a pure fluid `Fluid` when it does not say whether it is the liquid or the gas. Below the
+critical temperature an equation can have both roots at the pressure and temperature of such a point. The stable
+one changes with the parameters next to the vapor pressure: the density jumps from the liquid to the gas, the loss
+has a step, and a solver with derivatives stops before it. The root next to the measured density is the
+one of the measured phase, and it moves smoothly. The density of a pure fluid starts from
+the measured value in the points of `Fluid` below the critical temperature, or in every point when no critical
+temperature is known. The points of a mixture always start from the measured value.
+"""
+function start_values(g::FitGroup, range::UnitRange{Int})
+    y = view(g.y, range)
+    Tc = g.critical_temperature
+    it = findfirst(==(:temperature), g.args)
+    is_density(g.property) || return y
+    (isfinite(Tc) && it !== nothing) || return y
+    starts_by_temperature(g.property, g.phase) || return fill(NaN, length(range))
+    T = view(g.conditions[it], range)
+    return [T[i] < Tc ? y[i] : NaN for i in eachindex(y, T)]
 end
 
 """

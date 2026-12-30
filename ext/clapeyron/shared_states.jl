@@ -136,9 +136,17 @@ function nearest_volume!(volumes::Dict{K,T}, key::K, model, x, vol0::Float64) wh
 end
 
 # The volume of the measured value of a density, as the functions of the registry start from it.
-measured_volume(::typeof(mixture_volume), model, x, guess) = guess
-measured_volume(::typeof(mixture_molar_density), model, x, guess) = inv(guess)
-measured_volume(::typeof(mixture_mass_density), model, x, guess) =
+const VolumeFunction = Union{typeof(Clapeyron.volume),typeof(mixture_volume)}
+const MolarDensityFunction =
+    Union{typeof(Clapeyron.molar_density),typeof(mixture_molar_density)}
+const MassDensityFunction =
+    Union{typeof(Clapeyron.mass_density),typeof(mixture_mass_density)}
+
+is_density(f) = f isa Union{VolumeFunction,MolarDensityFunction,MassDensityFunction}
+
+measured_volume(::VolumeFunction, model, x, guess) = guess
+measured_volume(::MolarDensityFunction, model, x, guess) = inv(guess)
+measured_volume(::MassDensityFunction, model, x, guess) =
     Float64(Clapeyron.primalval(Clapeyron.molecular_weight(model, x))) / guess
 
 # ---- the saturation of a pure fluid -------------------------------------------------------------

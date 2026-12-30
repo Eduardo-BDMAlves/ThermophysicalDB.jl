@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning].
 
 ## [Unreleased]
 
+- **Changed values:** the density of a pure fluid in a fit is the root next to the measured value when the source calls the phase `Fluid` and the temperature is below the critical one. The critical temperature is the measured one, or that of the model (cubics, CPA); when neither is known, every density starts from its measured value. It was the stable root, which jumps from the liquid to the gas next to the vapor pressure: one point of propane out of 785 stopped the fit of PC-SAFT far from its best parameters. `evaluate` still gives the stable root.
+- The densities of a mixture with a cubic equation also take the root next to the measured value. Clapeyron solves the polynomial of a cubic and does not use the start it is given.
+- `RKPR`, `softSAFT2016` and `SAFTVRQMie` are fitted with derivatives, and so are the bubble pressures of `NRTL`. Some of these derivatives stopped with an error, or were wrong.
+- `fit_plan` takes `VanLaar`, `ADPCSAFT` and `DAPT`, which stopped with an error. An empty selection of points and an equation that Clapeyron gives finished (`XiangDeiters`) stop with a message that says so.
+- The fit of `SAFTVRQMie` and that of Sanchez-Lacombe with `SLKRule` no longer stop when they change a parameter. `ClapeyronModel` takes `SPUNG`.
 - A fit finds the volume of each state, and the saturation of a pure fluid at each temperature or pressure, once for all the properties of its points. An evaluation of the 3338 points of ethanol with PC-SAFT takes a third less time, with the same values and derivatives.
 - A bubble or dew point of a fit is no longer compared with an equilibrium of two dense phases far from the measured value. For carbon dioxide + toluene the solver gave 437 MPa for a dew pressure of 8.6 MPa. Such a point takes the estimate of the measured state.
 - The first fit of a mixture in a session no longer compiles the whole fit at once, which could take more than 17 minutes before the first step: the compiler takes the model and the residuals on their own.

@@ -106,6 +106,12 @@ function plan_model(
     end
     extra, names = package_values(chosen, length(components))
     built = eos(collect(String, components); chosen..., extra...)
+    # (`XiangDeiters`, `PropaneRef`, ...: the equation comes out ready, from the critical point or from an article)
+    built isa Clapeyron.SingleFluid && throw(
+        ArgumentError(
+            "$(nameof(eos)) makes a finished Helmholtz equation and has no parameters of a component to fit; calculate with it as `ClapeyronModel($(nameof(eos))(...))`, or fit the terms of an equation with `SingleFluid`",
+        ),
+    )
     combined = Tuple{Int,Int}[]
     if eos isa Type && !haskey(chosen, :assoc_options)
         combined = pairs_without_association(built)
@@ -152,7 +158,8 @@ const PLAN_COMBINING = :cr1
 function pairs_without_association(model)
     found = Tuple{Int,Int}[]
     hasproperty(model, :params) && hasproperty(model, :assoc_options) || return found
-    has_association(model.params) || return found
+    # (ADPCSAFT and DAPT associate without a volume)
+    has_association(model.params) && hasproperty(model.params, :bondvol) || return found
     options, volume = model.assoc_options, model.params.bondvol
     options isa Clapeyron.AssocOptions && options.combining === :nocombining || return found
     # (an equation of groups has the sites of its groups, not of the components)

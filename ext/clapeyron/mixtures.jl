@@ -592,6 +592,8 @@ end
 # the one next to it, so the solver starts from it (`vol0`); when that fails, the default search
 # runs. The value is still a root of the model.
 function near_volume(f::F, model, p, T, z, vol0, phase) where {F}
+    ignores_start(model) &&
+        return f(model, p, T, z; phase = nearest_phase(model, p, T, z, vol0, phase))
     value = try
         f(model, p, T, z; phase, vol0)
     catch err
@@ -599,6 +601,25 @@ function near_volume(f::F, model, p, T, z, vol0, phase) where {F}
     end
     return isfinite(value) ? value : f(model, p, T, z; phase)
 end
+
+# A cubic equation solves its polynomial, and Clapeyron does not use `vol0` in it, nor in a CPA without association,
+# which is its cubic part.
+ignores_start(model) = false
+ignores_start(::Clapeyron.DeltaCubicModel) = true
+ignores_start(model::Clapeyron.CPAModel) = !has_association(model.params)
+
+# The phase of the root next to the measured volume, for these equations.
+function nearest_phase(model, p, T, z, vol0, phase)
+    phase in (:liquid, :vapour) && return phase
+    plain, z0 = Clapeyron.primalval(model), Clapeyron.primalval(z)
+    p0, T0 = Clapeyron.primalval(p), Clapeyron.primalval(T)
+    distance(root) =
+        abs(log(max(Clapeyron.volume(plain, p0, T0, z0; phase = root), 0.0) / vol0))
+    liquid, vapour = distance(:liquid), distance(:vapour)
+    isnan(liquid) && isnan(vapour) && return phase
+    return isnan(vapour) || liquid <= vapour ? :liquid : :vapour
+end
+
 mixture_volume(model, p, T, z; phase = :unknown, guess::Real = NaN) =
     isnan(guess) ? Clapeyron.volume(model, p, T, z; phase) :
     near_volume(Clapeyron.volume, model, p, T, z, guess, phase)
@@ -992,6 +1013,10 @@ function has_upstream(model, alias::Symbol)
         rethrow()
     end
 end
+
+# The `set_k!` of Clapeyron 0.6.32 looks for the `k` of this rule in the wrong place. The rule multiplies the cross
+# energy by `1 - k`, which is what the combining rule of the energy does here.
+has_upstream(::Clapeyron.SanchezLacombe{Clapeyron.SLKRule}, ::Symbol) = false
 
 function getpath(model, path)
     x = model

@@ -280,6 +280,15 @@ function map_part(f, g, x::Clapeyron.EoSParam)
 end
 map_part(f, g, x) = x
 
+# The parts of a model that no fit changes, so they stay plain numbers while the rest carries derivatives: the pure
+# fluids of an activity model, whose fit is of its pairs alone, and the reference fluid of the soft-SAFT. For the
+# first, Clapeyron 0.6.32 takes the derivative of a saturation pressure (`saturation_pressure_ad2`) with a model
+# of dual numbers where it needs that of their values, and stops with an error; for the second, it cannot promote
+# the equation of Thol et al. (2016).
+stays_numeric(m, ::Symbol) = false
+stays_numeric(::Clapeyron.ActivityModel, field::Symbol) = field === :puremodel
+stays_numeric(::Clapeyron.softSAFTModel, field::Symbol) = field === :ljmodel
+
 """
     twin_map(f, g, model)
 
@@ -290,7 +299,10 @@ that needs no twin is mapped by `g`.
 function twin_map(f, g, m::Clapeyron.EoSModel)
     needs_twin(m) || return g(m)
     W = wrapper_of(typeof(m))
-    values = map(n -> map_part(f, g, getfield(m, n)), fieldnames(typeof(m)))
+    values = map(fieldnames(typeof(m))) do n
+        part = getfield(m, n)
+        stays_numeric(m, n) ? deepcopy(part) : map_part(f, g, part)
+    end
     twin = is_twin(m) ? W : get(TWIN_OF, W, nothing)
     # a model without parameters of its own (a mixing rule) is rebuilt with its twin submodels
     return twin === nothing ? W(values...) : twin(values...)
