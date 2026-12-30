@@ -56,6 +56,19 @@ with_alpha(c, a) =
     Makie.RGBAf(Makie.red(c), Makie.green(c), Makie.blue(c), a * Makie.alpha(c))
 with_alpha(c::AbstractVector, a) = [with_alpha(x, a) for x in c]
 
+# The colour of the texts of a layer. Numeric colours are the values of the cells under the texts:
+# each text is black or white, whichever reads better over the colour of its cell.
+function text_colors(layer::T.Layer, panel::T.PanelSpec, style::T.PlotStyle)
+    c, mapped = layer_colors(layer, panel, style, length(layer.x))
+    mapped || return c
+    return map(c, layer.color) do cell, value
+        isfinite(value) || return color_of(style.foreground)
+        luminance =
+            0.299 * Makie.red(cell) + 0.587 * Makie.green(cell) + 0.114 * Makie.blue(cell)
+        return color_of(luminance > 0.5 ? "#000000" : "#ffffff")
+    end
+end
+
 function draw_layer!(ax, layer::T.Layer, panel::T.PanelSpec, style::T.PlotStyle)
     kind = layer.kind
     labelled = isempty(layer.label) ? () : (; label = tex_label(layer.label))
@@ -140,6 +153,16 @@ function draw_layer!(ax, layer::T.Layer, panel::T.PanelSpec, style::T.PlotStyle)
             colorrange = panel.colorrange,
             nan_color = Makie.RGBAf(0, 0, 0, 0),
         )
+    elseif kind === :contour
+        Makie.contourf!(
+            ax,
+            layer.x,
+            layer.y,
+            layer.z;
+            levels = layer.levels,
+            colormap = colormap_of(panel.colormap),
+            nan_color = Makie.RGBAf(0, 0, 0, 0),
+        )
     elseif kind === :hline
         c, _ = layer_colors(layer, panel, style, 1)
         Makie.hlines!(
@@ -150,7 +173,7 @@ function draw_layer!(ax, layer::T.Layer, panel::T.PanelSpec, style::T.PlotStyle)
             linewidth = layer.width > 0 ? layer.width : 1.0,
         )
     elseif kind === :text
-        c, _ = layer_colors(layer, panel, style, 1)
+        c = text_colors(layer, panel, style)
         Makie.text!(
             ax,
             layer.x,
@@ -203,6 +226,7 @@ function axis_of(cell, panel::T.PanelSpec, style::T.PlotStyle)
         ax.xticks = (panel.xticks[1], panel.xticks[2])
         ax.xticklabelrotation = pi / 6
     end
+    panel.yticks === nothing || (ax.yticks = (panel.yticks[1], panel.yticks[2]))
     return ax
 end
 

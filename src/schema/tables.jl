@@ -26,20 +26,44 @@ struct WorkKey
 end
 
 """
+    RepublishedSeries()
+
+The points of a dataset that repeat a point of an earlier work of the same first author (a series
+published again under another DOI), as pairs of rows of the measurements: `kept[k]` is the point
+of the earlier work, `dropped[k]` the one of the later work, and `ignored[k]` the criteria that a
+side did not have (see `duplicates.jl`). They are found for the whole dataset once and kept, with
+what they were found for: the number of measurements, the time of the last edit of the dataset
+and the rules (`rows == -1`: never found).
+"""
+mutable struct RepublishedSeries
+    rows::Int
+    modified::Float64
+    rules::NTuple{5,Float64}
+    kept::Vector{Int32}
+    dropped::Vector{Int32}
+    ignored::Vector{UInt8}
+end
+
+RepublishedSeries() =
+    RepublishedSeries(-1, 0.0, ntuple(_ -> NaN, 5), Int32[], Int32[], UInt8[])
+
+"""
     WorkKeys()
 
 The `WorkKey` of each reference of a table, made the first time it is asked for and kept: building
 one normalises strings, and the search for repeated points asks for the key of every reference of
 a selection each time. A reference is never changed after it is added (rows are only appended), so
 a key never goes stale; the cache grows with the table and is under a lock, because selections
-can be searched from several threads.
+can be searched from several threads. `series` keeps the series published again of the dataset
+(`RepublishedSeries`), under the same lock.
 """
 struct WorkKeys
     keys::Vector{Union{Nothing,WorkKey}}
+    series::RepublishedSeries
     lock::ReentrantLock
 end
 
-WorkKeys() = WorkKeys(Union{Nothing,WorkKey}[], ReentrantLock())
+WorkKeys() = WorkKeys(Union{Nothing,WorkKey}[], RepublishedSeries(), ReentrantLock())
 
 """
     ReferenceTable()

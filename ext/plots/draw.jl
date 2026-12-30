@@ -50,6 +50,20 @@ with_alpha(c, a) =
     Plots.RGBA(Plots.red(c), Plots.green(c), Plots.blue(c), a * Plots.alpha(c))
 with_alpha(c::AbstractVector, a) = [with_alpha(x, a) for x in c]
 
+# The colour of each text of a layer. Numeric colours are the values of the cells under the texts:
+# each text is black or white, whichever reads better over the colour of its cell.
+function text_colors(layer::T.Layer, panel::T.PanelSpec, style::T.PlotStyle)
+    n = length(layer.text)
+    c = layer_colors(layer, panel, style, n)
+    c isa AbstractVector || return fill(c, n)
+    return map(c, layer.color) do cell, value
+        isfinite(value) || return color_of(style.foreground)
+        luminance =
+            0.299 * Plots.red(cell) + 0.587 * Plots.green(cell) + 0.114 * Plots.blue(cell)
+        return color_of(luminance > 0.5 ? "#000000" : "#ffffff")
+    end
+end
+
 # Centres of the cells that have `edges`.
 centers(edges) = [(edges[i] + edges[i+1]) / 2 for i = 1:(length(edges)-1)]
 
@@ -120,6 +134,13 @@ function layer_series(layer::T.Layer, panel::T.PanelSpec, style::T.PlotStyle, sp
         panel.colorrange === nothing || (attrs[:clims] = panel.colorrange)
         x, y = centers(layer.x), centers(layer.y)
         return x, y, permutedims(layer.z), attrs
+    elseif kind === :contour
+        attrs[:seriestype] = :contourf
+        attrs[:seriescolor] = gradient_of(panel.colormap)
+        attrs[:levels] = layer.levels
+        attrs[:linewidth] = 0
+        panel.colorrange === nothing || (attrs[:clims] = panel.colorrange)
+        return layer.x, layer.y, permutedims(layer.z), attrs
     elseif kind === :hline
         c = layer_colors(layer, panel, style, 1)
         attrs[:seriestype] = :path
@@ -129,8 +150,7 @@ function layer_series(layer::T.Layer, panel::T.PanelSpec, style::T.PlotStyle, sp
         xlo, xhi = span
         return [xlo, xhi], fill(layer.y[1], 2), nothing, attrs
     elseif kind === :text
-        c = layer_colors(layer, panel, style, 1)
-        c isa AbstractVector && (c = c[1])
+        colors = text_colors(layer, panel, style)
         size =
             max(5, round(Int, (layer.size > 0 ? layer.size : style.fontsize * 0.8) * 0.65))
         attrs[:seriestype] = :scatter
@@ -138,8 +158,10 @@ function layer_series(layer::T.Layer, panel::T.PanelSpec, style::T.PlotStyle, sp
         attrs[:markerstrokewidth] = 0
         attrs[:markeralpha] = 0
         attrs[:label] = ""
-        attrs[:series_annotations] =
-            [Plots.text(s, size, with_alpha(c, layer.alpha)) for s in layer.text]
+        attrs[:series_annotations] = [
+            Plots.text(s, size, with_alpha(c, layer.alpha)) for
+            (s, c) in zip(layer.text, colors)
+        ]
     elseif kind === :vline
         c = layer_colors(layer, panel, style, 1)
         attrs[:seriestype] = :path
@@ -207,6 +229,7 @@ function subplot_attributes(spec::T.FigureSpec, panel::T.PanelSpec)
         a[:xticks] = (panel.xticks[1], panel.xticks[2])
         a[:xrotation] = 30
     end
+    panel.yticks === nothing || (a[:yticks] = (panel.yticks[1], panel.yticks[2]))
     return a
 end
 
@@ -232,7 +255,11 @@ legend_width(spec::T.FigureSpec) = clamp(T.LEGEND_PIXELS / spec.size[1], 0.2, 0.
 @recipe function f(spec::T.FigureSpec)
     style = spec.style
     entries = legend_entries(spec)
-    shared = length(entries) > MAX_INNER_LEGEND && any(p -> p.legend, spec.panels)
+    # a triangle fills its panel, so its legend goes outside
+    triangles = any(p -> !p.frame && p.colorbar === nothing, spec.panels)
+    shared =
+        (length(entries) > MAX_INNER_LEGEND || (triangles && !isempty(entries))) &&
+        any(p -> p.legend, spec.panels)
     nr, nc = spec.nrows, spec.ncols
     # With a shared legend the grid has one more column; panel i is at (row, column) of the old one.
     slot(i) = shared ? ((i - 1) ÷ nc) * (nc + 1) + (i - 1) % nc + 1 : i

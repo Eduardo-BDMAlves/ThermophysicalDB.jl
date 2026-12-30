@@ -163,11 +163,25 @@ function database_molar_mass(links::CompoundLinks, rows)
     return (lo, :ok)
 end
 
+# The molar masses that the experiments of the dataset state, by compound: ThermoML has them only for a
+# polymer, whose amount of substance follows from the number average. `NaN` when they do not agree.
+function stated_molar_masses(ds::Dataset)
+    t = ds.compound_kinds
+    code = compound_kind_field_code(:number_average_molar_mass)
+    stated = Dict{Int32,Float64}()
+    for i in eachindex(t.compound)
+        (t.field[i] == code && isfinite(t.value[i]) && t.value[i] > 0) || continue
+        mass = get!(stated, t.compound[i], t.value[i])
+        mass == t.value[i] || (stated[t.compound[i]] = NaN)
+    end
+    return stated
+end
+
 """
     resolve_molar_masses(ds, ids, molar_mass, compounds, fetch) -> (masses, reasons)
 
 The molar mass (g/mol) of each compound of `ids`. What the user gave in `molar_mass` comes first;
-then the compound database (`compounds`), through its link to the compound of the dataset; with
+then the one that the experiment states (the number average of a polymer); then the compound database (`compounds`), through its link to the compound of the dataset; with
 `fetch = true` a compound that the database does not know is asked from PubChem, by InChIKey.
 `reasons` says why a compound has no mass (`:missing_molar_mass` or `:ambiguous_molar_mass`).
 """
@@ -182,9 +196,20 @@ function resolve_molar_masses(
     masses = Dict{Int32,Float64}()
     reasons = Dict{Int32,Symbol}()
     pending = Int32[]
+    stated = stated_molar_masses(ds)
     for c in ids
-        mass = user_molar_mass(t, c, molar_mass)
-        mass === nothing ? push!(pending, c) : (masses[c] = mass)
+        mass = something(
+            user_molar_mass(t, c, molar_mass),
+            get(stated, c, nothing),
+            Some(nothing),
+        )
+        if mass === nothing
+            push!(pending, c)
+        elseif isnan(mass)
+            reasons[c] = :ambiguous_molar_mass
+        else
+            masses[c] = mass
+        end
     end
     db = compound_source(compounds)
     if db === nothing
@@ -275,9 +300,10 @@ changed. A point that cannot be converted gets `NaN` and a `status` that says wh
   identifier of the dataset; a list is accepted. It is needed when the source or the target scale is
   per amount of solvent (molality, ratios). It is never guessed.
 - `molar_mass`: a dictionary from names (or InChIKeys, or identifiers of the dataset) to molar
-  masses in g/mol, e.g. `Dict("water" => 18.01528)`. What you give wins over everything else.
+  masses in g/mol, e.g. `Dict("water" => 18.01528)`. What you give wins over everything else. Without
+  it, the molar mass that the experiment states is used (the number average of a polymer).
 - `compounds`: the compound database ([`compound_database`](@ref)), or a `Database` that has it attached (the default of a selection made from one), where
-  the molar masses that you did not give are looked for (they include what was fetched from PubChem).
+  the molar masses that neither you nor the experiment gave are looked for (they include what was fetched from PubChem).
   With `fetch_molar_mass = true` a compound that the database does not know is asked from PubChem by its
   InChIKey; the network is not used otherwise.
 - `density`: the density of the solution in kg/m3, needed to convert from or to the molarity or the
@@ -373,8 +399,13 @@ function require_converted(c::CompositionConversion)
 end
 
 # A warning that counts the points that were not converted (the table keeps NaN for them).
-function warn_unconverted(c::CompositionConversion)
-    failed = [(s, k) for (s, k) in status_counts(c.status) if s !== :ok]
+# `partial` accepts an amount that is missing: the points of the phases in equilibrium of a mixture give part of
+# a composition each, and the table has the amounts as the source gives them.
+function warn_unconverted(c::CompositionConversion; partial::Bool = false)
+    failed = [
+        (s, k) for (s, k) in status_counts(c.status) if
+        s !== :ok && !(partial && s === :incomplete)
+    ]
     isempty(failed) && return nothing
     text = join(("$k points: $(COMPOSITION_STATUS_TEXT[s])" for (s, k) in failed), "; ")
     @warn "composition not converted to :$(c.scale) (NaN in x1..x3): $text"

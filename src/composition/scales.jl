@@ -87,7 +87,7 @@ const COMPOSITION_STATUS_TEXT = Dict{Symbol,String}(
     :solvent_not_given => "the conversion needs a solvent and none was given (`solvent = ...`)",
     :solvent_not_found => "the solvent is not a component of this system",
     :missing_molar_mass => "a molar mass that the conversion needs is not known (`molar_mass = ...` or `compounds = ...`)",
-    :ambiguous_molar_mass => "the compound database has more than one molar mass for a component",
+    :ambiguous_molar_mass => "the experiments or the compound database have more than one molar mass for a component",
     :missing_density => "the conversion needs the density of the solution (`density = ...`)",
     :incomplete => "an amount is missing and cannot be deduced",
     :sum_mismatch => "the fractions do not add up to one",

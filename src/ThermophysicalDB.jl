@@ -6,31 +6,44 @@ databases, starting with the ThermoML database.
 """
 module ThermophysicalDB
 
+using Base: CoreLogging
+using Base.ScopedValues: ScopedValue, with
 using CodecZlib: GzipCompressorStream, GzipDecompressorStream
 using Dates: Dates
 using DOI2BibTeX: DOI2BibTeX
 using Downloads: Downloads
 using FileWatching: FileWatching
+using ForwardDiff: ForwardDiff
 using JLD2: JLD2
 using JSON: JSON
 using LaTeXStrings: LaTeXStrings
 using LinearAlgebra:
+    ColumnNorm,
     Diagonal,
     I,
     LAPACK,
-    dot,
+    PosDefException,
+    SingularException,
     Symmetric,
-    ColumnNorm,
     UpperTriangular,
     cholesky!,
+    diag,
+    dot,
     issuccess,
     lu,
     norm,
     qr,
+    qr!,
     svd,
     svdvals
+using Optimization: Optimization
+using OptimizationCMAEvolutionStrategy: OptimizationCMAEvolutionStrategy
+using OptimizationNLopt: NLopt
+using OptimizationNOMAD: OptimizationNOMAD
+using OptimizationOptimJL: OptimizationOptimJL
 using Preferences: Preferences
 using PrettyTables: PrettyTables
+using ProgressMeter: ProgressMeter
 using SHA: SHA
 using SpecialFunctions: SpecialFunctions
 using TOML: TOML
@@ -115,6 +128,7 @@ include("outliers/detect.jl")
 include("outliers/pipeline.jl")
 include("database/publication.jl")
 include("database/work_defaults.jl")
+include("database/corrections.jl")
 include("database/members.jl")
 include("database/registry.jl")
 include("database/inputs.jl")
@@ -137,6 +151,10 @@ include("database/edit.jl")
 include("database/template.jl")
 include("fit/model.jl")
 include("fit/eos.jl")
+include("fit/catalogue.jl")
+include("fit/groups.jl")
+include("fit/electrolytes.jl")
+include("fit/multifluid.jl")
 include("plots/symbols_table.jl")
 include("plots/labels.jl")
 include("plots/deviation.jl")
@@ -149,32 +167,89 @@ include("plots/builders.jl")
 include("plots/vle.jl")
 include("plots/extra.jl")
 include("plots/api.jl")
+include("plots/quality.jl")
+include("fit/region.jl")
+include("fit/deviations.jl")
 include("fit/data.jl")
+include("fit/tie_lines.jl")
+include("fit/activity.jl")
+include("fit/condensed.jl")
+include("fit/relative.jl")
+include("fit/binodal.jl")
+include("plots/phase_diagram.jl")
 include("fit/critical.jl")
 include("fit/history.jl")
+include("fit/control.jl")
+include("fit/constraints.jl")
 include("fit/problem.jl")
+include("fit/lagrangian.jl")
 include("fit/balance.jl")
+include("fit/evaluation.jl")
+include("fit/optimization.jl")
+include("fit/log.jl")
+include("fit/chain.jl")
+include("fit/robust.jl")
+include("fit/parcels.jl")
+include("fit/sensitivity.jl")
+include("fit/derivative_free.jl")
+include("fit/least_squares.jl")
 include("fit/compare.jl")
 include("fit/report.jl")
+include("fit/plan.jl")
 include("fit/function.jl")
 include("fit/options.jl")
 include("fit/statistics.jl")
 include("fit/helmholtz.jl")
+include("fit/helmholtz_structures.jl")
 include("fit/helmholtz_constraints.jl")
 include("fit/uncertainty.jl")
 include("fit/helmholtz_fit.jl")
+include("fit/departure_fit.jl")
+include("fit/multifluid_file.jl")
+include("fit/equation_plans.jl")
+include("fit/summary.jl")
 include("fit/equation.jl")
 include("plots/history.jl")
 include("precompile.jl")
 
 export AbstractLoss,
+    DataCorrection,
+    data_corrections,
     AbstractModel,
     FitData,
     FitGroup,
     FitProblem,
     ClapeyronModel,
     ClapeyronRecipe,
+    ElectrolyteModel,
+    PairParameter,
+    OwnParameter,
+    FitConstraint,
+    AugmentedLagrangian,
+    constraint_report,
+    pair_parameter,
     default_parameters,
+    parameter_catalogue,
+    RobustSolution,
+    SolverChain,
+    FitLog,
+    FitPlan,
+    HelmholtzPlan,
+    MultifluidPlan,
+    fit_plan,
+    edit_plan,
+    fit_problem,
+    fit_model,
+    ChainStage,
+    LevenbergMarquardtStage,
+    TensorGaussNewtonStage,
+    NewtonStage,
+    ChebyshevStage,
+    InterpolatedGaussNewtonStage,
+    SolverStage,
+    fit_residuals,
+    ParameterCatalogue,
+    CatalogueEntry,
     FitComparison,
     compare_fits,
     fit_families,
@@ -188,6 +263,22 @@ export AbstractLoss,
     registered_properties,
     fit_backend,
     fit_parameters,
+    fit_pairs,
+    with_vle,
+    MultifluidPure,
+    MultifluidPair,
+    MultifluidDeparture,
+    DepartureFit,
+    departure_problem,
+    fit_departure,
+    MultifluidFit,
+    fit_multifluid,
+    MultifluidSpec,
+    multifluid_pairs,
+    with_fitted_pairs,
+    with_estimated_pairs,
+    save_multifluid,
+    load_multifluid,
     group_report,
     fit_report,
     FitReport,
@@ -201,6 +292,7 @@ export AbstractLoss,
     helmholtz_ideal_row!,
     residual_derivatives,
     helmholtz_fluid,
+    helmholtz_template,
     LinearConstraints,
     critical_point_constraints,
     stability_constraints,
@@ -215,7 +307,7 @@ export AbstractLoss,
     conditioning,
     fit_helmholtz,
     AbstractFitOptions,
-    RegionOptions,
+    CriticalRegion,
     ReportOptions,
     FitUncertainty,
     fit_uncertainty,
@@ -225,7 +317,6 @@ export AbstractLoss,
     fit_statistics,
     auto_deviation,
     positive_property,
-    classify_region,
     region_context,
     HelmholtzReport,
     DataOptions,
@@ -236,6 +327,7 @@ export AbstractLoss,
     IdealOptions,
     ConstraintOptions,
     SelectionOptions,
+    BalanceOptions,
     GlobalizationOptions,
     RefinementOptions,
     refine_helmholtz,
@@ -251,6 +343,7 @@ export AbstractLoss,
     with_balance,
     FitHistory,
     component_molar_mass,
+    component_inchikey,
     model_label,
     bound_report,
     point_loss,
@@ -259,6 +352,8 @@ export AbstractLoss,
     SquaredLoss,
     fit_data,
     critical_constants,
+    TieLines,
+    tie_lines,
     CriticalConstants,
     CriticalValue,
     weighted_mean,
@@ -281,6 +376,8 @@ export AbstractLoss,
     state_pressure,
     state_molar_mass,
     takes_states,
+    model_components,
+    mixture_property,
     COMPOSITION_SCALES,
     Database,
     DatabaseView,
@@ -339,6 +436,7 @@ export AbstractLoss,
     PointTable,
     column_unit,
     DeviationSpec,
+    PropertyDeviations,
     FigureSpec,
     PlotData,
     PlotStyle,
@@ -353,6 +451,7 @@ export AbstractLoss,
     plot_excess!,
     plot_ternary,
     plot_ternary!,
+    ternary_phases,
     plot_history,
     plot_years,
     plot_years!,
@@ -378,6 +477,13 @@ export AbstractLoss,
     plot_parity,
     plot_pxy,
     plot_residuals,
+    ModelComparison,
+    model_scores,
+    plot_scorecard,
+    plot_deviation_cdf,
+    plot_deviation_trend,
+    plot_reference_scores,
+    plot_subset_scores,
     plot_saturation,
     plot_style,
     plot_txy,

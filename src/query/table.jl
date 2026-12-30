@@ -47,7 +47,8 @@ With `details = true` the table also has what the source says about the data: `p
 (purpose of the experiment), `unc_method` (how the uncertainty was evaluated), `digits`,
 `temperature_digits` and `pressure_digits` (significant digits, `-1` when not given) and,
 for each component `i`, `purityi`, `purity_kindi` and `purity_basisi` from its sample (see
-[`sample_table`](@ref)); `NaN` or `""` where the source does not say.
+[`sample_table`](@ref)), and `correction`, the evidence of the correction of the data of its
+system (see [`data_corrections`](@ref)); `NaN` or `""` where the source does not say.
 
 `units = :native` keeps the unit of the source (kPa, kJ/mol, ...). `units = :si` converts
 `value`, `unc`, `unc_k2` and `pressure` (to Pa) and reports the SI unit in `unit`.
@@ -58,6 +59,27 @@ Compositions `x1..x3` are as the source gave them: `xkind` tells what they expre
 converted to that scale; `solvent`, `molar_mass`, `compounds`, `density`, `fetch_molar_mass` and `strict`
 are those of [`convert_composition`](@ref), `NaN` marks a point that could not be converted
 (`details = true` adds `composition_status` with the reason, and a warning counts them).
+
+`mixture = true` adds what a model of a mixture needs to place each point: `compound1`,
+`compound2`, `compound3` (the InChIKey of each component of the system, in the order of `x1..x3`;
+`""` past the last one), `xphase1`, `xphase2`, `xphase3` (the phase in which the source gives
+the amount of each component, such as `"Liquid"` for the liquid of a bubble point; `""` when it
+does not say), `property_component` (the component that the property refers to, such as the
+one of a mole fraction in a phase; `""` for the whole system), `property_compound` (its identity,
+as in `compound1..3`; `""` for the whole system, or when the name matches none of the
+compounds of the system) and `phases` (the phases that
+coexist in the system of the point, as the source lists them, joined by `"; "`, such as
+`"Gas; Crystal"` for the frost point of a gas mixture; `""` when it does not say), `crystals` (the
+identities of the components, as in `compound1..3`, whose own crystals are among those phases, joined by
+`"; "`; `""` when the source does not say, or for a crystal of several components), `experiment` (a
+number that the points of one experiment of a database share) and `given1`, `given2`, `given3` with
+`given_kind` (the amounts and their scale as the source gives them, also when `composition` converts
+`x1..x3`) and `standard_state` (what an activity or an activity coefficient is relative to, such as
+`"Pure compound"` or `"Infinite dilution solute"`; `""` when the source does not say), `reference_state` (what a
+difference is relative to, such as `"Pure solvent at the same temperature and pressure"`), and `solvent1`,
+`solvent2`, `solvent3` with `solvent_kind`, the composition of the solvent without the solute (in a solubility in
+two solvents, for example): the amount of each component of the system and the scale of the source, such as
+`"Mass fraction"`, `NaN` and `""` when it does not give one.
 
 With `quantities = Unitful` (or the module of another units package that has an extension,
 such as DynamicQuantities) the columns `temperature`, `pressure`, `value`, `unc` and
@@ -127,6 +149,7 @@ function table(
     strict::Bool = false,
     states = false,
     state_units = nothing,
+    mixture::Bool = false,
 )
     units in TABLE_UNITS ||
         throw(ArgumentError("units must be one of $(TABLE_UNITS), got :$units"))
@@ -282,6 +305,7 @@ function table(
     )
     columns = merge(columns, provenance_columns(view))
     details && (columns = merge(columns, detail_columns(ds, rows)))
+    mixture && (columns = merge(columns, mixture_columns(ds, rows)))
     state_unit_of = Dict{Symbol,String}()
     if states !== false
         state_cols = state_columns(view, states, units, s_choices)
@@ -304,7 +328,7 @@ function table(
             fetch_molar_mass,
             strict,
         )
-        warn_unconverted(converted)
+        warn_unconverted(converted; partial = mixture)
         columns = merge(
             columns,
             (;
@@ -347,6 +371,159 @@ function table(
     end
     result = PointTable(columns, temperature_unit, pressure_unit, 0, state_unit_of)
     return finish_sort(result, sortby, rev, presorted)
+end
+
+# The identity of a compound for the columns of a mixture: its InChIKey, or the key of the
+# compound table when it has none.
+compound_identity(t::CompoundTable, c::Integer) =
+    isempty(t.inchikey[c]) ? t.key[c] : t.inchikey[c]
+
+# The columns of `table(...; mixture = true)`: the compound of each component of the system
+# (`compound1..3`), the phase in which the source gives the amount of each component
+# (`xphase1..3`, `""` when it does not say) and the component that the property refers to
+# (`property_component`, a name, `""` for the whole system) and the phases that coexist in the
+# system (`phases`, joined by `"; "`).
+function mixture_columns(ds::Dataset, rows::AbstractVector{<:Integer})
+    ex, m = ds.experiments, ds.measurements
+    phase_of = ntuple(
+        j -> extra_texts(ds, :experiment, "variable_phase:composition:$j"),
+        MAX_COMPONENTS,
+    )
+    system_phases = extra_texts(ds, :experiment, "phases")
+    component_of = extra_texts(ds, :measurement, "property_component")
+    standard_of = extra_texts(ds, :measurement, "standard_state")
+    reference_of = extra_texts(ds, :measurement, "reference_state")
+    n = length(rows)
+    compound = ntuple(_ -> Vector{String}(undef, n), MAX_COMPONENTS)
+    xphase = ntuple(_ -> Vector{String}(undef, n), MAX_COMPONENTS)
+    property_component = Vector{String}(undef, n)
+    property_compound = Vector{String}(undef, n)
+    standard_state = Vector{String}(undef, n)
+    reference_state = Vector{String}(undef, n)
+    phases = Vector{String}(undef, n)
+    experiment = Vector{Int}(undef, n)
+    given = ntuple(_ -> Vector{Float64}(undef, n), MAX_COMPONENTS)
+    given_kind = Vector{String}(undef, n)
+    kinds = Dict{Int,String}()
+    for (i, r) in enumerate(rows)
+        e = m.experiment[r]
+        phases[i] = system_phases[e]
+        experiment[i] = e
+        given_kind[i] = get!(() -> kind_label(ds, e), kinds, Int(e))
+        nc = Int(ex.ncomp[e])
+        for j = 1:MAX_COMPONENTS
+            inside = j <= nc && ex.components[j][e] != NO_ID
+            compound[j][i] =
+                inside ? compound_identity(ds.compounds, ex.components[j][e]) : ""
+            xphase[j][i] = inside ? phase_of[j][e] : ""
+            given[j][i] = m.composition[j][r]
+        end
+        property_component[i] = component_of[r]
+        property_compound[i] = named_compound(ds, e, component_of[r])
+        standard_state[i] = standard_of[r]
+        reference_state[i] = reference_of[r]
+    end
+    return (;
+        compound1 = compound[1],
+        compound2 = compound[2],
+        compound3 = compound[3],
+        xphase1 = xphase[1],
+        xphase2 = xphase[2],
+        xphase3 = xphase[3],
+        property_component,
+        property_compound,
+        phases,
+        crystals = crystal_column(ds, rows),
+        experiment,
+        given1 = given[1],
+        given2 = given[2],
+        given3 = given[3],
+        given_kind,
+        standard_state,
+        reference_state,
+        solvent_columns(ds, rows)...,
+    )
+end
+
+# The components whose crystals are among the phases of the system of each point (see `mixture_columns`).
+function crystal_column(ds::Dataset, rows::AbstractVector{<:Integer})
+    cd, m = ds.conditions, ds.measurements
+    out = fill("", length(rows))
+    # the label of a condition with the role `:phase` is the name of the phase
+    crystalline = map(1:length(ds.condition_labels)) do k
+        name = pool_string(ds.condition_labels, k)
+        startswith(name, "Crystal") && !occursin("intercomponent", name)
+    end
+    any(crystalline) || return out
+    of_experiment = Dict{Int32,String}()
+    for i in eachindex(cd.label)
+        CONDITION_ROLES[cd.role[i]] === :phase || continue
+        CONDITION_SCOPES[cd.scope[i]] === :experiment || continue
+        (cd.label[i] == NO_ID || !crystalline[cd.label[i]]) && continue
+        cd.component[i] == NO_ID && continue
+        key = compound_identity(ds.compounds, cd.component[i])
+        known = get(of_experiment, cd.row[i], "")
+        of_experiment[cd.row[i]] = isempty(known) ? key : string(known, "; ", key)
+    end
+    for (q, r) in enumerate(rows)
+        out[q] = get(of_experiment, m.experiment[r], "")
+    end
+    return out
+end
+
+const SOLVENT_LABEL = "Solvent: "
+
+# The composition of the solvent of each point (see `mixture_columns`), which the source gives as a condition
+# of the experiment or of the point. A point with more than one scale keeps the first.
+function solvent_columns(ds::Dataset, rows::AbstractVector{<:Integer})
+    cd, ex, m = ds.conditions, ds.experiments, ds.measurements
+    n = length(rows)
+    amount = ntuple(_ -> fill(NaN, n), MAX_COMPONENTS)
+    kind = fill("", n)
+    columns = (;
+        solvent1 = amount[1],
+        solvent2 = amount[2],
+        solvent3 = amount[3],
+        solvent_kind = kind,
+    )
+    labels = [
+        startswith(l, SOLVENT_LABEL) for
+        l in (pool_string(ds.condition_labels, k) for k = 1:length(ds.condition_labels))
+    ]
+    any(labels) || return columns
+    of_experiment, of_point = Dict{Int32,Vector{Int}}(), Dict{Int32,Vector{Int}}()
+    for i in eachindex(cd.label)
+        cd.label[i] != NO_ID && labels[cd.label[i]] || continue
+        owner = CONDITION_SCOPES[cd.scope[i]] === :experiment ? of_experiment : of_point
+        push!(get!(() -> Int[], owner, cd.row[i]), i)
+    end
+    for (q, r) in enumerate(rows)
+        e = m.experiment[r]
+        for owner in ((of_point, r), (of_experiment, e)),
+            i in get(first(owner), Int32(last(owner)), ())
+
+            scale = chopprefix(pool_string(ds.condition_labels, cd.label[i]), SOLVENT_LABEL)
+            isempty(kind[q]) && (kind[q] = scale)
+            kind[q] == scale || continue
+            j = findfirst(j -> ex.components[j][e] == cd.component[i], 1:Int(ex.ncomp[e]))
+            j === nothing || (amount[j][q] = cd.value[i])
+        end
+    end
+    return columns
+end
+
+# The identity of the compound of the system of experiment `e` that `name` (a name of the source,
+# its formula or its InChIKey) is; `""` when it is none of them.
+function named_compound(ds::Dataset, e::Integer, name::AbstractString)
+    isempty(name) && return ""
+    ex, ct = ds.experiments, ds.compounds
+    for j = 1:Int(ex.ncomp[e])
+        c = ex.components[j][e]
+        c == NO_ID && continue
+        (name in ct.names[c] || name == ct.formula[c] || name == ct.inchikey[c]) &&
+            return compound_identity(ct, c)
+    end
+    return ""
 end
 
 # The units of `STATE_QUANTITIES`; the catalog has those of the archive, where no property is

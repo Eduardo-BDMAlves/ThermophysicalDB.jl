@@ -50,7 +50,7 @@
     # the text has the tables and says what each number is
     text = sprint(show, MIME("text/plain"), report)
     @test occursin("Mass density", text) && occursin("AAD", text) && occursin("AIC", text)
-    @test occursin("(exp - calc) / exp", text)
+    @test occursin("ln(exp / calc)", text)
     @test !occursin("⋯", text)
     @test occursin("\\begin{tabular}", table_string(report; backend = :latex))
     @test occursin("|", table_string(report; backend = :markdown))

@@ -201,21 +201,21 @@ The elements of the iteration, one by one:
 using Clapeyron
 
 water = SingleFluid("water")          # IAPWS-95 in Clapeyron: its terms are the structure of the fit
-options = (; data = DataOptions(weights = :uncertainty), iterations = 150)
+options = (; data = DataOptions(seed = 4), iterations = 150)
 fit_a = fit_helmholtz(view, water; options...)
 ```
 
-`weights = :uncertainty` is the weight ``1/\sigma`` of Section 3. The result (the head of the report; the whole table of statistics comes in Section 5):
+Every row is divided by the uncertainty of its point (the weight ``1/\sigma`` of Section 3) without asking for it. `seed` chooses the split into training, validation and test points, and here it matters: with four seeds (1 to 4), this fit converged with two of them (3 and 4), and with the others it stopped, with a warning, at an equation that has no saturation line at almost every temperature of the vapor pressures. Always read `stop` and the number of rows before anything else in the report. The result (the head of the report; the whole table of statistics comes in Section 5):
 
 ```text
-HelmholtzFit(56 terms, 2597 rows, converged in 74 iterations, rank 56, cond 5.11e10, gradient 0.15)
-  Speed of sound [Liquid]                         n =   464   rms =     2.158   bias =    -0.194   down-weighted = 32
-  Mass density [Liquid]                           n =  1274   rms =     3.575   bias =   -0.3934   down-weighted = 87
-  Vapor or sublimation pressure [Liquid]          n =   551   rms =     1.723   bias =   -0.3042   down-weighted = 67
-  Molar heat capacity at constant pressure [Liquid] n =   183   rms =    0.4645   bias =    -0.153
+HelmholtzFit(56 terms, 2244 rows, converged in 96 iterations, rank 56, cond 3.84e10, gradient 0.0095)
+  Speed of sound [Liquid]                         n =   376   rms =     2.131   bias =   -0.0305   down-weighted = 25
+  Mass density [Liquid]                           n =  1017   rms =     3.989   bias =   -0.4595   down-weighted = 83
+  Vapor or sublimation pressure [Liquid]          n =   543   rms =     1.896   bias =  -0.07972   down-weighted = 76
+  Molar heat capacity at constant pressure [Liquid] n =   183   rms =     0.893   bias =  0.008553   down-weighted = 4
   ...
 stop: converged   critical constants: (T = :fitted, p = :fitted, rho = :fitted)
-optimality: gradient 0.1505   KKT 2.186   multipliers Float64[]
+optimality: gradient 0.00948   KKT 0.135   multipliers Float64[]
 ```
 
 ### Fit B: the critical point imposed, stability constrained
@@ -230,13 +230,13 @@ fit_b = fit_helmholtz(
 The fit starts from the coefficients of fit A (`terms = fit_a.fit.terms`): that is the *warm start* that the next section explains. `stability = true` imposes ``(\partial p/\partial\rho)_T \ge 0`` on a grid of supercritical states and `heat_capacity = true` imposes ``c_v \ge 0``.
 
 ```text
-HelmholtzFit(56 terms, 2597 rows, converged in 44 iterations, rank 56, cond 3.98e10, gradient 0.0012)
+HelmholtzFit(56 terms, 2244 rows, converged in 31 iterations, rank 56, cond 2.12e10, gradient 0.0005)
   ...
 stop: converged   critical constants: (T = :given, p = :given, rho = :given)
-optimality: gradient 0.00119   KKT 0.0159   multipliers [-0.0444, 0.00386, 0.209]
+optimality: gradient 0.000497   KKT 0.00656   multipliers [-0.000629, 5.48e-5, 0.00296]
 ```
 
-The three multipliers belong to the three equalities of the critical point (``p = p_c`` and the two derivatives); the report lists no multiplier for the inequalities (stability, ``c_v``). The gradient projected on the feasible directions is 1.2e-3 against 0.15 of fit A: B is much closer to a constrained optimum than A is to a free one.
+The three multipliers belong to the three equalities of the critical point (``p = p_c`` and the two derivatives); the report lists no multiplier for the inequalities (stability, ``c_v``). The gradient projected on the feasible directions is 5.0e-4 against 9.5e-3 of fit A: B is closer to a constrained optimum than A is to a free one.
 
 ### The values of the figures
 
@@ -268,9 +268,9 @@ Main.DocsEosCache.provide_fit!(
 
 ## 5. How to read the report
 
-The `rms` and `bias` of the first block (the summary printed with the fit) are the root-mean-square and the mean of the residuals *in units of the standard uncertainty* of each property. A fit that describes the data within their stated uncertainty has ``\mathrm{rms} \approx 1`` and ``\mathrm{bias} \approx 0``. Here the densities have ``\mathrm{rms} \approx 3.6``: the equation misses the density points by 3.6 times their stated uncertainty, which for water is small (the uncertainties of the best density measurements are of a few parts in ``10^{6}`` or smaller), so this is a statement about the *sharpness of the archive's uncertainties* and the limit of 56 terms, not an error of 3.6 %. Next to it, `down-weighted` is the number of rows that the robust loss reduced below half weight (87 of 1274 liquid densities).
+The `rms` and `bias` of the first block (the summary printed with the fit) are the root-mean-square and the mean of the residuals *in units of the standard uncertainty* of each property. A fit that describes the data within their stated uncertainty has ``\mathrm{rms} \approx 1`` and ``\mathrm{bias} \approx 0``. Here the densities have ``\mathrm{rms} \approx 4.0``: the equation misses the density points by 4 times their stated uncertainty, which for water is small (the uncertainties of the best density measurements are of a few parts in ``10^{6}`` or smaller), so this is a statement about the *sharpness of the archive's uncertainties* and the limit of 56 terms, not an error of 4 %. Next to it, `down-weighted` is the number of rows that the robust loss reduced below half weight (83 of 1017 liquid densities).
 
-The statistics of a subset are then given in the unit of the property, here the *log deviation in percent*, ``100\ln(y_\mathrm{calc}/y_\mathrm{exp})``, for each property, phase and *region* of the state plane (compressed liquid, vapor, near critical, gas, saturation). The columns are the average absolute deviation (AAD), the bias, the root mean square (RMS), the median of the absolute deviations, a *tail* quantile and the maximum. They answer different questions: the median is the typical point, the tail and the maximum the points that disagree most, and a large distance between the median and the RMS says that a few points dominate.
+The statistics of a subset are then given in the unit of the property, here the *log deviation in percent*, ``100\ln(y_\mathrm{calc}/y_\mathrm{exp})``, for each property and phase of the source; a fluid with points near the critical point has them in a row of their own (`near_critical`). The columns are the average absolute deviation (AAD), the bias, the root mean square (RMS), the median of the absolute deviations, a *tail* quantile and the maximum. They answer different questions: the median is the typical point, the tail and the maximum the points that disagree most, and a large distance between the median and the RMS says that a few points dominate.
 
 ```julia
 fit_report(fit_a.fit, fit_a.data; options = ReportOptions(subsets = [:validation, :test]))
@@ -280,14 +280,14 @@ The test points of fit A (the points that played no role in any decision), for t
 
 ```text
 subset: test (deviation: log in %)
- property                        phase                  region               n     AAD     bias     RMS   median    tail     max
- Speed of sound                  Liquid                 compressed_liquid   69  0.0286 -0.00318  0.0609   0.0139  0.0647   0.422
- Mass density                    Liquid                 compressed_liquid  207  0.0268 -0.00011  0.0953  0.00181   0.112   0.671
- Vapor or sublimation pressure   Liquid                 saturation         116   0.796    0.232    1.92    0.262     2.8    14.9
+ property                        phase                  region   n     AAD     bias     RMS   median    tail     max
+ Speed of sound                  Liquid                 all     61  0.0404 -0.00314  0.0752   0.0192   0.109   0.388
+ Mass density                    Liquid                 all    158  0.0327 -0.00138   0.122  0.00295   0.137   0.828
+ Vapor or sublimation pressure   Liquid                 all    112   0.805    0.297     1.8    0.368    2.58    11.1
  ...
 ```
 
-Read the table in order. The *densities*: median 0.0018 %, AAD 0.027 %: the typical point is described to two parts in ``10^5`` and the RMS (0.095 %) is dominated by a few points up to 0.67 %. The *speed of sound*: median 0.014 %. The *vapor pressure* is the weakest: median 0.26 % but RMS 1.9 % and a worst point at 15 %, which one expects to be the points near the triple point, where ``p_s`` is of the order of 600 Pa and a relative deviation is the most sensitive, and at the highest temperatures (the table does not break the vapor pressure by temperature, so this is a reading, not a result). The next step is to ask whether these numbers are good or not for water, and the only meaningful yardstick is the standard.
+Read the table in order. The *densities*: median 0.0030 %, AAD 0.033 %: the typical point is described to three parts in ``10^5`` and the RMS (0.12 %) is dominated by a few points up to 0.83 %. The *speed of sound*: median 0.019 %. The *vapor pressure* is the weakest: median 0.37 % but RMS 1.8 % and a worst point at 11 %, which one expects to be the points near the triple point, where ``p_s`` is of the order of 600 Pa and a relative deviation is the most sensitive, and at the highest temperatures (the table does not break the vapor pressure by temperature, so this is a reading, not a result). The next step is to ask whether these numbers are good or not for water, and the only meaningful yardstick is the standard.
 
 ## 6. Comparison with IAPWS-95
 
@@ -297,16 +297,16 @@ Read the table in order. The *densities*: median 0.0018 %, AAD 0.027 %: the typi
 
 ```text
 property (phase)                       fit A    fit B    IAPWS-95
-Speed of sound (fluid)                0.0196   0.0187    0.0322
-Speed of sound (liquid)               0.0609   0.0611    0.0607
-Mass density (fluid)                  0.0067   0.0076    0.0085
-Mass density (liquid)                 0.0953   0.0970    0.0953
-Vapor or sublimation pressure         1.917    1.887     1.882
-Molar heat capacity (liquid)          0.712    0.711     0.666
-Specific volume (liquid)              0.0144   0.0144    0.0147
+Speed of sound (fluid)                0.0426   0.0175    0.0539
+Speed of sound (liquid)               0.0752   0.0757    0.0752
+Mass density (fluid)                  0.0602   0.0380    0.0109
+Mass density (liquid)                 0.1225   0.1216    0.1197
+Vapor or sublimation pressure         1.803    1.582     1.608
+Molar heat capacity (liquid)          0.691    0.887     0.649
+Specific volume (liquid)              0.0315   0.0312    0.0337
 ```
 
-On the points that the data cover, the equations estimated from the archive are statistically *indistinguishable from IAPWS-95*: the liquid density, speed of sound and vapor pressure agree to the third digit. This is expected, and it must be read correctly: IAPWS-95 was itself fitted to most of these experiments, so the test points are not independent of it, and the common floor (0.095 % for the liquid density, 1.9 % for the vapor pressure) is the *scatter of the experimental data* and not the error of any equation. The only difference of some size is the heat capacity (0.71 % against 0.67 %), where the fits are slightly worse: that property depends also on the ideal part, which we borrowed, and on second derivatives of ``\alpha^r``, which the density data constrain the least.
+On the points that the data cover, the equations estimated from the archive are close to *indistinguishable from IAPWS-95*: the liquid density and speed of sound agree within 3 % of their RMS, and the vapor pressure within 12 %. This is expected, and it must be read correctly: IAPWS-95 was itself fitted to most of these experiments, so the test points are not independent of it, and the common floor (0.12 % for the liquid density, 1.6 % for the vapor pressure) is the *scatter of the experimental data* and not the error of any equation. The heat capacity is worse in the fits (0.69 % and 0.89 % against 0.65 %): that property depends also on the ideal part, which we borrowed, and on second derivatives of ``\alpha^r``, which the density data constrain the least. The densities of the fluid are worse too, but the test set has only eight of them.
 
 The same comparison as figures, for the density of all the points (training, validation and test). [`plot_parity`](@ref) puts the density of each equation against the measured one, with bands of deviation; the three equations fall on the same line within the bands (the points of the three overlap, and only the last one drawn is seen), which is the result of the table.
 
@@ -396,19 +396,19 @@ The medians and the 90th percentiles of the absolute difference of the grid, by 
 
 ```text
 fit A     region            density             c_p                 speed of sound
-          liquid, in data   0.0023 %  (0.105)   0.28 %  (1.66)      0.027 %  (2.72)
-          liquid, outside   0.25 %    (0.75)    1.15 %  (4.61)      5.8 %    (14.5)
-          vapor             0.25 %    (7.9)     9.5 %   (122)       0.59 %   (7.1)
-          supercritical     0.053 %   (11.9)    1.7 %   (62)        0.21 %   (14.6)
-fit B     liquid, in data   0.0020 %  (0.209)   0.30 %  (1.69)      0.035 %  (6.33)
-          liquid, outside   0.74 %    (3.4)     2.5 %   (8.3)       14.9 %   (29.4)
-          vapor             1.5 %     (13.7)    10.5 %  (152)       2.0 %    (17.5)
-          supercritical     1.3 %     (32.2)    0.55 %  (83)        2.2 %    (21.8)
+          liquid, in data   0.0056 %  (0.093)   0.24 %  (1.41)      0.033 %  (1.44)
+          liquid, outside   1.2 %     (5.4)     12 %    (28)        3.7 %    (19)
+          vapor             0.13 %    (1.6)     3.0 %   (17)        0.10 %   (1.0)
+          supercritical     0.36 %    (14)      0.95 %  (30)        0.15 %   (22)
+fit B     liquid, in data   0.0051 %  (0.098)   0.24 %  (1.01)      0.031 %  (1.44)
+          liquid, outside   0.56 %    (1.9)     3.8 %   (9.1)       7.2 %    (19)
+          vapor             1.1 %     (6.9)     8.1 %   (70)        1.4 %    (9.4)
+          supercritical     1.6 %     (19)      1.0 %   (70)        1.4 %    (15)
 ```
 
-The first line of each fit is the result of the page: *inside the region of the data the estimated equations reproduce IAPWS-95 to 0.002 % in median density*, and the 90th percentile stays near 0.1–0.2 %. The heat capacity differs more (0.3 % median) for the reason above. Outside the data the picture changes by orders of magnitude: the vapor and the supercritical region show median differences of 1–10 % and tails of tens to hundreds of percent. *This is what an equation does where there are no data*: the coefficients are decided by the points, and where there are none, by the damping of the step (the smallest coefficients that are compatible with the rest).
+The first line of each fit is the result of the page: *inside the region of the data the estimated equations reproduce IAPWS-95 to 0.006 % in median density*, and the 90th percentile stays near 0.1 %. The heat capacity differs more (0.24 % median) for the reason above. Outside the data the picture changes by orders of magnitude, with median differences up to 12 % and tails of tens of percent. *This is what an equation does where there are no data*: the coefficients are decided by the points, and where there are none, by the damping of the step (the smallest coefficients that are compatible with the rest).
 
-Fit B is *worse* than fit A on this grid, not better. The constraints (the critical point of IAPWS-95 imposed, the stability) make the equation physically admissible, but they also take away freedom from the coefficients that, in fit A, were describing the data in the liquid: the speed of sound at the 90th percentile inside the data goes from 2.7 % to 6.3 %. A physical constraint does not improve the description of the places where the data exist; it only changes how the equation extrapolates, and that extrapolation, in B, is forced to pass through a critical point that no datum of the view supports.
+Inside the data the two fits are the same. Outside, the constraints of fit B (the critical point of IAPWS-95 imposed, the stability) do not make it better everywhere: the density and ``c_p`` of the liquid outside the data improve by a factor of two to three, and the vapor is worse by almost ten in density. At 11 states of the liquid between 573 K and 647 K, and 11 supercritical ones, the equation of fit B has no density root at all. A physical constraint does not add information about the places without data; it only changes how the equation extrapolates.
 
 ### 6.3 The saturation line and the critical point
 
@@ -432,22 +432,22 @@ end
 saturation_figure(saturation_lines, Tsat)
 ```
 
-The vapor pressure agrees with IAPWS-95 within 0.5 % up to 450 K for both fits; the saturated liquid density within 0.01 % up to 450 K for both fits, and up to 550 K for fit A (fit B is 0.6 % off at 550 K). At 550 K, close to the end of the data (548 K for the vapor pressure), fit A has ``p_s`` 3.6 % below the standard and fit B 3.6 % above; at 600 K, beyond the data, the differences are of 14 % and 17 % with opposite sign. The *saturated vapor density* is wrong by 3–19 % at every temperature of the table of the script (300 to 600 K), *for both fits*. The explanation is in the data of Section 2: the view has the vapor pressure, but not one saturated vapor density. The equation reproduces the pressure at which the phases coexist, but not how dense the vapor is at that pressure, a quantity that depends on the *derivative* of the pressure of the gas (its second virial coefficient), about which the data of the view have almost nothing.
+The vapor pressure agrees with IAPWS-95 within 0.4 % up to 450 K for both fits, and the saturated liquid density within 0.04 %. At 550 K, close to the end of the data (548 K for the vapor pressure), fit A has ``p_s`` 7.5 % below the standard and fit B 0.9 % above; at 600 K, beyond the data, fit A is 15 % below and fit B has no saturation state. The *saturated vapor density* is the weak point: fit A is within 1.5 % up to 450 K and 16 % off at 550 K, and fit B is 9 to 11 % off up to 450 K. The explanation is in the data of Section 2: the view has the vapor pressure, but not one saturated vapor density. The equation reproduces the pressure at which the phases coexist, but not how dense the vapor is at that pressure, a quantity that depends on the *derivative* of the pressure of the gas (its second virial coefficient), about which the data of the view have almost nothing.
 
 The critical point makes the same point:
 
 ```text
               T_c (K)    p_c (MPa)   rho_c (kg/m3)
 IAPWS-95      647.096     22.0640     322.00
-fit A         697.267     38.1856     342.95
+fit A         842.528     59.2634     293.85
 fit B         647.096     22.0640     322.00
 ```
 
-Fit A, left free, places the critical point 50 K above the true one, at 1.7 times the critical pressure: the data end 75 K before it, and nothing determines where the equation puts it. Fit B has the critical point of IAPWS-95 *because we imposed it* (the ``T_c``, ``p_c`` and ``\rho_c`` are inputs, not results). It would be wrong to conclude that the archive determines the critical point of water; what is correct is that *if the critical constants are known from other sources*, the method can impose them.
+Fit A, left free, places the critical point almost 200 K above the true one, at 2.7 times the critical pressure: the data end 75 K before it, and nothing determines where the equation puts it. Fit B has the critical point of IAPWS-95 *because we imposed it* (the ``T_c``, ``p_c`` and ``\rho_c`` are inputs, not results). It would be wrong to conclude that the archive determines the critical point of water; what is correct is that *if the critical constants are known from other sources*, the method can impose them.
 
 ### 6.4 A technical summary
 
-- *What the method achieves.* In the region of the data it recovers IAPWS-95 to the level of the experimental scatter, from 56 coefficients estimated starting from zero, with a robust loss that ignores about 7 % of the points as gross errors.
+- *What the method achieves.* In the region of the data it recovers IAPWS-95 to the level of the experimental scatter, from 56 coefficients estimated starting from zero, with a robust loss that gives less than half weight to about 8 % of the points.
 - *What it cannot do.* It cannot create information. The vapor, the critical region and the supercritical fluid have no data in this view, and the equation there is an extrapolation (A) or a constrained extrapolation (B) whose errors are of tens of percent in the density and of the order of 100 % in ``c_p``. A better extrapolation needs more data (saturated vapor densities, second virial coefficients, supercritical isotherms: the archive has some of them, and your own measurements can be added to the view) or a better structure, not a better solver.
 - *The structure is borrowed.* The terms (the exponents) are those of IAPWS-95, selected by its authors with the methods of Setzmann and Wagner [Setzmann1989](@cite) and Span and Wagner [Span2003](@cite) for *this* fluid and *these* data. Starting from a different structure (the exponents of a generic form for another fluid) and selecting the terms from the data is possible with the options of selection of the package (`SelectionOptions`), and is a harder problem than the one shown here.
 - *Order matters.* The constrained fit B only works from the coefficients of fit A. Started from zero with the critical point imposed, the problem is too ill-conditioned (the condition number reaches ``4\times10^{16}``, the limit of double precision) and the fit does not converge; started from A with only the critical point imposed (no stability) it stalls after the restoration step. The two-stage recipe of this page (a free fit, then a constrained one from it) is the one that worked, and a single-call strategy for it is future work.
@@ -456,7 +456,8 @@ Fit A, left free, places the critical point 50 K above the true one, at 1.7 time
 
 The options that this page left at their default are all in [`HelmholtzOptions`](@ref):
 
-- *Patience and restarts* (`GlobalizationOptions`) stop the iteration when the validation cost has not improved, and restart from perturbed coefficients; useful when the data are noisy and the fit stops in a poor local minimum.
+- *Balance* (`balance = :auto`, [`BalanceOptions`](@ref)) lowers the weight of the properties that the equation misses by more than their uncertainty, in rounds of fits. For fit A the vapor pressure ends with a weight of 0.70 and the specific volume with 0.34, the others above 0.84; the RMS of the test vapor pressures goes from 1.80 % to 1.64 %, and that of the heat capacity from 0.69 % to 0.85 %.
+- *Patience, stagnation and restarts* (`SelectionOptions`) stop the iteration when the validation cost has not improved or the cost has stopped falling, and restart a fit that is stuck; *perturbations* (`GlobalizationOptions`) fit again from perturbed coefficients. Useful when the data are noisy and the fit stops in a poor local minimum.
 - *Selection of the structure* (`SelectionOptions`): backward elimination removes the term whose removal costs the least validation error, one at a time, and returns the sequence, so the number of terms is chosen by the validation points and not by hand.
 - *Nonlinear refinement* (`RefinementOptions`, [`refine_helmholtz`](@ref)): the exponents are fixed numbers in the linear fit. The refinement draws terms from a *bank* of exponents commonly used in the literature, re-estimates the coefficients and then polishes the exponents with a derivative-free method (Nelder–Mead [NelderMead1965](@cite), see also the review of direct search methods [Kolda2003](@cite)). Each evaluation is a complete fit, so it is expensive, and it is worth running only after the linear fit.
 - *Optimality* (`fit.optimality`): the gradient projected on the feasible directions and the Lagrange multipliers (Section 4), which are the check that a constrained fit is at a minimum and not merely stopped.

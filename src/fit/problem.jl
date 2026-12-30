@@ -176,7 +176,7 @@ function Base.show(io::IO, s::ParameterSpace)
 end
 
 """
-    FitProblem(data, build, space; loss = SquaredLoss(), deviation = DeviationSpec(),
+    FitProblem(data, build, space; loss = HuberLoss(), deviation = PropertyDeviations(),
                penalty = 1e3)
 
 A fit: the points ([`fit_data`](@ref)), the function `build` that makes a model from the
@@ -186,6 +186,9 @@ accept numbers of any element type, because the optimizers differentiate through
 numbers. For a model that keeps its parameters in arrays, build the arrays with the element type
 of the parameters (`[p.segment]`, not `Float64[...]`).
 
+`deviation` is how the difference between a measured and a calculated value is taken, one for every
+property or one for each ([`PropertyDeviations`](@ref)), and `loss` how much it counts.
+
 [`objective`](@ref) is the loss that an optimizer minimizes, on the training points by default.
 """
 struct FitProblem{B,L<:AbstractLoss,S<:ParameterSpace}
@@ -193,21 +196,41 @@ struct FitProblem{B,L<:AbstractLoss,S<:ParameterSpace}
     build::B
     space::S
     loss::L
-    deviation::DeviationSpec
+    deviation::PropertyDeviations
     penalty::Float64
     # The balance of the groups (one number for each; empty is 1), set by `fit_parameters` with
     # `balance = :auto`, see `with_balance`.
     balance::Vector{Float64}
+    # The equality constraints with their multipliers (none by default), see `AugmentedLagrangian`.
+    lagrangian::AugmentedLagrangian
 end
+
+FitProblem(
+    data,
+    build,
+    space,
+    loss,
+    deviation,
+    penalty::Float64,
+    balance::Vector{Float64},
+) = FitProblem(data, build, space, loss, deviation, penalty, balance, AugmentedLagrangian())
 
 FitProblem(
     data::FitData,
     build,
     space::ParameterSpace;
-    loss::AbstractLoss = SquaredLoss(),
-    deviation::DeviationSpec = DeviationSpec(),
+    loss::AbstractLoss = HuberLoss(),
+    deviation = PropertyDeviations(),
     penalty::Real = 1.0e3,
-) = FitProblem(data, build, space, loss, deviation, Float64(penalty), Float64[])
+) = FitProblem(
+    data,
+    build,
+    space,
+    loss,
+    property_deviations(deviation),
+    Float64(penalty),
+    Float64[],
+)
 
 FitProblem(data, build, space, loss, deviation, penalty::Float64) =
     FitProblem(data, build, space, loss, deviation, penalty, Float64[])
@@ -292,6 +315,8 @@ struct FitResult{P<:FitProblem,N<:NamedTuple,L<:NamedTuple,M<:AbstractModel,F}
     history::Union{Nothing,FitHistory}
     model::M
     callable::F
+    # what each constraint reached (see `constraint_report`)
+    constraints::Vector{NamedTuple}
 end
 
 function FitResult(
@@ -300,6 +325,7 @@ function FitResult(
     retcode::Symbol,
     solution;
     history::Union{Nothing,FitHistory} = nothing,
+    constraints::Vector = NamedTuple[],
 )
     θ = Vector{Float64}(θ)
     model = build_model(problem, θ)       # built once: `result(p, T)` and `build_model` reuse it
@@ -313,8 +339,23 @@ function FitResult(
         history,
         model,
         default_function(problem, model),
+        convert(Vector{NamedTuple}, constraints),
     )
 end
+
+# The same result with another history (the model and the losses are not evaluated again).
+with_history(r::FitResult, history::Union{Nothing,FitHistory}) = FitResult(
+    r.problem,
+    r.θ,
+    r.parameters,
+    r.losses,
+    r.retcode,
+    r.solution,
+    history,
+    r.model,
+    r.callable,
+    r.constraints,
+)
 
 """
     build_model(result) -> AbstractModel
@@ -331,13 +372,16 @@ Base.show(io::IO, r::FitResult) =
     group_report(problem, model; subset = :train)
     group_report(result::FitResult; subset = :train)
 
-How the model of the parameters `θ` does in each group (property and phase) of the data: the
-number of points `n`, the `weight` that the balance of the groups gave it (1 without it, see
+How the model of the parameters `θ` does in each group (property and phase) of the data: its
+`region` (`:near_critical` for the points near the critical point, `:all` for the others), the number of points `n`, the `weight` that the balance of the groups gave it (1 without it, see
 `balance` in [`fit_parameters`](@ref)), the `loss` of the group (the term it adds to
 [`objective`](@ref)), the mean
 deviation `bias` (signed: an offset of the model), the root mean square `rms`, the mean absolute deviation `mean_abs`, the
 largest one `max_abs` and the number of points where the model gives no value (`missing`), in the
-unit of the deviation of the problem (percent by default). The total loss hides how a fit shares
+unit of the deviation of the problem (percent by default). `estimated` counts the points where the
+model has no value but an estimate of it (a bubble or a dew point outside its phase envelope, see
+[`evaluate_near!`](@ref)): the loss takes the estimate, the statistics leave those points out and
+`missing` counts them. The total loss hides how a fit shares
 the error among the properties: a fit of two properties can lower the total and make one of them
 worse, and this is where it shows. Compare the parameters of the literature with the fitted ones:
 
@@ -354,6 +398,7 @@ function group_report(p::FitProblem, model::AbstractModel; subset::Symbol = :tra
         n == 0 && return (;
             property = g.property,
             phase = g.phase,
+            region = g.region,
             n,
             weight = balance,
             loss = NaN,
@@ -362,14 +407,19 @@ function group_report(p::FitProblem, model::AbstractModel; subset::Symbol = :tra
             mean_abs = NaN,
             max_abs = NaN,
             missing = 0,
+            estimated = 0,
         )
-        calc = group_calculated(g, model, range, Float64)
-        dev = deviation!(Vector{Float64}(undef, n), view(g.y, range), calc, p.deviation)
+        estimated = Vector{Bool}(undef, n)
+        calc = group_calculated(g, model, range, Float64; estimated)
+        spec = deviation_of(p.deviation, g)
+        dev = deviation!(Vector{Float64}(undef, n), view(g.y, range), calc, spec)
+        dev[estimated] .= NaN     # the statistics are those of the values of the model
         finite = filter(isfinite, dev)
         k = length(finite)
         (;
             property = g.property,
             phase = g.phase,
+            region = g.region,
             n,
             weight = balance,
             loss = group_loss(
@@ -377,7 +427,7 @@ function group_report(p::FitProblem, model::AbstractModel; subset::Symbol = :tra
                 model,
                 p.loss,
                 range,
-                p.deviation,
+                spec,
                 p.penalty,
                 p.data.mean,
                 Float64,
@@ -388,6 +438,7 @@ function group_report(p::FitProblem, model::AbstractModel; subset::Symbol = :tra
             mean_abs = k == 0 ? NaN : sum(abs, finite) / k,
             max_abs = k == 0 ? NaN : maximum(abs, finite),
             missing = n - k,
+            estimated = count(estimated),
         )
     end
 end
@@ -429,28 +480,33 @@ end
 bound_report(r::FitResult) = bound_report(r.problem, r.θ)
 
 """
-    point_loss(problem) -> Function
+    point_loss(problem, group) -> Function
+    point_loss(problem, property) -> Function
 
-The loss of one point as a function `(calculated, measured) -> loss` of the values in SI: the
+The loss of one point of a group of the data ([`FitGroup`](@ref ThermophysicalDB.FitGroup)), or of the first group of `property`, as a function `(calculated, measured) -> loss` of the values in SI: the
 deviation of [`FitProblem`](@ref)`.deviation`, the loss of the problem, and the `penalty` for a
 value that the model does not give (`NaN`). It is what [`objective`](@ref) adds up point by
 point, in the form that the estimation of other packages (the `EstimationData` of Clapeyron)
 takes, so that a backend that is not ours minimizes the same function.
 """
-function point_loss(p::FitProblem)
-    spec, loss, penalty = p.deviation, p.loss, p.penalty
+function point_loss(p::FitProblem, property::AbstractString)
+    k = findfirst(g -> g.property == property, p.data.groups)
+    k === nothing && throw(ArgumentError("the problem has no points of $(repr(property))"))
+    return point_loss(p, p.data.groups[k])
+end
+
+function point_loss(p::FitProblem, g::FitGroup)
+    spec, loss, penalty = deviation_of(p.deviation, g), p.loss, p.penalty
     factor = unit_factor(spec)
     return function (calculated, measured)
-        r =
-            factor *
-            deviation_value(spec.kind, measured, calculated, spec.alpha, spec.epsilon)
+        r = factor * deviation_value(spec, measured, calculated)
         spec.absolute_value && (r = abs(r))
         return loss_value(loss, isnan(r) ? penalty : r)
     end
 end
 
 """
-    fit_parameters(problem; backend = :optimization, balance = :none, kwargs...) -> FitResult
+    fit_parameters(problem; backend = :optimization, balance = :auto, kwargs...) -> FitResult
 
 Fit the free parameters of `problem` ([`FitProblem`](@ref)) by minimizing [`objective`](@ref).
 The fit warns when a parameter ends at a bound of the [`ParameterSpace`](@ref) (see
@@ -459,10 +515,14 @@ The fit warns when a parameter ends at a bound of the [`ParameterSpace`](@ref) (
 of the data and the [`FitResult`](@ref) are the same for all of them, and the other keywords
 are those of the backend:
 
-  - `:optimization` (default): a solver of [Optimization.jl](https://docs.sciml.ai/Optimization/stable/)
-    with automatic differentiation through the whole model; loaded with `using Optimization`.
+  - `:optimization` (default): the solvers of [Optimization.jl](https://docs.sciml.ai/Optimization/stable/),
+    with automatic differentiation through the whole model. Without `optimizer` the default chain of
+    solvers runs (`optimizer = :robust`, below); a solver given as `optimizer` runs alone.
     Keywords: `optimizer`, `ad`, `subset`, `bounds`, `initial`, `maxiters`, the ones of the
     history and of the search (below) and the ones of `Optimization.solve`.
+  - `:least_squares`: a damped Gauss-Newton search (Levenberg-Marquardt) for a model whose
+    derivatives in the parameters are known exactly, the departure functions of
+    [`departure_problem`](@ref); see below.
   - `:clapeyron`: the estimation of Clapeyron.jl (`EstimationData`, `EstimationProblem`) for a
     problem of a [`ClapeyronModel`](@ref), with a solver of your choice and no Optimization.jl;
     loaded with `using Clapeyron`. Keywords: `solver`, `subset`, `bounds`, `initial`.
@@ -473,8 +533,10 @@ A fit of several properties adds one loss for each group (a property in a phase)
 only says something useful if the groups count in a way that makes sense: a property that the
 model describes to 0.1 % and one that it describes to 5 % do not carry the same information, and a
 fit that adds them with the same weight is led by whichever has the larger deviations. With
-`balance = :auto` the weights of the groups are made from the data and from the fit itself, by
-reweighting (the iteratively reweighted least squares of statistics):
+`balance = :auto` (the default) the weights of the groups are made from the data and from the fit itself,
+by reweighting (the iteratively reweighted least squares of statistics). `balance = :none` fits once, with
+the same weight for every group; it is also what a problem that already has its weights
+([`with_balance`](@ref)) and a fit of one group do. The steps are:
 
  1. The fit runs without balance (round 0). This is the warm start: the balance is only
     estimated at parameters that are already reasonable, so that a bad initial guess cannot make a
@@ -490,10 +552,12 @@ reweighting (the iteratively reweighted least squares of statistics):
     that the model describes best, and measured with the smallest uncertainty, count more. The
     ratio of the weights of two groups is kept below `balance_ratio` (`:auto` is $(BALANCE_AUTOMATIC_RATIO), a
     safety limit that rarely acts; give a number to bound it, `10` lets the best group count at
-    most ten times the worst).
+    most ten times the worst). A group with fewer than $BALANCE_MIN_POINTS points counts at most as the mean
+    group, times its share of $BALANCE_MIN_POINTS points (4 points aim at 0.4 or less): without an `s` its
+    weight would be the largest of all, and a handful of points would lead the fit.
  4. The new weight is mixed with the old one in the logarithm (`balance_damping`, `0.5` by default,
     `1` takes the new one whole) and the fit runs again from the last parameters. There are
-    `balance_rounds` rounds (`3` by default).
+    `balance_rounds` rounds (`3` by default). `maxiters` bounds each round.
 
 The weights that you give to the properties (`group_weights` of [`fit_data`](@ref)) stay on top:
 they multiply the balance, so a property that you ask to count more always counts more than the
@@ -503,7 +567,81 @@ knowing: the properties that the model fits best dominate, and a bad model of on
 it count less, which is what a fit with uncertainties does, but it can hide a deficiency of the
 model that the plain sum would show; compare the `group_report` with and without it.
 
-# The `:optimization` backend
+# The default solver
+
+With `optimizer = :robust` (the default, the same as `SolverChain()`; a [`SolverChain`](@ref) with
+other stages is given as `optimizer`) the fit is a chain of solvers that recovers by itself
+where one solver alone stops, and that never returns parameters with a higher loss than the start.
+It is slower than one solver that works, and finds a result where one solver fails:
+
+ 1. The start. The loss is evaluated at the initial values: an error there is a mistake in the
+    model or in the data, and it ends the fit. A problem of pair parameters of a mixture
+    ([`search_problem`](@ref)) first searches a grid of `grid` values of each parameter (`7`) and
+    with a solver without derivatives, with the bubble and dew points taken from the fugacities at
+    the measured state, which costs milliseconds; the best point that this search finds is a
+    candidate of the real problem, which decides. When the model has no value for more than
+    2 % of the points at the start, a coarser grid over the bounds looks for a better one. The
+    measured state can lead to another basin than the start of the problem, so after the chain
+    from the candidate the chain runs from the start too, and the lower loss stays. When the
+    model carries dual numbers the order is the other: the chain from the start first, and the
+    search only when that chain does not confirm its result or leaves more than 2 % of the points
+    without a value (stage `:from_search`).
+ 2. The chain, of stages of growing order. When the model carries dual numbers (with the implicit
+    derivatives of the bubble and dew points of a fit of pairs), a damped Gauss-Newton on the
+    residuals of the points by automatic differentiation ([`LevenbergMarquardtStage`](@ref)),
+    then BOBYQA of NLopt, which confirms the result without derivatives. A tensor
+    method ([`TensorGaussNewtonStage`](@ref): steps of higher order from the past Jacobians) runs only
+    when those two do not confirm each other or the first one fails. When the model carries no dual numbers, a Gauss-Newton on residuals interpolated from the
+    evaluations ([`InterpolatedGaussNewtonStage`](@ref)) and BOBYQA. BOBYQA needs two parameters.
+    NOMAD and CMA-ES are the fallbacks, run only when those stages fail or do not confirm one
+    another; no stage computes finite differences. Each starts
+    from the best point so far, and the chain goes around until a stage of each other kind has
+    found nothing better than the last stage that lowered the loss (a relative gain below `1e-6`). A
+    stage that fails (the model cannot carry dual numbers, a line search that breaks) is not tried
+    again. Parameters where the model has no value or throws an error of its
+    equations (`DomainError`, ...) get a loss higher than any seen, so that a solver goes back.
+ 3. The probes. Where a point loses its solution the loss has a step, and a local solver stops in
+    front of it. Both sides of each parameter are tried at 2 %, 5 % and 10 % of its bounds. From a better
+    point the chain runs again, at most three times.
+ 4. The global search. When nothing moved from the start, or more than 2 % of the points still have
+    no value, DIRECT-L of NLopt looks over the whole box (`60` evaluations per parameter, without
+    random numbers: a fit gives one result), and the chain runs from what it finds.
+    `global_search = :always` runs it in every fit, `:never` in none. A search that would take more than
+    `global_time` seconds (`600`), from the time of one evaluation, is skipped with a warning.
+
+A fit whose free parameters do not change the loss at all ends at once, with a warning and the retcode
+`:NoEffect`.
+
+The loss of a problem whose points are solved by iterative solvers (bubble and dew points,
+`differentiation_hint` is `:finite`) is noisy in its last digits: its solvers stop at a relative
+change of `1e-7` in the loss or `1e-5` in the parameters, and its history is `:basic` unless
+`history = :full` is given (that evaluates the model twice at each iteration). `maxiters` bounds
+all the iterations and evaluations of the chain; a solver without derivatives takes at most `50`
+evaluations per parameter at a time, and starts again from where it stopped. `result.solution` is a
+[`RobustSolution`](@ref) with what each stage did, and the number of points without a value at the
+start and at the end. The options `fallback`,
+`restarts` and `stagnation` belong to a solver given as `optimizer`.
+
+# The start of each bubble and dew point
+
+The solver of a bubble or a dew point starts from the measured value the first time. Then it starts from the
+last solution of the same point (its value, volumes and composition) at the parameters that the fit took, and goes back
+to the measured value when that has no solution. The point stays on its branch and is solved in fewer tries.
+
+# Points without a value of the model
+
+The loss alone judges a result. A point that the model cannot solve counts by an estimate from the
+measured state (bubble and dew points) or by the `penalty`, so parameters that lose some points are
+taken when the whole loss is lower. The points are lost where the equation has no solution, or where the
+solver of Clapeyron does not find it (next to the critical point of a mixture, for instance), and the
+search only went through parameters that lead there. A fit says it and does not undo it: the result in the
+REPL and the end of the log have a table of the *problems of the fit*, with the number of these points in each group
+and their conditions, the parameters at a bound, the solvers that failed and a search that ended too
+early; a warning comes when more than 2 % of the points were lost. When they matter, try another start
+(`initial`), other bounds, another solver, or a larger weight of the property (`group_weights` of
+[`fit_data`](@ref)). The deviations of [`group_report`](@ref) are those of the points with a value.
+
+# The `:optimization` backend with a solver
 
 `optimizer` is a solver of Optimization.jl (`using OptimizationOptimJL` for `LBFGS()`, `BFGS()`,
 `IPNewton()`, `Newton()`, `NelderMead()`, ...; `OptimizationBBO` and `OptimizationMetaheuristics`
@@ -546,13 +684,33 @@ searches in scaled parameters, with these keywords:
     one) takes over from the same point. The restarts and the switch are in the `events` of the
     history. This is a small polyalgorithm: a solver after another, each one doing what it is good at.
 
+# The `:least_squares` backend
+
+The stopping rules are the ones of the other backend, with the same names and meaning: `history`,
+`keep_best`, `patience`, `stagnation`, `restarts`, and `subset`, `initial`, `callback` and `maxiters`
+(`30` by default). It also takes `ridge` (`0`: the weight of half the squared distance of the
+parameters from the start of the problem, which keeps those that the data do not determine where
+they started; it is in the `loss` of the history and not in the `losses` of the result),
+`tolerance` (`1e-8`: the fit converged when a step changes the loss or the parameters by less,
+relative) and `verbose`. A search where no step lowers the loss is restarted like one that
+stagnates (`restarts`), and ends with the retcode `:Stalled`. `result.solution` has the standard errors of the
+parameters (`stderror`), the number of `points` and how many of them the model gives no value at
+(`unsolved`). The parameters have no bounds.
+
 `warn_bounds = false` turns off the warning about the parameters that ended at a bound
 ([`bound_report`](@ref) has them; [`compare_fits`](@ref) uses it and counts them in its table).
 """
-function fit_parameters(
+function fit_parameters(problem::FitProblem; log = nothing, kwargs...)
+    problem = fresh_starts(problem)
+    log === nothing && return fit_in_rounds(problem; kwargs...)
+    return with_fit_log(l -> fit_in_rounds(problem; log = l, kwargs...), log)
+end
+
+# The fit with the rounds of the balance and of the constraints.
+function fit_in_rounds(
     problem::FitProblem;
     backend::Symbol = :optimization,
-    balance::Symbol = :none,
+    balance::Symbol = isempty(problem.balance) ? :auto : :none,
     balance_ratio = :auto,
     balance_rounds::Integer = 3,
     balance_damping::Real = 0.5,
@@ -561,17 +719,29 @@ function fit_parameters(
 )
     balance in (:none, :auto) ||
         throw(ArgumentError("balance is :none or :auto, got $(repr(balance))"))
-    result = if balance === :none
-        fit_backend(Val(backend), problem; kwargs...)
-    else
+    fit(p) =
+        balance === :none ? fit_backend(Val(backend), p; kwargs...) :
         balanced_fit(
             backend,
-            problem,
+            p,
             balance_ratio_of(balance_ratio),
             Int(balance_rounds),
             Float64(balance_damping);
             kwargs...,
         )
+    result = if isempty(problem.lagrangian)
+        fit(problem)
+    else
+        backend === :optimization || throw(
+            ArgumentError(
+                "a fit with constraints uses the backend :optimization, got $(repr(backend))",
+            ),
+        )
+        # the later rounds go on from the last parameters, with the balance of the first one
+        refit(p, θ) =
+            fit_backend(Val(backend), p; merge(NamedTuple(kwargs), (; initial = θ))...)
+        θ0 = start_values(problem, get(kwargs, :initial, nothing))
+        constrained_fit(fit, refit, problem, θ0, get(kwargs, :subset, :train))
     end
     (warn_bounds && get(kwargs, :bounds, true) !== false) && warn_at_bounds(result)
     return result
@@ -579,32 +749,128 @@ end
 
 # The fit with the balance of the groups: the fit without it, then rounds that reweight the
 # groups from the scales at the last parameters and fit again from there.
-function balanced_fit(backend, problem, ratio, rounds, damping; kwargs...)
-    rounds >= 1 || throw(ArgumentError("balance_rounds must be at least 1, got $rounds"))
-    0 < damping <= 1 || throw(ArgumentError("balance_damping is in (0, 1], got $damping"))
+function balanced_fit(
+    backend,
+    problem,
+    ratio,
+    rounds,
+    damping;
+    callback = nothing,
+    kwargs...,
+)
+    # a callback that stops the search stops the fit, and not only its round
+    stopped = Ref(false)
+    watch(state, loss) = (stopped[] = callback(state, loss) === true)
+    kwargs = callback === nothing ? kwargs : (; kwargs..., callback = watch)
     result = fit_backend(Val(backend), problem; kwargs...)
-    history = result.history
-    weights = ones(length(problem.data.groups))
-    current = problem
-    for round = 1:rounds
-        scales = group_scales(current, result.θ)
-        target = balance_target(scales, ratio)
-        weights = exp.((1 - damping) .* log.(weights) .+ damping .* log.(target))
-        current = with_balance(problem, weights)
-        options = merge(NamedTuple(kwargs), (; initial = result.θ))
-        next = fit_backend(Val(backend), current; options...)
-        next_history = next.history       # read once: a check of `next.history` does not narrow it
-        history =
-            history === nothing || next_history === nothing ? nothing :
+    (stopped[] || result.retcode === :NoEffect) && return result
+    # one group alone has nothing to be balanced with
+    subset = get(kwargs, :subset, :train)
+    count(g -> !isempty(subset_range(g, subset)), problem.data.groups) > 1 || return result
+    return run_balance(
+        result,
+        problem.data.groups;
+        rounds,
+        damping,
+        target = r -> begin
+            scales = group_scales(r.problem, r.θ)
+            counts = [length(subset_range(g, subset)) for g in r.problem.data.groups]
+            (balance_target(scales, ratio, counts), scales)
+        end,
+    ) do previous, weights, scales, round
+        stopped[] && return previous
+        options = merge(NamedTuple(kwargs), (; initial = previous.θ))
+        balanced = with_balance(problem, weights)
+        next = refit_in_history_box(backend, balanced, previous, options)
+        # read once: a check of `next.history` does not narrow it
+        history, latest = previous.history, next.history
+        joined =
+            history === nothing || latest === nothing ? nothing :
             with_round(
-                append_round(history, next_history, round),
-                copy(weights),
+                append_round(history, latest, round),
+                weights,
                 scales.measurement,
                 scales.model,
             )
-        result = FitResult(current, next.θ, next.retcode, next.solution; history)
+        return with_history(next, joined)
     end
-    return result
+end
+
+# A round of the balance in the box of the parameters that the last two rounds found good (see
+# `history_box`): the fit again from the last parameters, with the bounds of that box. When the
+# result ends at a side of the box that is not a bound of the problem, the box was too tight, and
+# the fit goes on from there with the bounds of the problem. The result is that of the problem.
+function refit_in_history_box(backend, balanced::FitProblem, previous::FitResult, options)
+    lower, upper = free_lower(balanced.space), free_upper(balanced.space)
+    # the backend :least_squares has no bounds
+    box =
+        previous.history === nothing ||
+        get(options, :bounds, true) === false ||
+        backend === :least_squares ? nothing :
+        history_box(previous.history, previous.θ, lower, upper)
+    box === nothing && return fit_backend(Val(backend), balanced; options...)
+    narrowed = with_bounds(balanced, box...)
+    next = fit_backend(Val(backend), narrowed; options...)
+    if at_inner_side(next.θ, box..., lower, upper)
+        log_note(
+            CURRENT_LOG[],
+            "a parameter ended at a side of the box of the last rounds: again with the bounds of the problem",
+        )
+        again = fit_backend(Val(backend), balanced; merge(options, (; initial = next.θ))...)
+        # read once: a check of `next.history` does not narrow it
+        first_part, second_part = next.history, again.history
+        history =
+            first_part === nothing || second_part === nothing ? nothing :
+            append_round(first_part, second_part, 0)
+        return with_history(again, history)
+    end
+    return FitResult(
+        balanced,
+        next.θ,
+        next.parameters,
+        next.losses,
+        next.retcode,
+        next.solution,
+        next.history,
+        next.model,
+        next.callable,
+        next.constraints,
+    )
+end
+
+# whether a parameter ended at a side of the box `lo`, `hi` that is inside the bounds `lower`,
+# `upper` of the problem
+function at_inner_side(θ, lo, hi, lower, upper)
+    for j in eachindex(θ)
+        tol = HISTORY_SIDE * (hi[j] - lo[j])
+        (lo[j] > lower[j] && θ[j] <= lo[j] + tol) && return true
+        (hi[j] < upper[j] && θ[j] >= hi[j] - tol) && return true
+    end
+    return false
+end
+
+# The problem with the bounds `lower`, `upper` of its free parameters.
+function with_bounds(p::FitProblem, lower::AbstractVector, upper::AbstractVector)
+    s = p.space
+    lo = ntuple(
+        i -> s.free_index[i] == 0 ? s.lower[i] : Float64(lower[s.free_index[i]]),
+        length(s.lower),
+    )
+    hi = ntuple(
+        i -> s.free_index[i] == 0 ? s.upper[i] : Float64(upper[s.free_index[i]]),
+        length(s.upper),
+    )
+    space = typeof(s)(s.initial, lo, hi, s.fixed, s.free_index)
+    return FitProblem(
+        p.data,
+        p.build,
+        space,
+        p.loss,
+        p.deviation,
+        p.penalty,
+        p.balance,
+        p.lagrangian,
+    )
 end
 
 # A warning for the parameters that the search left at a bound.
@@ -622,16 +888,14 @@ end
 The method that a backend of [`fit_parameters`](@ref) adds for its `name` (a package extension).
 """
 function fit_backend(::Val{B}, ::FitProblem; kwargs...) where {B}
-    hint = if B === :optimization
-        " (load it with `using Optimization`, and a solver package such as `using OptimizationOptimJL`)"
-    elseif B === :clapeyron
+    hint = if B === :clapeyron
         " (load it with `using Clapeyron`)"
     else
         ""
     end
     throw(
         ArgumentError(
-            "the backend $(repr(B)) of the fit is not available$hint; the backends are :optimization and :clapeyron",
+            "the backend $(repr(B)) of the fit is not available$hint; the backends are :optimization, :least_squares and :clapeyron",
         ),
     )
 end

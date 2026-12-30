@@ -135,9 +135,21 @@ function provenance_columns(view::DataView)
 end
 
 # A table of a selection made only of experimental values that are not limits, as a fit takes
-# them: a selection of the package is selected again, a table loses the other rows.
-function experimental_values(source, method_kind)
-    if source isa Union{DataView,DatabaseView,Dataset,Database}
+# them: a selection of the package is selected again, a table loses the other rows. The repeated
+# points of a selection of a database were decided when it was made: they are looked for again only
+# when `duplicate` is given.
+function experimental_values(source, method_kind, duplicate = nothing)
+    if source isa Database
+        return points(source; method_kind, duplicate = something(duplicate, false))
+    elseif source isa DatabaseView
+        return points(source; method_kind, duplicate = something(duplicate, true))
+    end
+    duplicate === nothing || throw(
+        ArgumentError(
+            "duplicate is for a database or a selection of one, got a $(nameof(typeof(source)))",
+        ),
+    )
+    if source isa Union{DataView,Dataset}
         return points(source; method_kind)
     end
     t = source isa PlotData ? source.table : source

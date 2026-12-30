@@ -112,7 +112,7 @@ Each time the solver asks for the loss at some parameters, this is what runs:
 Main.FlowDiagrams.objective_evaluation() # hide
 ```
 
-The deviation of a point is ``r_i = 100\,(y_i - \hat y_i)/y_i``, in percent, with ``y_i`` the measured value and ``\hat y_i`` the calculated one: a relative deviation, so that a density in kg/m³ and a speed of sound in m/s weigh in the same unit. The loss of the point is the Huber loss ``\rho_\delta(r)``, which is ``r^2/2`` for ``|r| \le \delta`` and grows linearly after that (here ``\delta = 1\,\%``). The loss of a group ``g`` (a property in a phase, with ``n_g`` training points) and the objective are
+The deviation of a point is ``r_i = 100\,\ln(y_i/\hat y_i)``, in percent, with ``y_i`` the measured value and ``\hat y_i`` the calculated one: the same as a relative deviation when it is small, so that a density in kg/m³ and a speed of sound in m/s weigh in the same unit. The loss of the point is the Huber loss ``\rho_\delta(r)``, which is ``r^2/2`` for ``|r| \le \delta`` and grows linearly after that (here ``\delta = 1\,\%``). The loss of a group ``g`` (a property in a phase, with ``n_g`` training points) and the objective are
 
 ```math
 L_g(\theta) = m_g\, b_g\, \frac{1}{n_g}\sum_{i \in g} w_i\,\rho_\delta\bigl(r_i(\theta)\bigr),
@@ -158,16 +158,16 @@ plain_problem = FitProblem(data_plain, literature, parameters; loss = HuberLoss(
 problem = FitProblem(data, literature, parameters; loss = HuberLoss(1.0))
 
 # 1. the points as they are, equal weights: Optimization.jl, L-BFGS, derivatives by forward-mode differentiation
-plain = fit_parameters(plain_problem; optimizer = OptimizationOptimJL.LBFGS(), maxiters = 100)
+plain = fit_parameters(plain_problem; optimizer = OptimizationOptimJL.LBFGS(), maxiters = 100, balance = :none)
 
 # 2. the robust data, the same solver
-by_ad = fit_parameters(problem; optimizer = OptimizationOptimJL.LBFGS(), maxiters = 100)
+by_ad = fit_parameters(problem; optimizer = OptimizationOptimJL.LBFGS(), maxiters = 100, balance = :none)
 
 # 3. the robust data, the estimation of Clapeyron with a solver of your own
 solver(f, x0, lower, upper) = Optim.minimizer(
     Optim.optimize(f, lower, upper, x0, Optim.Fminbox(Optim.LBFGS()), Optim.Options(iterations = 100)),
 )
-by_estimation = fit_parameters(problem; backend = :clapeyron, solver)
+by_estimation = fit_parameters(problem; backend = :clapeyron, solver, balance = :none)
 
 # 4. the robust data again, and now the balance of the properties made by the fit itself: round 0 is
 #    the fit of number 2, and three more rounds reweight the groups from how well each is described
@@ -248,7 +248,7 @@ Main.DocsEosCache.provide_fit!(
 # the history comes back from the cache as numbers: put it in a `FitHistory` again
 trace = FitHistory(
     (:segment, :sigma, :epsilon),
-    [(g.property, g.phase) for g in data.groups],
+    [(g.property, g.phase, g.region) for g in data.groups],
     Int.(history.iteration),
     Int.(history.round),
     history.loss,

@@ -112,17 +112,11 @@
         @test c.mean_abs <= c.rms <= c.max_abs
         @test c.median_abs <= c.tail_abs <= c.max_abs
     end
-    # regions: cold, high-pressure liquid is compressed liquid; saturation data have their own region
-    regions = Set(r.region for r in st)
-    @test :compressed_liquid in regions && :saturation in regions && :all in regions
-    @test :vapor in regions || :gas in regions
-    liquid = only(cells(:train, 1, :compressed_liquid))
-    @test liquid.n > 100 && liquid.mean_abs < 0.05
-    @test sum(
-        r.n for r in st if r.subset === :train && r.group == 1 && r.region !== :all
-    ) == only(cells(:train, 1)).n
+    # no group of these data is near the critical point: one row for each property and phase
+    @test all(r.region === :all for r in st)
+    @test only(cells(:train, 1)).n > 100
     # the saturated densities (no pressure) are evaluated at the saturation pressure of the equation, not lost
-    sd = only(cells(:train, 5, :saturation))
+    sd = only(cells(:train, 5))
     @test sd.missing == 0 && sd.mean_abs < 0.05
     # cells with few points are marked
     @test any(r.few for r in st) ||
@@ -143,7 +137,7 @@
     # the structure and the printed forms
     @test rep.structure.terms == length(fit.terms) && rep.structure.converged
     txt = sprint(show, MIME("text/plain"), rep)
-    @test occursin("compressed_liquid", txt) &&
+    @test occursin("Mass density", txt) &&
           occursin("subset: test", txt) &&
           occursin("Helmholtz equation", txt)
     @test occursin("tabular", table_string(rep; backend = :latex)) ||

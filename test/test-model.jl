@@ -79,6 +79,13 @@ end
     phases = ThermophysicalDB.column(d, :phase)
     T = ThermophysicalDB.column(d, :temperature)
     @test v == [ph == "Liquid" ? 1000.0 + t : 1.0 + t for (t, ph) in zip(T, phases)]
+    # the conditions are those that the model says for the property, unless `args` gives them
+    struct HeatModel <: AbstractModel end
+    ThermophysicalDB.model_args(::HeatModel, ::AbstractString) = (:temperature,)
+    ThermophysicalDB.evaluate(::HeatModel, property::AbstractString, t; phase = "") =
+        2.0 * t
+    @test ThermophysicalDB.model_values(d, HeatModel()) == 2.0 .* T
+    @test ThermophysicalDB.model_values(d, HeatModel(); args = (:temperature,)) == 2.0 .* T
     # The same model runs once: the second call gives the stored values.
     @test ThermophysicalDB.model_values(d, PhaseModel2()) === v ||
           ThermophysicalDB.model_values(d, PhaseModel2()) == v

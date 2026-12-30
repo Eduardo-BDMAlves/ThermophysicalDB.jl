@@ -10,8 +10,13 @@ exclude = [
   "^https://blog.esciencecenter.nl", # due to a certificate error (cf. #556)
   # Zenodo badges answer with an error until the first release exists
   "^https://zenodo.org/badge/.*$",
-  # The publisher (Wiley) answers a link checker with 403 although the article is there
-  "^https://doi.org/10.1002/jcc.26842$"
+  # The images of the badges are made at each request, and an outage of the service is not a broken link
+  "^https://img.shields.io/.*$",
+  # These publishers (Wiley, Taylor & Francis) answer a link checker with 403 although the articles are there
+  "^https://doi.org/10.1002/jcc.26842$",
+  "^https://doi.org/10.1029/2000WR900350$",
+  "^https://doi.org/10.1080/01621459.1988.10478575$",
+  "^https://doi.org/10.1081/PRE-120024426$"
 ]
 
 exclude_path = [

@@ -319,6 +319,11 @@ end
     @test Set(T.pool_string(ds.condition_groups, cd.group[i]) for i in variables) ==
           Set(["eSolventComposition", "eMiscellaneous"])
     @test sort(cd.value[variables]) == [0.25, 0.5, 0.7, 0.7]
+    # the composition of the solvent is a column of the table of a mixture
+    solvent = T.solvent_columns(ds, eachindex(ds.measurements.experiment))
+    @test all(==("Mole fraction"), solvent.solvent_kind)
+    @test solvent.solvent2 == [0.7, 0.7]
+    @test all(isnan, solvent.solvent1)
     # the phase of the core variables and the extras of the property
     @test T.extra_texts(ds, :experiment, "variable_phase:temperature") == ["Liquid"]
     @test T.extra_numbers(ds, :experiment, "variable_phase_component:temperature") ==

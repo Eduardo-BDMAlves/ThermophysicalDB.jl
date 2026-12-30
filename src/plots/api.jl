@@ -168,7 +168,8 @@ are put together by `equilibrium` ([`EquilibriumPoints`](@ref)).
 A `model` is `model(T, x)` in SI (`T` in K, `x` the liquid mole fraction of the first
 component) that returns `(p, y)`, the bubble pressure in Pa and the vapour composition, as the
 bubble-point functions of Clapeyron.jl give; it draws the bubble line (continuous) and the dew
-line (dashed).
+line (dashed). Several models are drawn together, each in its colour: a vector of them, a vector
+of `label => model` pairs or a `NamedTuple`, with `labels` as in [`plot_comparison`](@ref).
 
 $PLOT_COMMON
 """
@@ -218,6 +219,12 @@ its deviation, with a colour map centred on zero (`vik`) whose range is the larg
 options of the deviation are those of [`plot_comparison`](@ref); with `absolute_value = true`
 the map starts at zero.
 
+`kind = :contour` draws under the points the deviation as filled contours (`levels` bands): a
+surface smoothed by a Gaussian kernel of width `bandwidth` (in the coordinates of the axes scaled
+to `[0, 1]`; by default from the spread of the points) on a grid of `grid` by `grid` cells, blank
+where no point is near, so that a drift of the model shows as a gradual change. `xscale` and
+`yscale` (`:linear` or `:log10`) are the scales of the axes, and the smoothing follows them.
+
 $PLOT_COMMON
 """
 plot_deviation_map(data; kwargs...) = draw(figure_deviation_map, data; kwargs...)
@@ -246,6 +253,21 @@ the lower right and the third at the top), the points coloured by `color`. The c
 the mole fractions `x1`, `x2` and `x3` (the one that is not given is what is left to 1). With
 several systems in the selection the most frequent is drawn, or the one that `components`
 names, as the points give it (`"A + B + C"`).
+
+    plot_ternary(data; model, at = nothing, tol = 0.5, ptol = 0.01, tie_lines = 8, labels, ...)
+    plot_ternary(lines::TieLines; model = nothing, ...)
+
+The phases in equilibrium of the system: its measured tie lines ([`tie_lines`](@ref) of the selection
+`data`) with the diagram of a `model`. There is one panel for each temperature (within `tol`, in K)
+and pressure (within a relative `ptol`); `at` is a temperature or a list of them, and
+otherwise the `maxpanels` (6) with most tie lines are drawn. The markers tell the reference, open for the gas.
+
+The model gives the boundaries of its regions of two phases (the thick lines), `tie_lines` of its
+tie lines (the thin ones; 0 for none) and its regions of three phases (the filled triangles). Several models are
+drawn together, each in its colour, given as in [`plot_pxy`](@ref). A [`ClapeyronModel`](@ref) uses the
+`phase_diagram` of Clapeyron, at the mean temperature and pressure of the panel; it looks for a gas
+only when a measurement of the panel has one. A function is called as `model(T, p)` in SI, see
+[`ternary_phases`](@ref). Where the source gives no pressure the diagram is at 101.325 kPa.
 
 $PLOT_COMMON
 """

@@ -123,6 +123,9 @@ function equilibrium(d::PlotData)
         pk = pressure_key(c.pressure[i])
         isnan(pk) || push!(get!(isobaric, (doi[i], comps[i], pk, x), Int[]), i)
     end
+    # The mole fraction that a row gives is that of `property_compound`: of the first component
+    # of the system, or of the second one in a binary (1 - value).
+    first_fraction(j) = fraction_of_first(c, j)
     used = falses(n)
     out = (
         source = String[],
@@ -162,7 +165,7 @@ function equilibrium(d::PlotData)
             else
                 for j in partners
                     used[j] = true
-                    add!(i, T, p, c.x1[i], c.value[j], :temperature)
+                    add!(i, T, p, c.x1[i], first_fraction(j), :temperature)
                 end
             end
         elseif role[i] === :boiling_t
@@ -175,7 +178,7 @@ function equilibrium(d::PlotData)
             else
                 for j in partners
                     used[j] = true
-                    add!(i, T, p, c.x1[i], c.value[j], :pressure)
+                    add!(i, T, p, c.x1[i], first_fraction(j), :pressure)
                 end
             end
         end
@@ -186,7 +189,7 @@ function equilibrium(d::PlotData)
             T, p = c.temperature[i], c.pressure[i]
             fixed =
                 isfinite(T) && isfinite(p) ? :both : isfinite(T) ? :temperature : :pressure
-            add!(i, T, p, c.x1[i], c.value[i], fixed)
+            add!(i, T, p, c.x1[i], first_fraction(i), fixed)
         end
     end
     # Compositions given with the temperature and the pressure only: liquid and gas at the same
@@ -208,8 +211,8 @@ function equilibrium(d::PlotData)
                 i,
                 c.temperature[i],
                 c.pressure[i],
-                ix == 0 ? NaN : c.value[ix],
-                iy == 0 ? NaN : c.value[iy],
+                ix == 0 ? NaN : first_fraction(ix),
+                iy == 0 ? NaN : first_fraction(iy),
                 :both,
             )
         end
@@ -229,12 +232,32 @@ function equilibrium(d::PlotData)
     )
 end
 
+# The mole fraction of the first component of the system from the row `j` of a mole fraction,
+# which ThermoML states for one compound (`property_compound`, an InChIKey): the value itself
+# for the first component, `1 - value` for the second one of a binary, and `NaN` otherwise. A
+# row that does not say which compound is taken as the first one.
+function fraction_of_first(c, j)
+    :property_compound in keys(c) || return Float64(c.value[j])
+    of = c.property_compound[j]
+    (isempty(of) || of == c.compound1[j]) && return Float64(c.value[j])
+    isempty(c.compound3[j]) && of == c.compound2[j] && return 1.0 - c.value[j]
+    return NaN
+end
+
 # The data of a figure of equilibrium: the selection with the properties that make the points.
 function vle_data(data, units::NamedTuple; filters...)
     if !(data isa PlotData || data isa PointTable)
         filters =
             haskey(filters, :property) ? filters :
             (; filters..., property = collect(VLE_PROPERTIES))
+        # the figures read mole fractions (other kinds of composition are converted) and the
+        # compound that each mole fraction is of (`mixture = true`)
+        haskey(filters, :table_options) || (
+            filters = (;
+                filters...,
+                table_options = (; mixture = true, composition = :mole_fraction),
+            )
+        )
     end
     return prepare_data(data, units; filters...)
 end
@@ -344,6 +367,7 @@ function figure_vle(
     at = nothing,
     tol::Union{Nothing,Real} = nothing,
     model = nothing,
+    labels = nothing,
     maxpanels::Integer = 6,
     ncols::Union{Nothing,Integer} = nothing,
     xunit = nothing,
@@ -381,6 +405,7 @@ function figure_vle(
     end
     cond = by === :temperature ? e.temperature : e.pressure
     value = by === :temperature ? e.pressure : e.temperature
+    entries = model === nothing ? Tuple{String,Any}[] : model_entries(model, labels)
     panels = PanelSpec[]
     for rows in secs
         layers = Layer[]
@@ -405,10 +430,14 @@ function figure_vle(
             end
         end
         if model !== nothing
-            xs, ys, vs = equilibrium_curve(model, level, by, d, curve_points)
-            color = o.style.palette[min(5, end)]
-            push!(layers, model_line(xs, vs; color, label = "model"))
-            push!(layers, model_line(ys, vs; color, linestyle = :dash))
+            for (k, (label, m)) in enumerate(entries)
+                xs, ys, vs = equilibrium_curve(m, level, by, d, curve_points)
+                color = model_color(o.style, k, length(entries))
+                push!(layers, model_line(xs, vs; color, label))
+                # the dew line goes in the order of the liquid: its composition turns back near
+                # the critical point, where sorting it would draw a zigzag
+                push!(layers, model_line(ys, vs; color, linestyle = :dash, sorted = false))
+            end
         end
         push!(
             layers,

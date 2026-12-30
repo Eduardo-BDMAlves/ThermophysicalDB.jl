@@ -313,7 +313,7 @@ end
 
 """
     helmholtz_step(J, r, w, n; ridge = 1e-10, rank_tolerance = 1e-13, free = nothing,
-                   equalities = nothing, inequalities = nothing) -> HelmholtzStep
+                   equalities = nothing, inequalities = nothing, center = nothing) -> HelmholtzStep
 
 Minimize `sum_i (w_i (J_i . dn - r_i))^2 + ridge^2 sum_j (s_j (n_j + dn_j))^2` over `dn`, where `J` is the
 design matrix (one row per data point), `r` the residuals `y - f(n)`, `w` the weights (`1 / sigma`) and
@@ -321,6 +321,9 @@ design matrix (one row per data point), `r` the residuals `y - f(n)`, `w` the we
 `ridge` is relative: `1e-10` only keeps a singular problem solvable, `1e-3` regularizes strongly). A column
 whose norm is below `column_floor` times the largest is scaled by that floor, so that terms that the data
 hardly see stay bounded when constraints use them.
+
+With `center` (a vector of coefficients) the ridge is `ridge^2 sum_j (s_j (n_j + dn_j - center_j))^2`: what the data
+do not determine stays at `center`, and not near zero. There can be fewer rows than coefficients.
 
   - `free`: a vector of booleans; the coefficients that are `false` are kept (their change is zero), which
     is how a value that the user sets is adopted and not fitted.
@@ -343,6 +346,7 @@ function helmholtz_step(
     inequalities::Union{Nothing,LinearConstraints} = nothing,
     equality_method::Symbol = :nullspace,
     equality_tolerance::Real = 1.0e-10,
+    center::Union{Nothing,AbstractVector{Float64}} = nothing,
 )
     equality_method in (:nullspace, :penalty) || throw(
         ArgumentError(
@@ -355,6 +359,9 @@ function helmholtz_step(
     free === nothing ||
         length(free) == N ||
         throw(DimensionMismatch("`free` needs $N entries"))
+    center === nothing ||
+        length(center) == N ||
+        throw(DimensionMismatch("`center` needs $N entries"))
     A = J .* w
     b = r .* w
     s = [norm(view(A, :, j)) for j = 1:N]
@@ -370,14 +377,15 @@ function helmholtz_step(
     sse_before = sum(abs2, b)
     λ = Float64(ridge)
     # One QR of the data rows, `As = Q R`: everything after it (ridge, constraints, singular values) works on
-    # the `nl x nl` factor `R` and on `c = Q' b`, so the cost of the data is `O(m nl^2)` once per step and
+    # the factor `R` (`nl x nl`, or `m x nl` with fewer rows than coefficients) and on `c = Q' b`, so the cost of the data is `O(m nl^2)` once per step and
     # the rest does not depend on the number of rows.
     F = qr(As)
     R = Matrix{Float64}(F.R)
-    c = (F.Q'*b)[1:nl]
+    c = (F.Q'*b)[1:min(m, nl)]
     outside = max(sse_before - sum(abs2, c), 0.0)      # the part of `b` that no coefficient can reach
     aug = vcat(R, λ * Matrix{Float64}(I, nl, nl))
-    rhs = vcat(c, -λ .* (s[live] .* n[live]))
+    away = center === nothing ? n[live] : n[live] .- center[live]
+    rhs = vcat(c, -λ .* (s[live] .* away))
     # the constraints in the scaled variables z_j = dn_j s_j
     function scaled(cons::LinearConstraints)
         size(cons.rows, 2) == N ||
@@ -464,12 +472,13 @@ property: `(property, phase, n, rms, bias, outliers)` in units of the standard u
 data within their uncertainty has `rms` near 1). `options` are the [`HelmholtzOptions`](@ref) of the fit; `importance` is `|n_k|` times the norm of the weighted column of each coefficient (what
 the structure selection ranks by); `validation` is the reduced chi-square of the validation points at each iteration
 (empty without them), `selection` the path of the structure selection (empty without it) and `stop` why the
-iterations ended (`:converged`, `:stalled`, `:patience` or `:budget`); `covariance` is the covariance of the coefficients
+iterations ended (`:converged`, `:stalled`, `:stagnation`, `:patience` or `:budget`); `covariance` is the covariance of the coefficients
 (see [`helmholtz_covariance`](@ref)) and `s2` the reduced chi-square of the fit. `critical_origin` says where
 each critical constant came from: `:given` (by the user, kept fixed), `:data` (the consensus of the points of the view,
 kept fixed) or `:fitted` (free: it is what the equation gives). `optimality` is the first-order optimality of the
 final iterate ([`helmholtz_optimality`](@ref)): the relative projected `gradient` (about 1e-6 or less at a converged
-fit), the KKT residual `kkt` and the `multipliers` of the equality constraints.
+fit), the KKT residual `kkt` and the `multipliers` of the equality constraints. `balance` has the weight of each
+property in each round of `balance = :auto` (empty without it), as [`balance_report`](@ref) gives it.
 """
 struct HelmholtzFit{F}
     terms::HelmholtzTerms{Float64}
@@ -481,8 +490,8 @@ struct HelmholtzFit{F}
     rows::Int
     groups::Vector{
         NamedTuple{
-            (:property, :phase, :n, :rms, :bias, :outliers),
-            Tuple{String,String,Int,Float64,Float64,Int},
+            (:property, :phase, :region, :n, :rms, :bias, :outliers),
+            Tuple{String,String,Symbol,Int,Float64,Float64,Int},
         },
     }
     robust_weights::Vector{Float64}
@@ -503,7 +512,17 @@ struct HelmholtzFit{F}
         (:gradient, :kkt, :multipliers),
         Tuple{Float64,Float64,Vector{Float64}},
     }
+    balance::Vector{BalanceRow}
 end
+
+# The same fit with some fields changed.
+function with_fields(f::HelmholtzFit; changes...)
+    names = fieldnames(HelmholtzFit)
+    new = NamedTuple(changes)
+    return HelmholtzFit((get(() -> getfield(f, n), new, n) for n in names)...)
+end
+
+balance_report(f::HelmholtzFit) = copy(f.balance)
 
 """
     conditioning(fit) -> Float64
@@ -539,9 +558,13 @@ Tables.schema(r::HelmholtzReport) = Tables.schema(r.statistics)
     helmholtz_model(fit::HelmholtzFit)
 
 The fitted equation as a model that the statistics can evaluate (a `ClapeyronModel`); the method is in the
-Clapeyron extension.
+Clapeyron extension (this one, for any argument, says so).
 """
-function helmholtz_model end
+helmholtz_model(fit) = throw(
+    ArgumentError(
+        "`helmholtz_model` is in the Clapeyron extension: load it with `using Clapeyron` and pass a `HelmholtzFit`",
+    ),
+)
 
 """
     fit_report(fit::HelmholtzFit, data::FitData; options = ReportOptions(), name = "") -> HelmholtzReport
@@ -577,8 +600,8 @@ end
 """
     fit_uncertainty(fit::HelmholtzFit, data::FitData; options = ReportOptions(), context) -> FitUncertainty
 
-The uncertainty of the properties of a [`HelmholtzFit`](@ref) at the points of `data`, by region
-([`RegionOptions`](@ref)): the covariance of the coefficients (`fit.covariance`) propagated through the gradient of
+The uncertainty of the properties of a [`HelmholtzFit`](@ref) at the points of `data`, with those
+near the critical point apart ([`CriticalRegion`](@ref)): the covariance of the coefficients (`fit.covariance`) propagated through the gradient of
 each property. Positive properties give the relative uncertainty in `%`. The uncertainty of the coefficients of the ideal
 part (`ideal = :fit`) is not propagated, and the vapor pressure and the saturated densities have no gradient
 here. It is the uncertainty of the equation given the data, not the one of the data: a flexible
@@ -597,6 +620,7 @@ function fit_uncertainty(
     rows = NamedTuple[]
     k = options.coverage
     model = helmholtz_model(fit)
+    data, near = joined_regions(data)
     for (ig, g) in enumerate(data.groups)
         ip = findfirst(==(:pressure), g.args)
         it = findfirst(==(:temperature), g.args)
@@ -632,19 +656,9 @@ function fit_uncertainty(
         c = cell(:all, range)
         c === nothing && continue
         push!(rows, c)
-        if options.by_region && context !== nothing
-            region_p = region_pressure(g, conds, ip, range)
-            regions = [
-                classify_region(
-                    options.regions,
-                    conds[it][j],
-                    region_p[j],
-                    context;
-                    phase = g.phase,
-                ) for j in range
-            ]
-            for region in unique(regions)
-                c = cell(region, findall(==(region), regions))
+        if options.by_region
+            for (region, idx) in region_parts(near[ig])
+                c = cell(region, idx)
                 c === nothing || push!(rows, c)
             end
         end
@@ -732,8 +746,8 @@ function refine_helmholtz end
 
 Estimate the coefficients of the residual Helmholtz energy `terms` from `data` (a [`FitData`](@ref) made for
 a `ClapeyronModel` of the fluid) and return the equation as a `SingleFluid` of Clapeyron.jl in
-`fit.fluid`, with the reducing parameters, ideal part and ancillary equations of `template`. The method
-is in the Clapeyron extension (`using Clapeyron`); see there for the keywords.
+`fit.fluid`, with the reducing parameters and ideal part of `template` and ancillary equations fitted to
+its own saturation line ([`helmholtz_template`](@ref) makes the template of a new fluid). The method is in the Clapeyron extension (`using Clapeyron`); see there for the keywords.
 """
 function fit_helmholtz(data, terms, template; kwargs...)
     throw(

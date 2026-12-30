@@ -137,7 +137,7 @@ function uncertainty_matrix(rows)
             fmt_number(r.mean),
             fmt_number(r.median),
             fmt_number(r.max),
-            r.unit,
+            bracketed(r.unit),
         )
     end
     return matrix

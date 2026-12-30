@@ -75,7 +75,7 @@ end
 
 @testitem "default_parameters and the parameters of a submodel in ClapeyronModel" tags =
     [:clapeyron] begin
-    using ThermophysicalDB, Clapeyron
+    using ThermophysicalDB, Clapeyron, ForwardDiff
     critical = ThermophysicalDB.CriticalConstants(
         ThermophysicalDB.CriticalValue(512.7, 0.05, 3, 3, 1.0),
         ThermophysicalDB.CriticalValue(8.1e6, 1.0e4, 3, 3, 1.0),
@@ -122,7 +122,9 @@ end
         0,
     )
     problem = FitProblem(data, cubic, dq.parameters; fixed = dq.fixed)
-    @test ThermophysicalDB.differentiation_hint(problem.build) === :finite
+    # the parameters of the cubic and of its submodels carry dual numbers in the twins of the
+    # extension, since Clapeyron fixes them to `Float64`
+    @test ThermophysicalDB.differentiation_hint(problem.build) === :forward
     θ0 = ThermophysicalDB.free_initial(problem.space)
     ρ(θ) = Clapeyron.mass_density(
         ThermophysicalDB.build_model(problem, θ).model,
@@ -133,10 +135,17 @@ end
     changed = ρ([0.3, θ0[2]])
     @test changed != ρ(θ0)
     @test ρ([θ0[1], 1.2θ0[2]]) != ρ(θ0)
-    # The CPA cannot carry dual numbers (its parameters have a fixed Float64 type), PC-SAFT can.
+    # the derivatives of the density in the acentric factor and the critical volume, by AD
+    # through the twins; the value is that of the numbers
+    g = ForwardDiff.gradient(ρ, θ0)
+    @test all(isfinite, g) && all(!iszero, g)
+    value = Ref(0.0)
+    ForwardDiff.gradient(θ -> (y = ρ(θ); value[] = ForwardDiff.value(y); y), θ0)
+    @test value[] == ρ(θ0)
+    # CPA (fixed `Float64` in Clapeyron, so in twins) and PC-SAFT (its own types) carry them.
     @test ThermophysicalDB.differentiation_hint(
         FitProblem(data, cpa, dc.parameters; fixed = dc.fixed).build,
-    ) === :finite
+    ) === :forward
     @test ThermophysicalDB.differentiation_hint(
         FitProblem(data, saft, dp.parameters).build,
     ) === :forward

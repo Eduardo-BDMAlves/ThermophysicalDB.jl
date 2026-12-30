@@ -73,3 +73,23 @@ end
     T.validate(both)
     @test F.details(both) == sort!(vcat(F.details(ds), F.details(ds)))
 end
+
+@testitem "the components whose crystals are in equilibrium with a solution" setup =
+    [UncertaintyModelFixture, PhaseDetailsFixture] tags = [:unit] begin
+    T = ThermophysicalDB
+    ds = PhaseDetailsFixture.dataset()
+    first_, other = extrema(ds.measurements.experiment)
+    component = ds.experiments.components[1][first_]
+    crystals() = parent(table(points(ds); mixture = true)).crystals
+    @test all(isempty, crystals())
+    # as the parser keeps the phases of an experiment, with the compound of the crystal
+    T.add_phase_condition!(ds, first_, "Crystal of intercomponent compound 1", component)
+    T.add_phase_condition!(ds, first_, "Crystal", T.NO_ID)
+    @test all(isempty, crystals())
+    T.add_phase_condition!(ds, first_, "Crystal 1", component)
+    t = parent(table(points(ds); mixture = true))
+    key = T.compound_identity(ds.compounds, component)
+    @test first_ != other
+    @test all(t.crystals[t.experiment .== first_] .== key)
+    @test all(isempty, t.crystals[t.experiment .!= first_])
+end

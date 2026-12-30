@@ -1,6 +1,6 @@
 # Deviations between the experimental values and the calculated ones, as the figures show them.
 
-const DEVIATION_KINDS = (:relative, :log, :smape, :smae, :srl, :absolute)
+const DEVIATION_KINDS = (:relative, :log, :asinh, :smape, :smae, :srl, :absolute)
 
 # What a dimensionless deviation is multiplied by, and how its unit is written.
 const DEVIATION_UNITS = (
@@ -11,9 +11,13 @@ const DEVIATION_UNITS = (
     ppb = (1.0e9, raw"\mathrm{ppb}"),
 )
 
+# The scale of `:asinh` as a share of the median of the absolute experimental values. At the median the slope is
+# then 2 % below that of the logarithm, and it is half of it at 6 % of the median.
+const ASINH_SHARE = 0.1
+
 """
     DeviationSpec(kind = :relative; unit = :percent, absolute_value = false,
-                  alpha = 0.01, epsilon = 1e-4)
+                  alpha = 0.01, epsilon = 1e-4, scale = NaN)
 
 What a figure plots as the deviation of a calculated value `c` from an experimental one `e`
 (the experimental value is the reference):
@@ -22,6 +26,7 @@ What a figure plots as the deviation of a calculated value `c` from an experimen
 | :-- | :-- |
 | `:relative` | `(e - c) / e` |
 | `:log` | `log(e / c)` (positive values only) |
+| `:asinh` | `asinh(e / 2s) - asinh(c / 2s)`, for values of any sign, with the `scale` `s` |
 | `:smape` | `2 abs(e - c) / (abs(e) + abs(c))`, without sign, between 0 and 2 |
 | `:smae` | `sign(r) abs(r) tanh(abs(r) / alpha)` with `r = (e - c) / e` |
 | `:srl` | `sign(r) (sqrt(r^2 + epsilon) - sqrt(epsilon))` with `r = (e - c) / e` |
@@ -34,6 +39,14 @@ approximations of the absolute error of Noel et al. (arXiv 2303.09935, 2606.2206
 of the error added: they are losses, so they flatten the small deviations (for `abs(r)` much
 smaller than `alpha`, or than the square root of `epsilon`) and follow `r` for the large ones;
 `alpha` and `epsilon` are in units of the relative error.
+
+`:asinh` is for a property that crosses zero, such as an excess enthalpy, where the relative deviation has no
+bound and the logarithm does not exist. For values much larger than `s` it is the logarithm `log(e / c)`,
+and for values much smaller it is the difference `(e - c) / 2s`, so a point close to zero does not count more
+than its size. It is finite for any two values. `scale` is `s`, in the unit of the values;
+`NaN` (default) takes $(round(Int, 100 * ASINH_SHARE)) % of the median of the absolute experimental values that are compared. The
+transformation is the one of Burbidge, Magee and Robb (1988), "Alternative Transformations to Handle Extreme Values
+of the Dependent Variable", <https://doi.org/10.1080/01621459.1988.10478575>.
 """
 struct DeviationSpec
     kind::Symbol
@@ -41,12 +54,14 @@ struct DeviationSpec
     absolute_value::Bool
     alpha::Float64
     epsilon::Float64
+    scale::Float64
     function DeviationSpec(
         kind::Symbol = :relative;
         unit::Symbol = :percent,
         absolute_value::Bool = false,
         alpha::Real = 0.01,
         epsilon::Real = 1.0e-4,
+        scale::Real = NaN,
     )
         kind in DEVIATION_KINDS || throw(
             ArgumentError("deviation must be one of $(DEVIATION_KINDS), got $(repr(kind))"),
@@ -58,16 +73,51 @@ struct DeviationSpec
         )
         alpha > 0 || throw(ArgumentError("alpha must be positive, got $alpha"))
         epsilon > 0 || throw(ArgumentError("epsilon must be positive, got $epsilon"))
-        return new(kind, unit, absolute_value, Float64(alpha), Float64(epsilon))
+        isnan(scale) ||
+            0 < scale < Inf ||
+            throw(
+                ArgumentError(
+                    "scale must be positive and finite, or NaN to take it from the data, got $scale",
+                ),
+            )
+        return new(
+            kind,
+            unit,
+            absolute_value,
+            Float64(alpha),
+            Float64(epsilon),
+            Float64(scale),
+        )
     end
 end
 
 # The factor of the unit of a deviation; the absolute deviation has the unit of the property.
 unit_factor(s::DeviationSpec) = s.kind === :absolute ? 1.0 : DEVIATION_UNITS[s.unit][1]
 
+# The same deviation with the scale that `:asinh` takes from the experimental values when the user gives none.
+function with_scale(s::DeviationSpec, experimental)
+    (s.kind === :asinh && isnan(s.scale)) || return s
+    return DeviationSpec(
+        s.kind;
+        s.unit,
+        s.absolute_value,
+        s.alpha,
+        s.epsilon,
+        scale = asinh_scale(experimental),
+    )
+end
+
+# (zeros say nothing about the size of the property; without any other value the scale has no meaning)
+function asinh_scale(experimental)
+    sizes = Float64[abs(y) for y in experimental if isfinite(y) && y != 0]
+    return isempty(sizes) ? 1.0 : ASINH_SHARE * median!(sizes)
+end
+
 # The value of the deviation of one point; NaN when it is not defined (log of a ratio that is
-# not positive, a relative error without an experimental value).
-@inline function deviation_value(kind::Symbol, e::Real, c::Real, alpha, epsilon)
+# not positive, a relative error without an experimental value). The scale of `:asinh` has to be known
+# (`with_scale`).
+@inline function deviation_value(s::DeviationSpec, e::Real, c::Real)
+    kind, alpha, epsilon = s.kind, s.alpha, s.epsilon
     kind === :absolute && return e - c
     if kind === :smape
         d = abs(e) + abs(c)
@@ -77,6 +127,7 @@ unit_factor(s::DeviationSpec) = s.kind === :absolute ? 1.0 : DEVIATION_UNITS[s.u
         r = e / c
         return r > 0 ? log(r) : NaN
     end
+    kind === :asinh && return asinh(e / (2 * s.scale)) - asinh(c / (2 * s.scale))
     e == 0 && return NaN
     r = (e - c) / e
     kind === :relative && return r
@@ -100,25 +151,18 @@ function deviation!(
     (length(experimental) == n && length(calculated) == n) || throw(
         DimensionMismatch("the experimental and calculated values must have $n elements"),
     )
+    spec = with_scale(spec, experimental)
     factor = unit_factor(spec)
-    kind, alpha, epsilon, absval = spec.kind, spec.alpha, spec.epsilon, spec.absolute_value
     @inbounds for i = 1:n
-        d =
-            factor * deviation_value(
-                kind,
-                Float64(experimental[i]),
-                Float64(calculated[i]),
-                alpha,
-                epsilon,
-            )
-        out[i] = absval ? abs(d) : d
+        d = factor * deviation_value(spec, Float64(experimental[i]), Float64(calculated[i]))
+        out[i] = spec.absolute_value ? abs(d) : d
     end
     return out
 end
 
 """
     deviation(experimental, calculated; kind = :relative, unit = :percent,
-              absolute_value = false, alpha = 0.01, epsilon = 1e-4) -> Vector{Float64}
+              absolute_value = false, alpha = 0.01, epsilon = 1e-4, scale = NaN) -> Vector{Float64}
 
 The deviations that the figures plot; see [`DeviationSpec`](@ref) for the kinds and the units.
 """
@@ -140,6 +184,7 @@ end
 const DEVIATION_SYMBOLS = (
     relative = raw"\delta",
     log = raw"\delta_{\ln}",
+    asinh = raw"\delta_{\mathrm{asinh}}",
     smape = raw"\mathrm{SMAPE}",
     smae = raw"\delta_{\mathrm{SMAE}}",
     srl = raw"\delta_{\mathrm{SRL}}",
