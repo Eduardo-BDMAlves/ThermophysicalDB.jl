@@ -26,10 +26,10 @@ OptimizationNLopt = "0.3.23"
 OptimizationOptimJL = "0.4.27"
 Plots = "1.41.11"
 Statistics = "1.11.5"
-Unitful = "1.30.0"
+Unitful = "1.30.1"
 XLSX = "0.13.5"
 
 [thermophysicaldb]
-commit = "408b36371dcae8811569e3c17a85ba54c52a34d2"
+commit = "b65fcb9a3773bdf3c4b057df50b28b95de2cf0a2"
 uncommitted_changes = false
 version = "0.1.4"
